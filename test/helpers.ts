@@ -1,6 +1,6 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { onTestFinished } from "vitest";
 import { createFingerprint } from "../src/config/fingerprint.js";
 import { createLayout, type ArchivistLayout } from "../src/config/layout.js";
@@ -20,4 +20,15 @@ export async function temporaryLayout(): Promise<
 > {
 	const layout = await createLayout(await temporaryDirectory());
 	return Object.assign(layout, { fingerprint: createFingerprint() });
+}
+
+export async function writeFixture(
+	root: string,
+	relativePath: string,
+	contents: string | Uint8Array,
+): Promise<string> {
+	const path = join(root, relativePath);
+	await mkdir(dirname(path), { recursive: true });
+	await writeFile(path, contents);
+	return path;
 }

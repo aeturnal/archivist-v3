@@ -1,0 +1,425 @@
+import { createHash } from "node:crypto";
+import { constants, type Stats } from "node:fs";
+import {
+	link,
+	lstat,
+	mkdir,
+	open,
+	unlink,
+	type FileHandle,
+} from "node:fs/promises";
+import { extname, join } from "node:path";
+import type { DocumentId, VersionId } from "../domain/contracts.js";
+
+export interface ManagedCopy {
+	readonly documentId: DocumentId;
+	readonly versionId: VersionId;
+	readonly mediaType: "text/markdown" | "text/plain";
+	readonly byteLength: number;
+	readonly contentHash: string;
+}
+
+export interface StageManagedSourceInput {
+	readonly originalPath: string;
+	readonly documentId: DocumentId;
+	readonly versionId: VersionId;
+	readonly mediaType: ManagedCopy["mediaType"];
+}
+
+type SupportedExtension = ".md" | ".markdown" | ".txt";
+type ManagedEntryState = "staged" | "final";
+
+interface ManagedEntry {
+	readonly path: string;
+	readonly extension: SupportedExtension;
+	readonly details: Stats;
+}
+
+const supportedMediaTypes: Readonly<
+	Record<SupportedExtension, ManagedCopy["mediaType"]>
+> = {
+	".md": "text/markdown",
+	".markdown": "text/markdown",
+	".txt": "text/plain",
+};
+const supportedExtensions = Object.keys(
+	supportedMediaTypes,
+) as SupportedExtension[];
+const opaqueIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+class ManagedSourceError extends Error {}
+
+function assertOpaqueId(id: string): void {
+	if (!opaqueIdPattern.test(id)) {
+		throw new ManagedSourceError("Managed source ID is invalid.");
+	}
+}
+
+function isFileSystemError(error: unknown, code: string): boolean {
+	return (
+		typeof error === "object" &&
+		error !== null &&
+		"code" in error &&
+		error.code === code
+	);
+}
+
+function failPublicly(error: unknown, message: string): never {
+	if (error instanceof ManagedSourceError) throw error;
+	throw new ManagedSourceError(message);
+}
+
+function assertSameEntry(pathDetails: Stats, openedDetails: Stats): void {
+	if (
+		pathDetails.dev !== openedDetails.dev ||
+		pathDetails.ino !== openedDetails.ino
+	) {
+		throw new ManagedSourceError("Managed source entry is unsafe.");
+	}
+}
+
+async function close(handle: FileHandle | undefined): Promise<void> {
+	await handle?.close();
+}
+
+async function secureDirectory(
+	directory: string,
+	create: boolean,
+): Promise<boolean> {
+	if (create) {
+		try {
+			await mkdir(directory, { mode: 0o700 });
+		} catch (error) {
+			if (!isFileSystemError(error, "EEXIST")) throw error;
+		}
+	}
+
+	let pathDetails: Stats;
+	try {
+		pathDetails = await lstat(directory);
+	} catch (error) {
+		if (isFileSystemError(error, "ENOENT")) return false;
+		throw error;
+	}
+	if (pathDetails.isSymbolicLink() || !pathDetails.isDirectory()) {
+		throw new ManagedSourceError("Managed source entry is unsafe.");
+	}
+
+	const handle = await open(
+		directory,
+		constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+	);
+	try {
+		const openedDetails = await handle.stat();
+		if (!openedDetails.isDirectory()) {
+			throw new ManagedSourceError("Managed source entry is unsafe.");
+		}
+		assertSameEntry(pathDetails, openedDetails);
+		await handle.chmod(0o700);
+	} finally {
+		await handle.close();
+	}
+	return true;
+}
+
+function managedName(
+	versionId: VersionId,
+	extension: SupportedExtension,
+	state: ManagedEntryState,
+): string {
+	const suffix = state === "staged" ? ".staged" : "";
+	return `${versionId}${extension}${suffix}`;
+}
+
+async function findManagedEntry(
+	documentDir: string,
+	versionId: VersionId,
+	state: ManagedEntryState,
+): Promise<ManagedEntry | undefined> {
+	const entries: ManagedEntry[] = [];
+	for (const extension of supportedExtensions) {
+		const path = join(documentDir, managedName(versionId, extension, state));
+		try {
+			const details = await lstat(path);
+			if (details.isSymbolicLink() || !details.isFile()) {
+				throw new ManagedSourceError("Managed source entry is unsafe.");
+			}
+			entries.push({ path, extension, details });
+		} catch (error) {
+			if (!isFileSystemError(error, "ENOENT")) throw error;
+		}
+	}
+
+	if (entries.length > 1) {
+		throw new ManagedSourceError("Managed source entry is unsafe.");
+	}
+	return entries[0];
+}
+
+async function openVerifiedRegularFile(
+	entry: ManagedEntry,
+): Promise<FileHandle> {
+	const handle = await open(
+		entry.path,
+		constants.O_RDONLY | constants.O_NOFOLLOW,
+	);
+	try {
+		const openedDetails = await handle.stat();
+		if (!openedDetails.isFile()) {
+			throw new ManagedSourceError("Managed source entry is unsafe.");
+		}
+		assertSameEntry(entry.details, openedDetails);
+		return handle;
+	} catch (error) {
+		await handle.close();
+		throw error;
+	}
+}
+
+async function assertFinalAbsent(
+	documentDir: string,
+	versionId: VersionId,
+): Promise<void> {
+	if ((await findManagedEntry(documentDir, versionId, "final")) !== undefined) {
+		throw new ManagedSourceError("Managed source already exists.");
+	}
+}
+
+export class ManagedSourceStore {
+	public constructor(private readonly sourcesDir: string) {}
+
+	public async stageFromOriginal(
+		input: StageManagedSourceInput,
+	): Promise<ManagedCopy> {
+		assertOpaqueId(input.documentId);
+		assertOpaqueId(input.versionId);
+
+		try {
+			const extension = extname(input.originalPath) as SupportedExtension;
+			if (
+				!supportedExtensions.includes(extension) ||
+				supportedMediaTypes[extension] !== input.mediaType
+			) {
+				throw new ManagedSourceError(
+					"Original source must be a supported regular file.",
+				);
+			}
+
+			const originalDetails = await lstat(input.originalPath);
+			if (originalDetails.isSymbolicLink() || !originalDetails.isFile()) {
+				throw new ManagedSourceError(
+					"Original source must be a supported regular file.",
+				);
+			}
+
+			if (!(await secureDirectory(this.sourcesDir, false))) {
+				throw new ManagedSourceError("Managed source entry is unsafe.");
+			}
+			const documentDir = join(this.sourcesDir, input.documentId);
+			if (!(await secureDirectory(documentDir, true))) {
+				throw new ManagedSourceError("Managed source entry is unsafe.");
+			}
+
+			let originalHandle: FileHandle | undefined;
+			let stagedHandle: FileHandle | undefined;
+			let stagedFileCreated = false;
+			const stagedPath = join(
+				documentDir,
+				managedName(input.versionId, extension, "staged"),
+			);
+			try {
+				originalHandle = await open(
+					input.originalPath,
+					constants.O_RDONLY | constants.O_NOFOLLOW,
+				);
+				const openedDetails = await originalHandle.stat();
+				if (!openedDetails.isFile()) {
+					throw new ManagedSourceError(
+						"Original source must be a supported regular file.",
+					);
+				}
+				if (
+					openedDetails.dev !== originalDetails.dev ||
+					openedDetails.ino !== originalDetails.ino
+				) {
+					throw new ManagedSourceError(
+						"Original source must be a supported regular file.",
+					);
+				}
+
+				const bytes = await originalHandle.readFile();
+				stagedHandle = await open(
+					stagedPath,
+					constants.O_WRONLY |
+						constants.O_CREAT |
+						constants.O_EXCL |
+						constants.O_NOFOLLOW,
+					0o600,
+				);
+				stagedFileCreated = true;
+				await stagedHandle.writeFile(bytes);
+				await stagedHandle.chmod(0o600);
+				await stagedHandle.sync();
+
+				return {
+					documentId: input.documentId,
+					versionId: input.versionId,
+					mediaType: input.mediaType,
+					byteLength: bytes.byteLength,
+					contentHash: createHash("sha256").update(bytes).digest("hex"),
+				};
+			} catch (error) {
+				if (stagedHandle !== undefined) {
+					await stagedHandle.close().catch(() => {});
+					stagedHandle = undefined;
+				}
+				if (stagedFileCreated) await unlink(stagedPath).catch(() => {});
+				throw error;
+			} finally {
+				await close(stagedHandle);
+				await close(originalHandle);
+			}
+		} catch (error) {
+			failPublicly(error, "Managed source could not be staged.");
+		}
+	}
+
+	public async finalize(
+		documentId: DocumentId,
+		versionId: VersionId,
+	): Promise<void> {
+		assertOpaqueId(documentId);
+		assertOpaqueId(versionId);
+
+		try {
+			if (!(await secureDirectory(this.sourcesDir, false))) {
+				throw new ManagedSourceError("Managed source entry is unsafe.");
+			}
+			const documentDir = join(this.sourcesDir, documentId);
+			if (!(await secureDirectory(documentDir, false))) {
+				throw new ManagedSourceError("Managed source does not exist.");
+			}
+			const staged = await findManagedEntry(documentDir, versionId, "staged");
+			if (staged === undefined) {
+				throw new ManagedSourceError("Managed source does not exist.");
+			}
+
+			await assertFinalAbsent(documentDir, versionId);
+			const finalPath = join(
+				documentDir,
+				managedName(versionId, staged.extension, "final"),
+			);
+			const stagedHandle = await openVerifiedRegularFile(staged);
+			try {
+				try {
+					await link(staged.path, finalPath);
+				} catch (error) {
+					if (
+						isFileSystemError(error, "EEXIST") ||
+						(await findManagedEntry(documentDir, versionId, "final")) !==
+							undefined
+					) {
+						throw new ManagedSourceError("Managed source already exists.");
+					}
+					throw error;
+				}
+
+				const finalDetails = await lstat(finalPath);
+				if (finalDetails.isSymbolicLink() || !finalDetails.isFile()) {
+					throw new ManagedSourceError("Managed source entry is unsafe.");
+				}
+				assertSameEntry(finalDetails, await stagedHandle.stat());
+				await stagedHandle.chmod(0o600);
+				await unlink(staged.path);
+			} finally {
+				await stagedHandle.close();
+			}
+		} catch (error) {
+			failPublicly(error, "Managed source could not be finalized.");
+		}
+	}
+
+	public async discard(
+		documentId: DocumentId,
+		versionId: VersionId,
+	): Promise<void> {
+		assertOpaqueId(documentId);
+		assertOpaqueId(versionId);
+
+		try {
+			if (!(await secureDirectory(this.sourcesDir, false))) return;
+			const documentDir = join(this.sourcesDir, documentId);
+			if (!(await secureDirectory(documentDir, false))) return;
+
+			for (const extension of supportedExtensions) {
+				for (const state of ["staged", "final"] as const) {
+					const path = join(
+						documentDir,
+						managedName(versionId, extension, state),
+					);
+					try {
+						const details = await lstat(path);
+						if (details.isDirectory()) {
+							throw new ManagedSourceError("Managed source entry is unsafe.");
+						}
+						await unlink(path);
+					} catch (error) {
+						if (!isFileSystemError(error, "ENOENT")) throw error;
+					}
+				}
+			}
+		} catch (error) {
+			failPublicly(error, "Managed source could not be discarded.");
+		}
+	}
+
+	public async read(
+		documentId: DocumentId,
+		versionId: VersionId,
+	): Promise<Uint8Array> {
+		assertOpaqueId(documentId);
+		assertOpaqueId(versionId);
+
+		try {
+			if (!(await secureDirectory(this.sourcesDir, false))) {
+				throw new ManagedSourceError("Managed source does not exist.");
+			}
+			const documentDir = join(this.sourcesDir, documentId);
+			if (!(await secureDirectory(documentDir, false))) {
+				throw new ManagedSourceError("Managed source does not exist.");
+			}
+			const entry = await findManagedEntry(documentDir, versionId, "final");
+			if (entry === undefined) {
+				throw new ManagedSourceError("Managed source does not exist.");
+			}
+
+			const handle = await openVerifiedRegularFile(entry);
+			try {
+				return await handle.readFile();
+			} finally {
+				await handle.close();
+			}
+		} catch (error) {
+			failPublicly(error, "Managed source could not be read.");
+		}
+	}
+
+	public async exists(
+		documentId: DocumentId,
+		versionId: VersionId,
+	): Promise<boolean> {
+		assertOpaqueId(documentId);
+		assertOpaqueId(versionId);
+
+		try {
+			if (!(await secureDirectory(this.sourcesDir, false))) return false;
+			const documentDir = join(this.sourcesDir, documentId);
+			if (!(await secureDirectory(documentDir, false))) return false;
+			return (
+				(await findManagedEntry(documentDir, versionId, "final")) !== undefined
+			);
+		} catch (error) {
+			failPublicly(error, "Managed source existence check failed.");
+		}
+	}
+}
