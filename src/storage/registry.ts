@@ -456,6 +456,50 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		}
 	}
 
+	async discardFailedNeverActiveVersion(versionId: VersionId): Promise<void> {
+		try {
+			this.transaction(() => {
+				const row = this.database
+					.prepare(`
+						SELECT v.document_id, v.state, d.active_version_id
+						FROM document_versions AS v
+						JOIN documents AS d ON d.document_id = v.document_id
+						WHERE v.version_id = ?
+						LIMIT 1
+					`)
+					.get(versionId);
+				if (
+					row === undefined ||
+					readState(row) !== "failed" ||
+					row.active_version_id !== null
+				) {
+					throw invalidState();
+				}
+				const documentId = requiredString(row, "document_id");
+				const deleted = this.database
+					.prepare(`
+						DELETE FROM document_versions
+						WHERE version_id = ? AND document_id = ? AND state = 'failed'
+					`)
+					.run(versionId, documentId);
+				if (deleted.changes !== 1) throw invalidState();
+				this.database
+					.prepare(`
+						DELETE FROM documents
+						WHERE document_id = ?
+							AND active_version_id IS NULL
+							AND NOT EXISTS (
+								SELECT 1 FROM document_versions
+								WHERE document_id = ?
+							)
+					`)
+					.run(documentId, documentId);
+			});
+		} catch (error) {
+			throw publicError(error);
+		}
+	}
+
 	async markState(
 		versionId: VersionId,
 		state: DocumentVersionState,

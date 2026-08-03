@@ -531,3 +531,89 @@ it("rolls back createPending and sanitizes SQLite errors", async () => {
 	expect(JSON.stringify(error)).not.toContain(layout.registryPath);
 	expect((await registry.listActive())[0]?.displayName).toBe("Original.md");
 });
+
+it("discards only a failed never-active version and then its empty inactive document", async () => {
+	const layout = await temporaryLayout();
+	const registry = await openRegistry(layout.registryPath, layout.fingerprint);
+	const failed = versionInput("discarded", layout.fingerprint);
+	await registry.createPending(failed);
+	await registry.markState(failed.versionId, "failed", {
+		stableErrorCode: "ARCHIVIST_IMPORT_FAILED",
+	});
+
+	await registry.discardFailedNeverActiveVersion(failed.versionId);
+
+	expect(await registry.findByNormalizedName(failed.normalizedName)).toBeUndefined();
+	await expect(
+		registry.createPending({
+			...failed,
+			documentId: "doc_discarded_retry",
+			versionId: "ver_discarded_retry",
+		}),
+	).resolves.toMatchObject({ state: "pending" });
+});
+
+it("rejects ready, active, and wrong-state versions without deleting another version or document", async () => {
+	const layout = await temporaryLayout();
+	const registry = await openRegistry(layout.registryPath, layout.fingerprint);
+	const pending = versionInput("pending_keep", layout.fingerprint);
+	const ready = versionInput("ready_keep", layout.fingerprint);
+	const active = versionInput("active_keep", layout.fingerprint);
+	const failed = versionInput("failed_keep", layout.fingerprint, {
+		documentId: pending.documentId,
+		versionId: "ver_failed_keep",
+	});
+	await registry.createPending(pending);
+	await registry.createPending(failed);
+	await registry.markState(failed.versionId, "failed");
+	await registry.createPending(ready);
+	await registry.createPending(active);
+	await advanceToIndexed(registry, active.versionId, 1);
+	await registry.activateReady(active.versionId);
+	const readyDatabase = new DatabaseSync(layout.registryPath);
+	try {
+		readyDatabase
+			.prepare(
+				"UPDATE document_versions SET state = 'ready', actual_chunk_count = 1 WHERE version_id = ?",
+			)
+			.run(ready.versionId);
+	} finally {
+		readyDatabase.close();
+	}
+
+	for (const versionId of [pending.versionId, ready.versionId, active.versionId]) {
+		await expect(
+			registry.discardFailedNeverActiveVersion(versionId),
+		).rejects.toMatchObject({ code: "ARCHIVIST_INVALID_DOCUMENT_STATE" });
+	}
+	await registry.discardFailedNeverActiveVersion(failed.versionId);
+
+	const database = new DatabaseSync(layout.registryPath);
+	try {
+		expect(
+			database
+				.prepare("SELECT version_id FROM document_versions WHERE version_id = ?")
+				.get(pending.versionId),
+		).toEqual({ version_id: pending.versionId });
+		expect(
+			database
+				.prepare("SELECT version_id FROM document_versions WHERE version_id = ?")
+				.get(ready.versionId),
+		).toEqual({ version_id: ready.versionId });
+		expect(
+			database
+				.prepare("SELECT version_id FROM document_versions WHERE version_id = ?")
+				.get(active.versionId),
+		).toEqual({ version_id: active.versionId });
+		expect(
+			database
+				.prepare("SELECT document_id FROM documents WHERE document_id = ?")
+				.get(pending.documentId),
+		).toEqual({ document_id: pending.documentId });
+	} finally {
+		database.close();
+	}
+	expect((await registry.findByNormalizedName(active.normalizedName))?.activeVersionId).toBe(
+		active.versionId,
+	);
+});

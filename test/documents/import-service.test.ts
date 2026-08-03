@@ -1,0 +1,591 @@
+import { createHash } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { expect, it } from "vitest";
+import { chunkMarkdown } from "../../src/documents/chunker.js";
+import { ImportService } from "../../src/documents/import-service.js";
+import type { EmbeddingProvider } from "../../src/domain/contracts.js";
+import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
+import { makeOfflineImportService, writeFixture } from "../helpers.js";
+
+class RecordingEmbeddingProvider implements EmbeddingProvider {
+	readonly provider = "fake" as const;
+	readonly model = "recording-fake";
+	readonly dimensions: 1536 = 1536;
+	readonly batches: number[] = [];
+	private readonly fake = new DeterministicFakeEmbeddingProvider();
+
+	async embed(texts: readonly string[]): Promise<Float32Array[]> {
+		this.batches.push(texts.length);
+		return this.fake.embed(texts);
+	}
+}
+
+function reportText(value: unknown): string {
+	return JSON.stringify(value);
+}
+
+async function managedFileNames(sourcesDir: string): Promise<readonly string[]> {
+	const entries = await readdir(sourcesDir, { recursive: true, withFileTypes: true });
+	return entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
+}
+
+function failOnceAt<Target extends object>(
+	target: Target,
+	shouldFail: (operation: PropertyKey, argumentsList: readonly unknown[]) => boolean,
+): Target {
+	let failed = false;
+	return new Proxy(target, {
+		get(source, operation, receiver) {
+			const value = Reflect.get(source, operation, receiver);
+			if (typeof value !== "function") return value;
+			return (...argumentsList: unknown[]) => {
+				if (!failed && shouldFail(operation, argumentsList)) {
+					failed = true;
+					return Promise.reject(new Error("injected boundary failure"));
+				}
+				return Reflect.apply(value, source, argumentsList);
+			};
+		},
+	});
+}
+
+function failAt<Target extends object>(
+	target: Target,
+	shouldFail: (operation: PropertyKey, argumentsList: readonly unknown[]) => boolean,
+): Target {
+	return new Proxy(target, {
+		get(source, operation, receiver) {
+			const value = Reflect.get(source, operation, receiver);
+			if (typeof value !== "function") return value;
+			return (...argumentsList: unknown[]) => {
+				if (shouldFail(operation, argumentsList)) {
+					return Promise.reject(new Error("injected cleanup failure"));
+				}
+				return Reflect.apply(value, source, argumentsList);
+			};
+		},
+	});
+}
+
+class FirstEmbeddingResultHasWrongCardinality implements EmbeddingProvider {
+	readonly provider = "fake" as const;
+	readonly model = "wrong-cardinality-fake";
+	readonly dimensions: 1536 = 1536;
+	private first = true;
+
+	constructor(private readonly delegate: EmbeddingProvider) {}
+
+	async embed(texts: readonly string[]): Promise<Float32Array[]> {
+		if (this.first) {
+			this.first = false;
+			return [];
+		}
+		return this.delegate.embed(texts);
+	}
+}
+
+type FailureBoundary =
+	| "createPending"
+	| "copied"
+	| "chunking"
+	| "embedding"
+	| "indexed"
+	| "embedding-provider"
+	| "embedding-cardinality"
+	| "index"
+	| "verify"
+	| "finalize"
+	| "activateReady";
+
+function importsWithFailure(
+	app: Awaited<ReturnType<typeof makeOfflineImportService>>,
+	boundary: FailureBoundary,
+): ImportService {
+	let registry = app.registry;
+	let sources = app.sources;
+	let embeddings = app.embeddings;
+	let index = app.index;
+
+	switch (boundary) {
+		case "createPending":
+			registry = failOnceAt(
+				app.registry,
+				(operation) => operation === "createPending",
+			);
+			break;
+		case "copied":
+		case "chunking":
+		case "embedding":
+		case "indexed":
+			registry = failOnceAt(
+				app.registry,
+				(operation, argumentsList) =>
+					operation === "markState" && argumentsList[1] === boundary,
+			);
+			break;
+		case "embedding-provider":
+			embeddings = failOnceAt(
+				app.embeddings,
+				(operation) => operation === "embed",
+			);
+			break;
+		case "embedding-cardinality":
+			embeddings = new FirstEmbeddingResultHasWrongCardinality(app.embeddings);
+			break;
+		case "index":
+			index = failOnceAt(
+				app.index,
+				(operation) => operation === "index",
+			);
+			break;
+		case "verify":
+			index = failOnceAt(
+				app.index,
+				(operation) => operation === "verify",
+			);
+			break;
+		case "finalize":
+			sources = failOnceAt(
+				app.sources,
+				(operation) => operation === "finalize",
+			);
+			break;
+		case "activateReady":
+			registry = failOnceAt(
+				app.registry,
+				(operation) => operation === "activateReady",
+			);
+			break;
+	}
+	return new ImportService({
+		registry,
+		sources,
+		embeddings,
+		index,
+		fingerprint: app.layout.fingerprint,
+	});
+}
+
+type CleanupBoundary =
+	| "mark-failed"
+	| "delete-version"
+	| "discard-source"
+	| "discard-registry";
+
+function importsWithCleanupFailure(
+	app: Awaited<ReturnType<typeof makeOfflineImportService>>,
+	boundary: CleanupBoundary,
+): ImportService {
+	let registry = app.registry;
+	let sources = failAt(app.sources, (operation) => operation === "finalize");
+	let index = app.index;
+
+	switch (boundary) {
+		case "mark-failed":
+			registry = failAt(
+				app.registry,
+				(operation, argumentsList) =>
+					operation === "markState" && argumentsList[1] === "failed",
+			);
+			break;
+		case "delete-version":
+			index = failAt(app.index, (operation) => operation === "deleteVersion");
+			break;
+		case "discard-source":
+			sources = failAt(
+				app.sources,
+				(operation) => operation === "finalize" || operation === "discard",
+			);
+			break;
+		case "discard-registry":
+			registry = failAt(
+				app.registry,
+				(operation) => operation === "discardFailedNeverActiveVersion",
+			);
+			break;
+	}
+	return new ImportService({
+		registry,
+		sources,
+		embeddings: app.embeddings,
+		index,
+		fingerprint: app.layout.fingerprint,
+	});
+}
+
+it("imports a new version, skips identical content, and preserves changed active content", async () => {
+	const app = await makeOfflineImportService();
+	const first = await writeFixture(
+		app.layout.home,
+		"one/guide.md",
+		"# Guide\nArchivist stores evidence.",
+	);
+	const same = await writeFixture(
+		app.layout.home,
+		"two/guide.md",
+		"# Guide\nArchivist stores evidence.",
+	);
+	const changed = await writeFixture(
+		app.layout.home,
+		"three/guide.md",
+		"# Guide\nChanged.",
+	);
+
+	expect(
+		(await app.imports.import({ paths: [first], confirmReplacement: false }))
+			.items[0]?.outcome,
+	).toBe("imported");
+	expect(
+		(await app.imports.import({ paths: [same], confirmReplacement: false }))
+			.items[0]?.outcome,
+	).toBe("skipped");
+	expect(
+		(await app.imports.import({ paths: [changed], confirmReplacement: false }))
+			.items[0]?.outcome,
+	).toBe("replacement_confirmation_required");
+});
+
+it("imports a selected uppercase extension through managed staging", async () => {
+	const app = await makeOfflineImportService();
+	const original = await writeFixture(
+		app.layout.home,
+		"Guide.MD",
+		"# Guide\nUppercase extensions are supported.",
+	);
+
+	expect(
+		await app.imports.import({ paths: [original], confirmReplacement: false }),
+	).toEqual({
+		items: [{ normalizedName: "guide.md", outcome: "imported" }],
+	});
+});
+
+it("activates the staged managed copy with exact chunk IDs, count, and fingerprint", async () => {
+	const app = await makeOfflineImportService();
+	const contents = "# Guide\nArchivist stores evidence.\n";
+	const original = await writeFixture(app.layout.home, "guide.md", contents);
+
+	const report = await app.imports.import({
+		paths: [original],
+		confirmReplacement: false,
+	});
+	const summary = await app.registry.findByNormalizedName("guide.md");
+	expect(report.items).toEqual([{ normalizedName: "guide.md", outcome: "imported" }]);
+	expect(summary).toBeDefined();
+	const active = await app.registry.getActive(summary?.documentId ?? "");
+	expect(active).toMatchObject({
+		state: "ready",
+		expectedChunkCount: 1,
+		actualChunkCount: 1,
+		indexFingerprint: app.layout.fingerprint.value,
+		contentHash: createHash("sha256").update(contents).digest("hex"),
+	});
+	expect(
+		Array.from(
+			await app.sources.read(
+				active?.documentId ?? "",
+				active?.versionId ?? "",
+			),
+		),
+	).toEqual(Array.from(Buffer.from(contents)));
+	const chunks = chunkMarkdown(contents, active?.versionId ?? "");
+	await expect(
+		app.index.verify(
+			active?.versionId ?? "",
+			chunks.map((chunk) => chunk.chunkId),
+			app.layout.fingerprint,
+		),
+	).resolves.toBeUndefined();
+});
+
+it("skips identical content only after verifying the exact active vector version", async () => {
+	const app = await makeOfflineImportService();
+	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nText");
+	const same = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nText");
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	const active = await app.registry.findByNormalizedName("guide.md");
+	await app.index.deleteVersion(active?.activeVersionId ?? "");
+
+	const report = await app.imports.import({
+		paths: [same],
+		confirmReplacement: false,
+	});
+
+	expect(report.items[0]).toEqual({
+		normalizedName: "guide.md",
+		outcome: "failed",
+		error: {
+			code: "ARCHIVIST_IMPORT_FAILED",
+			message: "The document import could not be completed.",
+		},
+	});
+	expect((await app.registry.findByNormalizedName("guide.md"))?.activeVersionId).toBe(
+		active?.activeVersionId,
+	);
+});
+
+it("does not stage a pending replacement without confirmation and preserves the active version", async () => {
+	const app = await makeOfflineImportService();
+	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nOld");
+	const changed = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nNew");
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	const active = await app.registry.findByNormalizedName("guide.md");
+	const sourceFilesBefore = await managedFileNames(app.layout.sourcesDir);
+
+	const report = await app.imports.import({
+		paths: [changed],
+		confirmReplacement: false,
+	});
+
+	expect(report.items).toEqual([
+		{ normalizedName: "guide.md", outcome: "replacement_confirmation_required" },
+	]);
+	expect((await app.registry.findByNormalizedName("guide.md"))?.activeVersionId).toBe(
+		active?.activeVersionId,
+	);
+	expect(await app.registry.listActiveVersionIds()).toEqual([
+		active?.activeVersionId,
+	]);
+	expect(await managedFileNames(app.layout.sourcesDir)).toEqual(sourceFilesBefore);
+});
+
+it("returns the stable Layer-1 unavailable error for a confirmed replacement", async () => {
+	const app = await makeOfflineImportService();
+	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nOld");
+	const changed = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nNew");
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	const active = await app.registry.findByNormalizedName("guide.md");
+
+	const report = await app.imports.import({
+		paths: [changed],
+		confirmReplacement: true,
+	});
+
+	expect(report.items).toEqual([
+		{
+			normalizedName: "guide.md",
+			outcome: "failed",
+			error: {
+				code: "ARCHIVIST_REPLACEMENT_NOT_AVAILABLE",
+				message: "Document replacement is not available in Layer 1.",
+			},
+		},
+	]);
+	expect((await app.registry.findByNormalizedName("guide.md"))?.activeVersionId).toBe(
+		active?.activeVersionId,
+	);
+});
+
+it("compensates a zero-chunk first import so a same-name retry succeeds", async () => {
+	const app = await makeOfflineImportService();
+	const empty = await writeFixture(app.layout.home, "one/guide.md", "");
+	const retry = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nRetry");
+
+	expect(
+		await app.imports.import({ paths: [empty], confirmReplacement: false }),
+	).toEqual({
+		items: [
+			{
+				normalizedName: "guide.md",
+				outcome: "failed",
+				error: {
+					code: "ARCHIVIST_ZERO_CHUNKS",
+					message: "The document did not produce any indexable chunks.",
+				},
+			},
+		],
+	});
+	expect(await app.registry.findByNormalizedName("guide.md")).toBeUndefined();
+	expect(await managedFileNames(app.layout.sourcesDir)).toEqual([]);
+	expect(
+		(await app.imports.import({ paths: [retry], confirmReplacement: false }))
+			.items[0]?.outcome,
+	).toBe("imported");
+});
+
+it("embeds no more than 32 chunks per provider call", async () => {
+	const embeddings = new RecordingEmbeddingProvider();
+	const app = await makeOfflineImportService({ embeddings });
+	const original = await writeFixture(
+		app.layout.home,
+		"many.md",
+		"x".repeat(1_800 * 33),
+	);
+
+	await app.imports.import({ paths: [original], confirmReplacement: false });
+
+	expect(embeddings.batches).toEqual([32, 1]);
+});
+
+it.each([
+	"createPending",
+	"copied",
+	"chunking",
+	"embedding",
+	"indexed",
+	"embedding-provider",
+	"embedding-cardinality",
+	"index",
+	"verify",
+	"finalize",
+	"activateReady",
+] as const)(
+	"compensates only the new data and continues after a %s failure",
+	async (boundary) => {
+		const app = await makeOfflineImportService();
+		const sibling = await writeFixture(
+			app.layout.home,
+			"sibling.md",
+			"# Sibling\nKeep this active.",
+		);
+		await app.imports.import({ paths: [sibling], confirmReplacement: false });
+		const siblingSummary = await app.registry.findByNormalizedName("sibling.md");
+		const failed = await writeFixture(
+			app.layout.home,
+			"z/alpha.md",
+			"# Alpha\nThis boundary fails.",
+		);
+		const continued = await writeFixture(
+			app.layout.home,
+			"a/beta.md",
+			"# Beta\nThis must still import.",
+		);
+
+		const report = await importsWithFailure(app, boundary).import({
+			paths: [failed, continued],
+			confirmReplacement: true,
+		});
+
+		expect(report.items).toEqual([
+			{
+				normalizedName: "alpha.md",
+				outcome: "failed",
+				error: {
+					code: "ARCHIVIST_IMPORT_FAILED",
+					message: "The document import could not be completed.",
+				},
+			},
+			{ normalizedName: "beta.md", outcome: "imported" },
+		]);
+		expect(await app.registry.findByNormalizedName("alpha.md")).toBeUndefined();
+		expect((await app.registry.findByNormalizedName("sibling.md"))?.activeVersionId).toBe(
+			siblingSummary?.activeVersionId,
+		);
+		const activeSibling = await app.registry.getActive(
+			siblingSummary?.documentId ?? "",
+		);
+		await expect(
+			app.index.verify(
+				activeSibling?.versionId ?? "",
+				chunkMarkdown("# Sibling\nKeep this active.", activeSibling?.versionId ?? "").map(
+					(chunk) => chunk.chunkId,
+				),
+				app.layout.fingerprint,
+			),
+		).resolves.toBeUndefined();
+		const [failedVector] = await app.embeddings.embed([
+			"# Alpha\nThis boundary fails.",
+		]);
+		if (failedVector === undefined) {
+			throw new Error("The deterministic provider returned no query vector.");
+		}
+		expect(
+			(await app.index.search(failedVector, 12)).some(
+				(hit) => hit.text === "# Alpha\nThis boundary fails.",
+			),
+		).toBe(false);
+		expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(2);
+	},
+);
+
+it.each([
+	"mark-failed",
+	"delete-version",
+	"discard-source",
+	"discard-registry",
+] as const)(
+	"preserves the original failure and active sibling when %s cleanup fails",
+	async (boundary) => {
+		const app = await makeOfflineImportService();
+		const sibling = await writeFixture(
+			app.layout.home,
+			"sibling.md",
+			"# Sibling\nNever remove this.",
+		);
+		await app.imports.import({ paths: [sibling], confirmReplacement: false });
+		const siblingSummary = await app.registry.findByNormalizedName("sibling.md");
+		const failed = await writeFixture(
+			app.layout.home,
+			"failed.md",
+			"# Failed\nCleanup will also fail.",
+		);
+
+		const report = await importsWithCleanupFailure(app, boundary).import({
+			paths: [failed],
+			confirmReplacement: false,
+		});
+
+		expect(report.items).toEqual([
+			{
+				normalizedName: "failed.md",
+				outcome: "failed",
+				error: {
+					code: "ARCHIVIST_IMPORT_FAILED",
+					message: "The document import could not be completed.",
+				},
+			},
+		]);
+		const activeSibling = await app.registry.getActive(
+			siblingSummary?.documentId ?? "",
+		);
+		expect(activeSibling?.versionId).toBe(siblingSummary?.activeVersionId);
+		expect(
+			Array.from(
+				await app.sources.read(
+					activeSibling?.documentId ?? "",
+					activeSibling?.versionId ?? "",
+				),
+			),
+		).toEqual(Array.from(Buffer.from("# Sibling\nNever remove this.")));
+		expect(await app.registry.listActiveVersionIds()).toEqual([
+			siblingSummary?.activeVersionId,
+		]);
+	},
+);
+
+it("continues a sorted confirmed batch after one item fails", async () => {
+	const app = await makeOfflineImportService();
+	const empty = await writeFixture(app.layout.home, "z/alpha.md", "");
+	const valid = await writeFixture(app.layout.home, "a/beta.md", "# Beta\nReady");
+
+	const report = await app.imports.import({
+		paths: [empty, valid],
+		confirmReplacement: true,
+	});
+
+	expect(report.items.map((item) => [item.normalizedName, item.outcome])).toEqual(
+		[
+			["alpha.md", "failed"],
+			["beta.md", "imported"],
+		],
+	);
+	expect(await app.registry.findByNormalizedName("alpha.md")).toBeUndefined();
+	expect((await app.registry.findByNormalizedName("beta.md"))?.chunkCount).toBe(1);
+});
+
+it("returns reports and errors without source paths or content hashes", async () => {
+	const app = await makeOfflineImportService();
+	const empty = await writeFixture(app.layout.home, "private/guide.md", "");
+	const hash = createHash("sha256").update("").digest("hex");
+
+	const report = await app.imports.import({
+		paths: [empty],
+		confirmReplacement: false,
+	});
+	const exposed = reportText(report);
+
+	expect(exposed).not.toContain(empty);
+	expect(exposed).not.toContain(app.layout.home);
+	expect(exposed).not.toContain(app.layout.sourcesDir);
+	expect(exposed).not.toContain(hash);
+});

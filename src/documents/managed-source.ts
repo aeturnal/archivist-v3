@@ -195,7 +195,7 @@ export class ManagedSourceStore {
 		assertOpaqueId(input.versionId);
 
 		try {
-			const extension = extname(input.originalPath) as SupportedExtension;
+			const extension = extname(input.originalPath).toLowerCase() as SupportedExtension;
 			if (
 				!supportedExtensions.includes(extension) ||
 				supportedMediaTypes[extension] !== input.mediaType
@@ -339,9 +339,24 @@ export class ManagedSourceStore {
 		}
 	}
 
+	public async discardStaged(
+		documentId: DocumentId,
+		versionId: VersionId,
+	): Promise<void> {
+		await this.discardEntries(documentId, versionId, ["staged"]);
+	}
+
 	public async discard(
 		documentId: DocumentId,
 		versionId: VersionId,
+	): Promise<void> {
+		await this.discardEntries(documentId, versionId, ["staged", "final"]);
+	}
+
+	private async discardEntries(
+		documentId: DocumentId,
+		versionId: VersionId,
+		states: readonly ManagedEntryState[],
 	): Promise<void> {
 		assertOpaqueId(documentId);
 		assertOpaqueId(versionId);
@@ -352,7 +367,7 @@ export class ManagedSourceStore {
 			if (!(await secureDirectory(documentDir, false))) return;
 
 			for (const extension of supportedExtensions) {
-				for (const state of ["staged", "final"] as const) {
+				for (const state of states) {
 					const path = join(
 						documentDir,
 						managedName(versionId, extension, state),
@@ -388,7 +403,9 @@ export class ManagedSourceStore {
 			if (!(await secureDirectory(documentDir, false))) {
 				throw new ManagedSourceError("Managed source does not exist.");
 			}
-			const entry = await findManagedEntry(documentDir, versionId, "final");
+			const entry =
+				(await findManagedEntry(documentDir, versionId, "staged")) ??
+				(await findManagedEntry(documentDir, versionId, "final"));
 			if (entry === undefined) {
 				throw new ManagedSourceError("Managed source does not exist.");
 			}

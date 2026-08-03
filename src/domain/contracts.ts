@@ -128,6 +128,7 @@ export interface EmbeddingProvider {
 export interface CorpusRegistry {
 	createPending(input: NewDocumentVersion): Promise<PendingDocumentVersion>;
 	setExpectedChunkCount(versionId: VersionId, count: number): Promise<void>;
+	discardFailedNeverActiveVersion(versionId: VersionId): Promise<void>;
 	markState(
 		versionId: VersionId,
 		state: DocumentVersionState,
