@@ -2,7 +2,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onTestFinished } from "vitest";
+import { createFingerprint } from "../src/config/fingerprint.js";
 import { createLayout, type ArchivistLayout } from "../src/config/layout.js";
+import type { IndexFingerprint } from "../src/domain/contracts.js";
 
 export async function temporaryDirectory(
 	prefix = "archivist-",
@@ -13,6 +15,9 @@ export async function temporaryDirectory(
 	return directory;
 }
 
-export async function temporaryLayout(): Promise<ArchivistLayout> {
-	return createLayout(await temporaryDirectory());
+export async function temporaryLayout(): Promise<
+	ArchivistLayout & { readonly fingerprint: IndexFingerprint }
+> {
+	const layout = await createLayout(await temporaryDirectory());
+	return Object.assign(layout, { fingerprint: createFingerprint() });
 }
