@@ -107,6 +107,35 @@ it.each([
 });
 
 describe("answer claim semantics", () => {
+	function answerWithClaimCounts(...counts: readonly number[]) {
+		return {
+			...groundedAnswer,
+			sections: counts.map((count, sectionIndex) => ({
+				heading: `Section ${sectionIndex + 1}`,
+				claims: Array.from({ length: count }, (_, claimIndex) => ({
+					text: `Fact ${sectionIndex + 1}.${claimIndex + 1}`,
+					citations: [citation],
+				})),
+			})),
+		};
+	}
+
+	it("rejects 25 total claims split across sections", () => {
+		const answer = answerWithClaimCounts(12, 13);
+
+		expect(Value.Check(AnswerSchema, answer)).toBe(true);
+		expect(validateGroundedAnswer(answer)).toMatchObject({
+			ok: false,
+			error: { code: "ARCHIVIST_ANSWER_CLAIM_LIMIT" },
+		});
+	});
+
+	it("accepts 24 total claims split across sections", () => {
+		const answer = answerWithClaimCounts(12, 12);
+
+		expect(validateGroundedAnswer(answer)).toMatchObject({ ok: true });
+	});
+
 	it.each([
 		["grounded", [], "ARCHIVIST_ANSWER_CITATION_REQUIRED"],
 		["no_evidence", [citation], "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN"],

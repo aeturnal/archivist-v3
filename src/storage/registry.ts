@@ -1,3 +1,5 @@
+import { constants } from "node:fs";
+import { lstat, open, type FileHandle } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import type {
 	CorpusRegistry,
@@ -37,6 +39,95 @@ function registryError(): StableError {
 		code: "ARCHIVIST_REGISTRY_ERROR",
 		message: "The corpus registry operation failed.",
 	};
+}
+
+function hasCode(error: unknown, code: string): boolean {
+	return (
+		typeof error === "object" &&
+		error !== null &&
+		"code" in error &&
+		error.code === code
+	);
+}
+
+async function assertFileIdentity(
+	path: string,
+	handle: FileHandle,
+): Promise<void> {
+	const [openedDetails, pathDetails] = await Promise.all([
+		handle.stat(),
+		lstat(path),
+	]);
+	if (
+		!openedDetails.isFile() ||
+		pathDetails.isSymbolicLink() ||
+		!pathDetails.isFile() ||
+		openedDetails.dev !== pathDetails.dev ||
+		openedDetails.ino !== pathDetails.ino
+	) {
+		throw registryError();
+	}
+}
+
+async function openRegistryFile(path: string): Promise<FileHandle> {
+	const flags = constants.O_RDWR | constants.O_NOFOLLOW;
+	let handle: FileHandle;
+	try {
+		handle = await open(path, flags);
+	} catch (error) {
+		if (!hasCode(error, "ENOENT")) {
+			throw error;
+		}
+		try {
+			handle = await open(
+				path,
+				flags | constants.O_CREAT | constants.O_EXCL,
+				0o600,
+			);
+		} catch (createError) {
+			if (!hasCode(createError, "EEXIST")) {
+				throw createError;
+			}
+			handle = await open(path, flags);
+		}
+	}
+
+	try {
+		await assertFileIdentity(path, handle);
+		if (process.platform !== "win32") {
+			await handle.chmod(0o600);
+		}
+		return handle;
+	} catch (error) {
+		await handle.close();
+		throw error;
+	}
+}
+
+async function secureExistingSidecar(path: string): Promise<void> {
+	let handle: FileHandle;
+	try {
+		handle = await open(path, constants.O_RDWR | constants.O_NOFOLLOW);
+	} catch (error) {
+		if (hasCode(error, "ENOENT")) {
+			return;
+		}
+		throw error;
+	}
+
+	try {
+		await assertFileIdentity(path, handle);
+		if (process.platform !== "win32") {
+			await handle.chmod(0o600);
+		}
+	} finally {
+		await handle.close();
+	}
+}
+
+async function secureSqliteSidecars(path: string): Promise<void> {
+	await secureExistingSidecar(`${path}-wal`);
+	await secureExistingSidecar(`${path}-shm`);
 }
 
 function invalidState(): StableError {
@@ -182,11 +273,15 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		fingerprint: IndexFingerprint,
 	): Promise<SqliteCorpusRegistry> {
 		let database: DatabaseSync | undefined;
+		let registryFile: FileHandle | undefined;
 		try {
+			registryFile = await openRegistryFile(path);
+			await secureSqliteSidecars(path);
 			database = new DatabaseSync(path, {
 				enableForeignKeyConstraints: true,
 				enableDoubleQuotedStringLiterals: false,
 			});
+			await assertFileIdentity(path, registryFile);
 			database.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
 			database.exec("BEGIN IMMEDIATE;");
 			try {
@@ -256,10 +351,24 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 				database.exec("ROLLBACK;");
 				throw error;
 			}
+			await assertFileIdentity(path, registryFile);
+			await secureSqliteSidecars(path);
+			await registryFile.close();
+			registryFile = undefined;
 			return new SqliteCorpusRegistry(database, fingerprint);
 		} catch (error) {
-			database?.close();
-			throw publicError(error);
+			const sanitized = publicError(error);
+			try {
+				database?.close();
+			} catch {
+				// Preserve the original sanitized open failure.
+			}
+			try {
+				await registryFile?.close();
+			} catch {
+				// Preserve the original sanitized open failure.
+			}
+			throw sanitized;
 		}
 	}
 

@@ -1,5 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
+import { chmod, stat, symlink } from "node:fs/promises";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
 import type {
 	DocumentVersionState,
 	IndexFingerprint,
@@ -7,7 +9,7 @@ import type {
 	VersionId,
 } from "../../src/domain/contracts.js";
 import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
-import { temporaryLayout } from "../helpers.js";
+import { temporaryDirectory, temporaryLayout } from "../helpers.js";
 
 const openRegistries = new Set<SqliteCorpusRegistry>();
 
@@ -124,6 +126,60 @@ it("returns only an activated ready version and performs no Layer-1 recovery mut
 		cleanupRequired: [],
 	});
 });
+
+it.skipIf(process.platform === "win32")(
+	"rejects a registry-path symlink",
+	async () => {
+		const layout = await temporaryLayout();
+		const target = join(await temporaryDirectory(), "outside.sqlite3");
+		new DatabaseSync(target).close();
+		await symlink(target, layout.registryPath);
+
+		const outcome = await SqliteCorpusRegistry.open(
+			layout.registryPath,
+			layout.fingerprint,
+		).then(
+			(registry) => {
+				registry.close();
+				return undefined;
+			},
+			(error: unknown) => error,
+		);
+
+		expect(outcome).toEqual({
+			code: "ARCHIVIST_REGISTRY_ERROR",
+			message: "The corpus registry operation failed.",
+		});
+	},
+);
+
+it.skipIf(process.platform === "win32")(
+	"creates and repairs the database and existing sidecars to mode 0600",
+	async () => {
+		const previousUmask = process.umask(0);
+		try {
+			const layout = await temporaryLayout();
+			await openRegistry(layout.registryPath, layout.fingerprint);
+			const paths = [
+				layout.registryPath,
+				`${layout.registryPath}-wal`,
+				`${layout.registryPath}-shm`,
+			];
+
+			for (const path of paths) {
+				expect((await stat(path)).mode & 0o777).toBe(0o600);
+				await chmod(path, 0o666);
+			}
+
+			await openRegistry(layout.registryPath, layout.fingerprint);
+			for (const path of paths) {
+				expect((await stat(path)).mode & 0o777).toBe(0o600);
+			}
+		} finally {
+			process.umask(previousUmask);
+		}
+	},
+);
 
 it("persists schema version 1 and WAL with configured foreign keys", async () => {
 	const layout = await temporaryLayout();
@@ -387,6 +443,34 @@ it("returns records only through ready active joins", async () => {
 	expect(
 		Object.hasOwn((await registry.listActive())[0] ?? {}, "contentHash"),
 	).toBe(false);
+});
+
+it("preserves the sanitized open error when failed-open close throws", async () => {
+	const layout = await temporaryLayout();
+	const malformed = new DatabaseSync(layout.registryPath);
+	malformed.exec("CREATE TABLE schema_meta (wrong_column INTEGER) STRICT;");
+	malformed.close();
+
+	const close = vi
+		.spyOn(DatabaseSync.prototype, "close")
+		.mockImplementationOnce(() => {
+			throw new Error("private failed-open close error");
+		});
+	try {
+		const error = await captureRejection(
+			SqliteCorpusRegistry.open(layout.registryPath, layout.fingerprint),
+		);
+
+		expect(error).toEqual({
+			code: "ARCHIVIST_REGISTRY_ERROR",
+			message: "The corpus registry operation failed.",
+		});
+		expect(JSON.stringify(error)).not.toContain(
+			"private failed-open close error",
+		);
+	} finally {
+		close.mockRestore();
+	}
 });
 
 it("rejects a persisted profile mismatch when reopening the registry", async () => {

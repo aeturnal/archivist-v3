@@ -346,6 +346,16 @@ export function validateGroundedAnswer(
 	}
 
 	const claims = input.sections.flatMap((section) => section.claims);
+	if (claims.length > QUERY_LIMITS.claims) {
+		return {
+			ok: false,
+			error: {
+				code: "ARCHIVIST_ANSWER_CLAIM_LIMIT",
+				message: `An answer cannot contain more than ${QUERY_LIMITS.claims} total claims.`,
+			},
+		};
+	}
+
 	if (claims.some((claim) => claim.citations.length === 0)) {
 		return {
 			ok: false,
