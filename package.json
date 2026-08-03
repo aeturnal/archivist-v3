@@ -1,0 +1,38 @@
+{
+  "name": "archivist",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "archivist": "dist/bin/archivist.js"
+  },
+  "files": [
+    "dist",
+    "resources",
+    "README.md",
+    "docs/layer-1.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-resources.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest --run",
+    "e2e": "vitest --run test/e2e/secure-vertical-slice.test.ts",
+    "check": "npm run typecheck && npm test && npm run build"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "0.83.0",
+    "@iarna/toml": "2.2.5",
+    "@lancedb/lancedb": "0.33.0",
+    "openai": "7.3.0",
+    "typebox": "1.3.10"
+  },
+  "devDependencies": {
+    "@types/node": "24.12.4",
+    "tsx": "4.23.5",
+    "typescript": "5.9.3",
+    "vitest": "4.1.10"
+  }
+}
