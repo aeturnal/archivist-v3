@@ -612,6 +612,7 @@ class ArchivistCoordinator {
 		this.toolCalls.clear();
 		this.agentEnds = new WeakSet<object>();
 		this.pending = new Set<Promise<void>>();
+		this.searchGate.reset();
 		this.session = session;
 		this.unsubscribe = session.subscribe((event) => this.observe(event));
 	}

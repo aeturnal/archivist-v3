@@ -1293,6 +1293,73 @@ it("resets coordinator state when a replacement session binds", async () => {
 	expect(app.traces.get(newSearch.queryRunId)?.status).toBeUndefined();
 });
 
+it("resets the shared search gate only when a replacement session binds", async () => {
+	const app = await appWithCredential();
+	const fixture = fakeRuntimeFixture();
+	Object.defineProperty(fixture.session, "thinkingLevel", { value: selection.thinking });
+	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
+	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
+		capturedFactory = factory;
+		return fixture.runtime;
+	});
+	await createArchivistRuntime(app, selection);
+	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
+
+	const replacement = new FakeSession();
+	Object.defineProperty(replacement, "thinkingLevel", { value: selection.thinking });
+	let productionTools: ToolDefinition[] | undefined;
+	let createdSessionCount = 0;
+	vi.mocked(createAgentSessionFromServices).mockImplementation(async (options) => {
+		productionTools = options.customTools;
+		createdSessionCount += 1;
+		const session = createdSessionCount <= 2 ? fixture.session : replacement;
+		return { session: session as unknown as AgentSession, extensionsResult: {} as never };
+	});
+	const factoryOptions = {
+		cwd: app.layout.home,
+		agentDir: dirname(app.layout.piAuth),
+		sessionManager: SessionManager.create(app.layout.home, app.layout.sessionsDir),
+	};
+
+	await capturedFactory(factoryOptions);
+	if (productionTools === undefined) throw new Error("Expected production tools.");
+	const originalSearch = app.search.search.bind(app.search);
+	let serviceCalls = 0;
+	vi.spyOn(app.search, "search").mockImplementation(async (question) => {
+		serviceCalls += 1;
+		return originalSearch(question);
+	});
+	const oldSearch = await executeTool(productionTools, "search_corpus", {
+		question: "old session search",
+	});
+	expect(oldSearch.details).toMatchObject({ kind: "search", outcome: "success" });
+	expect(serviceCalls).toBe(1);
+
+	await capturedFactory(factoryOptions);
+	const sameSessionSearch = await executeTool(productionTools, "search_corpus", {
+		question: "duplicate same session search",
+	});
+	expect(sameSessionSearch.details).toEqual({ kind: "error", code: "ARCHIVIST_SEARCH_LIMIT" });
+	expect(serviceCalls).toBe(1);
+
+	await capturedFactory(factoryOptions);
+	const replacementSearch = await executeTool(productionTools, "search_corpus", {
+		question: "replacement session search",
+	});
+	expect(replacementSearch.details).toMatchObject({ kind: "search", outcome: "success" });
+	expect(serviceCalls).toBe(2);
+
+	await capturedFactory(factoryOptions);
+	const duplicateReplacementSearch = await executeTool(productionTools, "search_corpus", {
+		question: "duplicate replacement session search",
+	});
+	expect(duplicateReplacementSearch.details).toEqual({
+		kind: "error",
+		code: "ARCHIVIST_SEARCH_LIMIT",
+	});
+	expect(serviceCalls).toBe(2);
+});
+
 it("does not await replacement-session pending work after a concurrent rebind", async () => {
 	const app = await appWithCredential();
 	const fixture = fakeRuntimeFixture();
