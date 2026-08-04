@@ -1,0 +1,123 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { pathToFileURL } from "node:url";
+import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
+import { expect, it } from "vitest";
+import { createArchivistResourceLoader } from "../../src/pi/resources.js";
+
+const execFileAsync = promisify(execFile);
+const projectRoot = resolve(import.meta.dirname, "../..");
+const policyPath = resolve("resources/main-agent/AGENTS.md");
+const allowedTools = [
+	"ingest_documents",
+	"list_documents",
+	"inspect_document",
+	"search_corpus",
+	"read_evidence",
+	"corpus_status",
+	"submit_grounded_answer",
+];
+
+it.each([
+	[
+		"source",
+		join(projectRoot, "src/pi/resources.ts"),
+		["--import", pathToFileURL(join(projectRoot, "node_modules/tsx/dist/loader.mjs")).href],
+	],
+] as const)("loads the bundled policy from a temporary CWD (%s)", async (_kind, modulePath, loaderArgs) => {
+	const cwd = await mkdtemp(join(tmpdir(), "archivist-resources-cwd-"));
+	const script = [
+		`import { createArchivistResourceLoader } from ${JSON.stringify(pathToFileURL(modulePath).href)};`,
+		`const loader = await createArchivistResourceLoader(${JSON.stringify(policyPath)});`,
+		"process.stdout.write(loader.getAgentsFiles().agentsFiles[0].content);",
+	].join("\n");
+
+	const result = await execFileAsync(process.execPath, [...loaderArgs, "--input-type=module", "--eval", script], { cwd });
+
+	expect(result.stdout).toContain("# Archivist operating policy");
+});
+
+it("loads only the bundled Archivist policy", async () => {
+	const loader = await createArchivistResourceLoader(policyPath);
+
+	expect(loader.getAgentsFiles().agentsFiles).toHaveLength(1);
+	expect(loader.getAgentsFiles().agentsFiles[0]).toEqual({
+		path: policyPath,
+		content: await readFile(policyPath, "utf8"),
+	});
+	expect(loader.getExtensions()).toEqual({
+		extensions: [],
+		errors: [],
+		runtime: expect.any(Object),
+	});
+	expect(loader.getSkills()).toEqual({ skills: [], diagnostics: [] });
+	expect(loader.getPrompts()).toEqual({ prompts: [], diagnostics: [] });
+	expect(loader.getThemes()).toEqual({ themes: [], diagnostics: [] });
+	expect(loader.getSystemPrompt()).toBeUndefined();
+	expect(loader.getSystemPromptSource()).toBeUndefined();
+	expect(loader.getAppendSystemPrompt()).toEqual([]);
+	expect(loader.getAppendSystemPromptSources()).toEqual([]);
+	expect(loader).toSatisfy((value): value is ResourceLoader => value satisfies ResourceLoader);
+});
+
+it("contains the seven-tool closed-world policy", async () => {
+	const loader = await createArchivistResourceLoader(policyPath);
+	const policy = loader.getAgentsFiles().agentsFiles[0]!.content;
+
+	expect(policy).toContain("search_corpus");
+	expect(policy).toContain("at most 8");
+	expect(policy).toContain("full exact untruncated chunks");
+	expect(policy).toContain("read_evidence");
+	expect(policy).toContain("submit_grounded_answer");
+	expect(policy).toContain("No free-form factual answer");
+	for (const tool of allowedTools) expect(policy).toContain(`\`${tool}\``);
+	expect(policy.match(/`[a-z][a-z_]+`/g)).toEqual(
+		expect.arrayContaining(allowedTools.map((tool) => `\`${tool}\``)),
+	);
+	expect(policy).toContain("does not load ambient");
+});
+
+it("does not expose ambient or project resource markers", async () => {
+	const root = await mkdtemp(join(tmpdir(), "archivist-resources-"));
+	await mkdir(join(root, ".pi", "agent"), { recursive: true });
+	await writeFile(join(root, "AGENTS.md"), "ambient marker");
+	await writeFile(join(root, ".pi", "agent", "AGENTS.md"), "project marker");
+	const loader = await createArchivistResourceLoader(policyPath);
+
+	expect(loader.getAgentsFiles().agentsFiles.map((file) => file.path)).toEqual([
+		policyPath,
+	]);
+});
+
+it("rejects foreign and symlink policy paths without naming them", async () => {
+	const root = await mkdtemp(join(tmpdir(), "archivist-resources-"));
+	const foreign = join(root, "foreign-policy");
+	const linked = join(root, "linked-policy");
+	await writeFile(foreign, "foreign policy");
+	await symlink(policyPath, linked);
+
+	for (const path of [foreign, linked]) {
+		await expect(createArchivistResourceLoader(path)).rejects.toThrow(
+			"Archivist policy could not be loaded.",
+		);
+		await expect(createArchivistResourceLoader(path)).rejects.not.toThrow(path);
+	}
+});
+
+it("returns fresh resource snapshots after caller mutation", async () => {
+	const loader = await createArchivistResourceLoader(policyPath);
+	const agents = loader.getAgentsFiles();
+	agents.agentsFiles.push({ path: "ambient", content: "ambient" });
+	agents.agentsFiles[0]!.content = "changed";
+	const extensions = loader.getExtensions();
+	extensions.extensions.push({} as never);
+
+	expect(loader.getAgentsFiles().agentsFiles).toHaveLength(1);
+	expect(loader.getAgentsFiles().agentsFiles[0]!.content).toBe(
+		await readFile(policyPath, "utf8"),
+	);
+	expect(loader.getExtensions().extensions).toEqual([]);
+});
