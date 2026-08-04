@@ -1,0 +1,786 @@
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import type {
+	AgentSession,
+	AgentSessionEvent,
+	CreateAgentSessionRuntimeFactory,
+} from "@earendil-works/pi-coding-agent";
+import {
+	AgentSessionRuntime,
+	createAgentSessionFromServices,
+	createAgentSessionRuntime,
+	ModelRuntime,
+	SessionManager,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+import { afterEach, expect, it, vi } from "vitest";
+import type { ArchivistContainer } from "../../src/app/container.js";
+import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
+import {
+	createArchivistRuntime,
+	runArchivistSession,
+	type RuntimeSelection,
+} from "../../src/pi/runtime.js";
+import { makeOfflineContainer } from "../helpers.js";
+
+vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@earendil-works/pi-coding-agent")>();
+	return {
+		...actual,
+		createAgentSessionFromServices: vi.fn(actual.createAgentSessionFromServices),
+		createAgentSessionRuntime: vi.fn(actual.createAgentSessionRuntime),
+	};
+});
+
+const selection = {
+	provider: "openai",
+	modelId: "gpt-5",
+	thinking: "medium",
+} satisfies RuntimeSelection;
+const toolNames = [
+	"ingest_documents",
+	"list_documents",
+	"inspect_document",
+	"search_corpus",
+	"read_evidence",
+	"corpus_status",
+	"submit_grounded_answer",
+];
+
+async function appWithCredential(
+	credential: unknown = { type: "api_key", key: "sk-offline-test" },
+	provider = selection.provider,
+): Promise<ArchivistContainer> {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	await writeFile(app.layout.piAuth, JSON.stringify({ [provider]: credential }));
+	return app;
+}
+
+function code(error: unknown): unknown {
+	return typeof error === "object" && error !== null && "code" in error
+		? error.code
+		: undefined;
+}
+
+function sessionJsonl(cwd: string): string {
+	return `${JSON.stringify({
+		type: "session",
+		id: "session-id",
+		timestamp: "2026-08-04T00:00:00.000Z",
+		cwd,
+	})}\n`;
+}
+
+class FakeSession {
+	readonly listeners = new Set<(event: AgentSessionEvent) => void>();
+	readonly followUps: string[] = [];
+	readonly waitForIdle = vi.fn(async () => {});
+	readonly dispose = vi.fn(async () => {});
+	readonly agent = {
+		state: { tools: toolNames.map((name) => ({ name })) },
+	};
+	subscribeCount = 0;
+	unsubscribeCount = 0;
+
+	subscribe(listener: (event: AgentSessionEvent) => void): () => void {
+		this.subscribeCount += 1;
+		this.listeners.add(listener);
+		return () => {
+			if (this.listeners.delete(listener)) this.unsubscribeCount += 1;
+		};
+	}
+
+	async followUp(text: string): Promise<void> {
+		this.followUps.push(text);
+	}
+
+	emit(event: AgentSessionEvent): void {
+		for (const listener of [...this.listeners]) listener(event);
+	}
+}
+
+interface FakeRuntimeFixture {
+	readonly runtime: AgentSessionRuntime;
+	readonly session: FakeSession;
+	readonly dispose: ReturnType<typeof vi.fn>;
+	readonly switchSession: ReturnType<typeof vi.fn>;
+	readonly importFromJsonl: ReturnType<typeof vi.fn>;
+}
+
+function fakeRuntimeFixture(): FakeRuntimeFixture {
+	const session = new FakeSession();
+	let rebind: ((session: AgentSession) => Promise<void>) | undefined;
+	const dispose = vi.fn(async () => {
+		for (const listener of [...session.listeners]) session.listeners.delete(listener);
+	});
+	const runtime = Object.create(AgentSessionRuntime.prototype) as AgentSessionRuntime;
+	Object.defineProperty(runtime, "session", {
+		get: () => session as unknown as AgentSession,
+	});
+	runtime.setRebindSession = (callback) => {
+		rebind = callback;
+	};
+	runtime.dispose = dispose;
+	const switchSession = vi.fn(async () => ({ cancelled: false }));
+	const importFromJsonl = vi.fn(async () => ({ cancelled: false }));
+	runtime.switchSession = switchSession;
+	runtime.importFromJsonl = importFromJsonl;
+	Object.defineProperty(runtime, "rebind", { get: () => rebind });
+	return { runtime, session, dispose, switchSession, importFromJsonl };
+}
+
+async function createWithFakeRuntime(app: ArchivistContainer): Promise<FakeRuntimeFixture> {
+	const fixture = fakeRuntimeFixture();
+	vi.mocked(createAgentSessionRuntime).mockResolvedValueOnce(fixture.runtime);
+	await createArchivistRuntime(app, selection);
+	return fixture;
+}
+
+function searchEvent(
+	queryRunId: string,
+	toolCallId = `${queryRunId}-search-call`,
+): Extract<AgentSessionEvent, { type: "tool_execution_end" }> {
+	return {
+		type: "tool_execution_end",
+		toolCallId,
+		toolName: "search_corpus",
+		result: {
+			content: [],
+			details: { kind: "search", queryRunId, evidence: [] },
+		},
+		isError: false,
+	};
+}
+
+function finalEvent(queryRunId: string, terminate = true): AgentSessionEvent {
+	return {
+		type: "tool_execution_end",
+		toolCallId: `${queryRunId}-final-call`,
+		toolName: "submit_grounded_answer",
+		result: {
+			content: [],
+			details: { kind: "validated_final", queryRunId },
+			...(terminate ? { terminate: true } : {}),
+		},
+		isError: false,
+	};
+}
+
+function agentEndEvent({
+	willRetry = false,
+	stopReason = "stop",
+}: {
+	willRetry?: boolean;
+	stopReason?: "stop" | "error" | "aborted";
+} = {}): Extract<AgentSessionEvent, { type: "agent_end" }> {
+	return {
+		type: "agent_end",
+		willRetry,
+		messages: [{
+			role: "assistant",
+			content: [],
+			api: "openai-responses",
+			provider: "openai",
+			model: "gpt-5",
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason,
+			timestamp: 0,
+		}],
+	};
+}
+
+function deferred<T>(): {
+	readonly promise: Promise<T>;
+	resolve(value: T): void;
+} {
+	let resolvePromise: ((value: T) => void) | undefined;
+	const promise = new Promise<T>((resolve) => {
+		resolvePromise = resolve;
+	});
+	return {
+		promise,
+		resolve(value) {
+			if (resolvePromise === undefined) throw new Error("Deferred promise already resolved.");
+			resolvePromise(value);
+		},
+	};
+}
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.mocked(createAgentSessionFromServices).mockClear();
+	vi.mocked(createAgentSessionRuntime).mockClear();
+});
+
+it("uses isolated managers, literal resources, explicit model/thinking, and exactly seven custom tools", async () => {
+	const app = await appWithCredential();
+	const originalModelCreate = ModelRuntime.create.bind(ModelRuntime);
+	const modelCreates: unknown[] = [];
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
+		modelCreates.push(options);
+		return originalModelCreate(options);
+	});
+	const originalSessionCreate = SessionManager.create.bind(SessionManager);
+	const sessionCreates: unknown[][] = [];
+	vi.spyOn(SessionManager, "create").mockImplementation((...args) => {
+		sessionCreates.push(args);
+		return originalSessionCreate(...args);
+	});
+	const originalSettingsCreate = SettingsManager.create.bind(SettingsManager);
+	const settingsCreates: unknown[][] = [];
+	vi.spyOn(SettingsManager, "create").mockImplementation((...args) => {
+		settingsCreates.push(args);
+		return originalSettingsCreate(...args);
+	});
+	vi.spyOn(ModelRuntime.prototype, "getAvailable").mockRejectedValue(
+		new Error("getAvailable must not be called"),
+	);
+
+	const runtime = await createArchivistRuntime(app, selection);
+	try {
+		expect(modelCreates).toEqual([{
+			authPath: app.layout.piAuth,
+			modelsPath: app.layout.piModels,
+			allowModelNetwork: false,
+		}]);
+		expect(sessionCreates).toEqual([[app.layout.home, app.layout.sessionsDir]]);
+		expect(settingsCreates).toEqual([[
+			app.layout.home,
+			dirname(app.layout.piAuth),
+			{ projectTrusted: false },
+		]]);
+		expect(runtime.cwd).toBe(app.layout.home);
+		expect(runtime.services.agentDir).toBe(dirname(app.layout.piAuth));
+		expect(runtime.services.modelRuntime).toBe(runtime.session.modelRuntime);
+		expect(runtime.session.model).toMatchObject({ provider: "openai", id: "gpt-5" });
+		expect(runtime.session.thinkingLevel).toBe("medium");
+		expect(runtime.session.sessionManager.getCwd()).toBe(app.layout.home);
+		expect(runtime.session.sessionManager.getSessionDir()).toBe(app.layout.sessionsDir);
+		expect(runtime.session.getActiveToolNames()).toEqual(toolNames);
+		expect(runtime.session.agent.state.tools.map((tool) => tool.name)).toEqual(toolNames);
+		expect(runtime.session.resourceLoader.getAgentsFiles().agentsFiles).toEqual([
+			expect.objectContaining({
+				path: resolve("resources/main-agent/AGENTS.md"),
+			}),
+		]);
+		expect(runtime.session.resourceLoader.getExtensions().extensions).toEqual([]);
+	} finally {
+		await runtime.dispose();
+	}
+});
+
+it("uses only complete isolated global defaults when selection is omitted", async () => {
+	const app = await appWithCredential();
+	const piDir = dirname(app.layout.piAuth);
+	await writeFile(resolve(piDir, "settings.json"), JSON.stringify({
+		defaultProvider: "openai",
+		defaultModel: "gpt-5",
+		defaultThinkingLevel: "medium",
+	}));
+	await mkdir(resolve(app.layout.home, ".pi"));
+	await writeFile(resolve(app.layout.home, ".pi", "settings.json"), JSON.stringify({
+		defaultProvider: "foreign",
+		defaultModel: "foreign-model",
+		defaultThinkingLevel: "high",
+	}));
+
+	const runtime = await createArchivistRuntime(app);
+	try {
+		expect(runtime.session.model).toMatchObject({ provider: "openai", id: "gpt-5" });
+		expect(runtime.session.thinkingLevel).toBe("medium");
+	} finally {
+		await runtime.dispose();
+	}
+});
+
+it("rejects incomplete isolated global defaults but retains an explicit selection override", async () => {
+	const app = await appWithCredential();
+	await expect(createArchivistRuntime(app)).rejects.toMatchObject({
+		code: "ARCHIVIST_PI_SELECTION_INVALID",
+	});
+
+	const runtime = await createArchivistRuntime(app, selection);
+	await runtime.dispose();
+});
+
+it("rejects ambient-only and wrong-provider authentication without exposing selection data", async () => {
+	const oldKey = process.env.OPENAI_API_KEY;
+	process.env.OPENAI_API_KEY = "ambient-secret";
+	try {
+		const ambient = await appWithCredential(undefined);
+		await writeFile(ambient.layout.piAuth, "{}");
+		const wrongProvider = await appWithCredential(
+			{ type: "api_key", key: "other-secret" },
+			"anthropic",
+		);
+		for (const app of [ambient, wrongProvider]) {
+			const failure = await createArchivistRuntime(app, selection).catch((error) => error);
+			expect(code(failure)).toBe("ARCHIVIST_PI_AUTH_REQUIRED");
+			expect(JSON.stringify(failure)).not.toMatch(/ambient-secret|other-secret|gpt-5|openai/);
+		}
+	} finally {
+		if (oldKey === undefined) delete process.env.OPENAI_API_KEY;
+		else process.env.OPENAI_API_KEY = oldKey;
+	}
+});
+
+it.each([
+	[{ type: "api_key", key: "$ARCHIVIST_RUNTIME_KEY" }, "environment reference"],
+	[{ type: "api_key", key: "!printf secret" }, "command reference"],
+	[{ type: "api_key", key: "   " }, "blank key"],
+	[{ type: "api_key", env: { OPENAI_API_KEY: "secret" } }, "env-only key"],
+	[{ type: "oauth", access: "", refresh: "refresh", expires: Date.now() + 60_000 }, "malformed OAuth"],
+	[{ type: "unknown", key: "secret" }, "unknown type"],
+] as const)("rejects a stored %s credential", async (credential, _label) => {
+	const app = await appWithCredential(credential);
+	await expect(createArchivistRuntime(app, selection)).rejects.toMatchObject({
+		code: "ARCHIVIST_PI_AUTH_REQUIRED",
+	});
+});
+
+it.each([
+	{ type: "api_key", key: "sk-literal-offline" },
+	{ type: "oauth", access: "access", refresh: "refresh", expires: Date.now() + 60_000 },
+] as const)("accepts a direct stored $type credential", async (credential) => {
+	const app = await appWithCredential(credential);
+	const fixture = await createWithFakeRuntime(app);
+	expect(fixture.session.subscribeCount).toBe(1);
+});
+
+it("rejects missing models and invalid selection strings or thinking levels with stable errors", async () => {
+	const app = await appWithCredential();
+	await expect(createArchivistRuntime(app, {
+		...selection,
+		modelId: "not-a-real-model",
+	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_MODEL_UNAVAILABLE" });
+
+	for (const candidate of [
+		null as unknown as RuntimeSelection,
+		{ ...selection, provider: "" },
+		{ ...selection, modelId: " gpt-5" },
+	] as RuntimeSelection[]) {
+		await expect(createArchivistRuntime(app, candidate)).rejects.toMatchObject({
+			code: "ARCHIVIST_PI_SELECTION_INVALID",
+		});
+	}
+	await expect(createArchivistRuntime(app, {
+		...selection,
+		thinking: "extreme" as RuntimeSelection["thinking"],
+	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_THINKING_INVALID" });
+});
+
+it("rejects runtime factory cwd changes away from Archivist home", async () => {
+	const app = await appWithCredential();
+	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
+	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
+		capturedFactory = factory;
+		return fakeRuntimeFixture().runtime;
+	});
+	await createArchivistRuntime(app, selection);
+	const foreignManager = SessionManager.inMemory(resolve(app.layout.home, "foreign"));
+	await expect(capturedFactory?.({
+		cwd: resolve(app.layout.home, "foreign"),
+		agentDir: dirname(app.layout.piAuth),
+		sessionManager: foreignManager,
+	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_CWD_INVALID" });
+});
+
+it("rejects external session managers despite an Archivist working directory", async () => {
+	const app = await appWithCredential();
+	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
+	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
+		capturedFactory = factory;
+		return fakeRuntimeFixture().runtime;
+	});
+	await createArchivistRuntime(app, selection);
+	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
+
+	const externalDir = SessionManager.create(
+		app.layout.home,
+		resolve(app.layout.home, "external-sessions"),
+	);
+	await expect(capturedFactory({
+		cwd: app.layout.home,
+		agentDir: dirname(app.layout.piAuth),
+		sessionManager: externalDir,
+	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_SESSION_INVALID" });
+
+	const externalFile = SessionManager.open(
+		resolve(app.layout.home, "external-session.jsonl"),
+		app.layout.sessionsDir,
+		app.layout.home,
+	);
+	await expect(capturedFactory({
+		cwd: app.layout.home,
+		agentDir: dirname(app.layout.piAuth),
+		sessionManager: externalFile,
+	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_SESSION_INVALID" });
+});
+
+it("rejects symlinked session files even when their lexical path is under the session directory", async () => {
+	const app = await appWithCredential();
+	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
+	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
+		capturedFactory = factory;
+		return fakeRuntimeFixture().runtime;
+	});
+	await createArchivistRuntime(app, selection);
+	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
+	const externalFile = resolve(app.layout.home, "external-session.jsonl");
+	await writeFile(externalFile, sessionJsonl(app.layout.home));
+	const sessionFile = resolve(app.layout.sessionsDir, "linked-session.jsonl");
+	await symlink(externalFile, sessionFile);
+	const linkedManager = {
+		getCwd: () => app.layout.home,
+		getSessionDir: () => app.layout.sessionsDir,
+		getSessionFile: () => sessionFile,
+	} as SessionManager;
+
+	await expect(capturedFactory({
+		cwd: app.layout.home,
+		agentDir: dirname(app.layout.piAuth),
+		sessionManager: linkedManager,
+	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_SESSION_INVALID" });
+});
+
+it("rejects a Pi session whose thinking level was clamped", async () => {
+	const app = await appWithCredential();
+	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
+	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
+		capturedFactory = factory;
+		return fakeRuntimeFixture().runtime;
+	});
+	await createArchivistRuntime(app, selection);
+	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
+	const created = fakeRuntimeFixture();
+	Object.defineProperty(created.session, "thinkingLevel", { value: "low" });
+	vi.mocked(createAgentSessionFromServices).mockResolvedValueOnce({
+		session: created.session as unknown as AgentSession,
+		extensionsResult: {} as never,
+	});
+
+	await expect(capturedFactory({
+		cwd: app.layout.home,
+		agentDir: dirname(app.layout.piAuth),
+		sessionManager: SessionManager.create(app.layout.home, app.layout.sessionsDir),
+	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_THINKING_UNSUPPORTED" });
+	expect(created.session.dispose).toHaveBeenCalledOnce();
+});
+
+it("keeps the current session usable when runtime resume or import targets an external path", async () => {
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	const currentSession = fixture.runtime.session;
+	const externalFile = resolve(app.layout.home, "external-session.jsonl");
+	await writeFile(externalFile, sessionJsonl(app.layout.home));
+
+	await expect(fixture.runtime.switchSession(externalFile)).rejects.toMatchObject({
+		code: "ARCHIVIST_PI_SESSION_INVALID",
+	});
+	await expect(fixture.runtime.importFromJsonl(externalFile)).rejects.toMatchObject({
+		code: "ARCHIVIST_PI_SESSION_INVALID",
+	});
+
+	expect(fixture.switchSession).not.toHaveBeenCalled();
+	expect(fixture.importFromJsonl).not.toHaveBeenCalled();
+	expect(fixture.runtime.session).toBe(currentSession);
+});
+
+it("rejects a symlinked resume candidate before SessionManager can open its external target", async () => {
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	const externalFile = resolve(app.layout.home, "external-session.jsonl");
+	const externalContent = sessionJsonl(app.layout.home);
+	await writeFile(externalFile, externalContent);
+	const candidate = resolve(app.layout.sessionsDir, "linked-session.jsonl");
+	await symlink(externalFile, candidate);
+	const open = vi.spyOn(SessionManager, "open");
+
+	await expect(fixture.runtime.switchSession(candidate)).rejects.toMatchObject({
+		code: "ARCHIVIST_PI_SESSION_INVALID",
+	});
+
+	expect(open).not.toHaveBeenCalled();
+	expect(await readFile(externalFile, "utf8")).toBe(externalContent);
+	expect(fixture.switchSession).not.toHaveBeenCalled();
+});
+
+it("delegates physically contained resume and import but rejects a cwd override outside Archivist home", async () => {
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	const sessionFile = resolve(app.layout.sessionsDir, "internal-session.jsonl");
+	await writeFile(sessionFile, sessionJsonl(app.layout.home));
+
+	await expect(fixture.runtime.switchSession(sessionFile)).resolves.toEqual({
+		cancelled: false,
+	});
+	await expect(fixture.runtime.importFromJsonl(sessionFile)).resolves.toEqual({
+		cancelled: false,
+	});
+	await expect(fixture.runtime.switchSession(sessionFile, {
+		cwdOverride: resolve(app.layout.home, "other"),
+	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_CWD_INVALID" });
+
+	expect(fixture.switchSession).toHaveBeenCalledTimes(1);
+	expect(fixture.importFromJsonl).toHaveBeenCalledTimes(1);
+});
+
+it("queues one submit-only correction after search and finishes the next end as claim-free weak evidence", async () => {
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	const searched = await app.search.search("question with no corpus evidence");
+	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
+	const search = searchEvent(searched.queryRunId);
+	const firstEnd = agentEndEvent();
+	fixture.session.emit(search);
+	fixture.session.emit(search);
+	fixture.session.emit(firstEnd);
+	fixture.session.emit(firstEnd);
+	await runArchivistSession(fixture.runtime);
+
+	expect(fixture.session.followUps).toEqual([
+		"Use submit_grounded_answer now. Do not reply with assistant prose.",
+	]);
+	expect(fixture.session.subscribeCount).toBe(1);
+	fixture.session.emit(agentEndEvent());
+	fixture.session.emit(agentEndEvent());
+	await runArchivistSession(fixture.runtime);
+
+	const trace = app.traces.get(searched.queryRunId);
+	expect(trace?.status).toBe("weak_evidence");
+	expect(trace?.events.at(-1)).toMatchObject({
+		code: "ARCHIVIST_FINAL_SUBMISSION_REQUIRED",
+		details: { correctionCount: 1, accepted: false },
+	});
+	expect(app.traces.render(searched.queryRunId)).toContain(
+		"code=ARCHIVIST_FINAL_SUBMISSION_REQUIRED",
+	);
+	expect(fixture.session.followUps).toHaveLength(1);
+});
+
+it("waits through a retry and accepts its terminating validated final without correction", async () => {
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	const searched = await app.search.search("retry then validated final");
+	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
+
+	fixture.session.emit(searchEvent(searched.queryRunId));
+	fixture.session.emit(agentEndEvent({ willRetry: true, stopReason: "error" }));
+	fixture.session.emit(finalEvent(searched.queryRunId));
+	fixture.session.emit(agentEndEvent());
+	await runArchivistSession(fixture.runtime);
+
+	expect(fixture.session.followUps).toEqual([]);
+	expect(app.traces.get(searched.queryRunId)?.status).toBeUndefined();
+});
+
+it("waits through a retry and queues one correction only after its clean terminal end", async () => {
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	const searched = await app.search.search("retry then clean end");
+	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
+
+	fixture.session.emit(searchEvent(searched.queryRunId));
+	fixture.session.emit(agentEndEvent({ willRetry: true, stopReason: "error" }));
+	fixture.session.emit(agentEndEvent());
+	await runArchivistSession(fixture.runtime);
+
+	expect(fixture.session.followUps).toEqual([
+		"Use submit_grounded_answer now. Do not reply with assistant prose.",
+	]);
+	expect(app.traces.get(searched.queryRunId)?.status).toBeUndefined();
+});
+
+it("finishes an unretried assistant error without leaking a correction to a later prompt", async () => {
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	const searched = await app.search.search("unretried error");
+	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
+
+	fixture.session.emit(searchEvent(searched.queryRunId));
+	fixture.session.emit(agentEndEvent({ stopReason: "error" }));
+	fixture.session.emit({ type: "agent_start" });
+	fixture.session.emit(agentEndEvent());
+	await runArchivistSession(fixture.runtime);
+
+	expect(fixture.session.followUps).toEqual([]);
+	expect(app.traces.get(searched.queryRunId)?.events.at(-1)).toMatchObject({
+		code: "ARCHIVIST_FINAL_SUBMISSION_REQUIRED",
+		details: { correctionCount: 0, accepted: false },
+	});
+});
+
+it("finishes an unretried assistant abort without leaking a correction to a later prompt", async () => {
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	const searched = await app.search.search("unretried abort");
+	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
+
+	fixture.session.emit(searchEvent(searched.queryRunId));
+	fixture.session.emit(agentEndEvent({ stopReason: "aborted" }));
+	fixture.session.emit({ type: "agent_start" });
+	fixture.session.emit(agentEndEvent());
+	await runArchivistSession(fixture.runtime);
+
+	expect(fixture.session.followUps).toEqual([]);
+	expect(app.traces.get(searched.queryRunId)?.events.at(-1)).toMatchObject({
+		code: "ARCHIVIST_FINAL_SUBMISSION_REQUIRED",
+		details: { correctionCount: 0, accepted: false },
+	});
+});
+
+it("does not correct or publish anything without a successful search", async () => {
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	fixture.session.emit(agentEndEvent());
+	fixture.session.emit(agentEndEvent());
+	await runArchivistSession(fixture.runtime);
+	expect(fixture.session.followUps).toEqual([]);
+});
+
+it("finishes claim-free when correction enqueue rejects without leaking a rejection", async () => {
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	const searched = await app.search.search("rejected correction");
+	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
+	fixture.session.followUp = vi.fn(async () => {
+		throw new Error("enqueue failed");
+	});
+	fixture.session.emit(searchEvent(searched.queryRunId));
+	fixture.session.emit(agentEndEvent());
+	await expect(runArchivistSession(fixture.runtime)).resolves.toBeUndefined();
+
+	expect(app.traces.get(searched.queryRunId)?.status).toBe("weak_evidence");
+	expect(app.traces.get(searched.queryRunId)?.events.at(-1)).toMatchObject({
+		code: "ARCHIVIST_FINAL_SUBMISSION_REQUIRED",
+		details: { correctionCount: 1, accepted: false },
+	});
+});
+
+it("resets coordinator state when a replacement session binds", async () => {
+	const app = await appWithCredential();
+	const fixture = fakeRuntimeFixture();
+	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
+	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
+		capturedFactory = factory;
+		return fixture.runtime;
+	});
+	await createArchivistRuntime(app, selection);
+	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
+	const oldSearch = await app.search.search("old session search");
+	const newSearch = await app.search.search("new session search");
+	if (oldSearch.kind !== "success" || newSearch.kind !== "success") {
+		throw new Error("Expected offline successful searches.");
+	}
+	fixture.session.emit(searchEvent(oldSearch.queryRunId));
+	fixture.session.emit(agentEndEvent());
+	const replacement = new FakeSession();
+	Object.defineProperty(replacement, "thinkingLevel", { value: selection.thinking });
+	vi.mocked(createAgentSessionFromServices).mockResolvedValueOnce({
+		session: replacement as unknown as AgentSession,
+		extensionsResult: {} as never,
+	});
+	await capturedFactory({
+		cwd: app.layout.home,
+		agentDir: dirname(app.layout.piAuth),
+		sessionManager: SessionManager.create(app.layout.home, app.layout.sessionsDir),
+	});
+
+	replacement.emit(
+		searchEvent(newSearch.queryRunId, `${oldSearch.queryRunId}-search-call`),
+	);
+	replacement.emit(agentEndEvent());
+
+	expect(fixture.session.unsubscribeCount).toBe(1);
+	expect(replacement.followUps).toEqual([
+		"Use submit_grounded_answer now. Do not reply with assistant prose.",
+	]);
+	expect(fixture.session.followUps).toHaveLength(1);
+	expect(app.traces.get(oldSearch.queryRunId)?.status).toBe("weak_evidence");
+	expect(app.traces.get(newSearch.queryRunId)?.status).toBeUndefined();
+});
+
+it("does not await replacement-session pending work after a concurrent rebind", async () => {
+	const app = await appWithCredential();
+	const fixture = fakeRuntimeFixture();
+	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
+	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
+		capturedFactory = factory;
+		return fixture.runtime;
+	});
+	await createArchivistRuntime(app, selection);
+	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
+	const oldIdle = deferred<void>();
+	fixture.session.waitForIdle.mockImplementationOnce(() => oldIdle.promise);
+	let settled = false;
+	const settling = runArchivistSession(fixture.runtime).then(() => {
+		settled = true;
+	});
+	const replacement = new FakeSession();
+	Object.defineProperty(replacement, "thinkingLevel", { value: selection.thinking });
+	const replacementFollowUp = deferred<void>();
+	replacement.followUp = vi.fn(() => replacementFollowUp.promise);
+	vi.mocked(createAgentSessionFromServices).mockResolvedValueOnce({
+		session: replacement as unknown as AgentSession,
+		extensionsResult: {} as never,
+	});
+	await capturedFactory({
+		cwd: app.layout.home,
+		agentDir: dirname(app.layout.piAuth),
+		sessionManager: SessionManager.create(app.layout.home, app.layout.sessionsDir),
+	});
+	const searched = await app.search.search("replacement pending work");
+	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
+	replacement.emit(searchEvent(searched.queryRunId));
+	replacement.emit(agentEndEvent());
+	oldIdle.resolve();
+	await new Promise((resolve) => setTimeout(resolve, 10));
+
+	expect(settled).toBe(true);
+	replacementFollowUp.resolve();
+	await settling;
+});
+
+it("accepts only a terminating validated final for the active search and prevents correction", async () => {
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	const searched = await app.search.search("final answer question");
+	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
+	fixture.session.emit(searchEvent(searched.queryRunId));
+	fixture.session.emit(finalEvent(searched.queryRunId, false));
+	fixture.session.emit(agentEndEvent());
+	expect(fixture.session.followUps).toHaveLength(1);
+
+	const next = await app.search.search("accepted final question");
+	if (next.kind !== "success") throw new Error("Expected an offline successful search.");
+	fixture.session.emit(searchEvent(next.queryRunId));
+	const accepted = finalEvent(next.queryRunId);
+	fixture.session.emit(accepted);
+	fixture.session.emit(accepted);
+	fixture.session.emit(agentEndEvent());
+	fixture.session.emit(agentEndEvent());
+	await runArchivistSession(fixture.runtime);
+	expect(fixture.session.followUps).toHaveLength(1);
+	expect(app.traces.get(next.queryRunId)?.status).toBeUndefined();
+});
+
+it("installs one subscriber, waits for idle, and leaves subscription cleanup to runtime disposal", async () => {
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	await runArchivistSession(fixture.runtime);
+	await runArchivistSession(fixture.runtime);
+	expect(fixture.session.subscribeCount).toBe(1);
+	expect(fixture.session.waitForIdle).toHaveBeenCalledTimes(4);
+	await fixture.runtime.dispose();
+	expect(fixture.dispose).toHaveBeenCalledOnce();
+	expect(fixture.session.listeners.size).toBe(0);
+});
