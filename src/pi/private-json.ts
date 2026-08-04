@@ -142,15 +142,32 @@ function privateLockPath(file: PrivateJsonFile): string {
 	return `${file.path}.lock`;
 }
 
-function verifyPrivateLock(path: string, file: PrivateJsonFile): void {
-	const lock = fs.lstatSync(path);
+function verifyPrivateLock(
+	descriptor: number,
+	path: string,
+	file: PrivateJsonFile,
+): void {
+	const opened = fs.fstatSync(descriptor);
+	const named = fs.lstatSync(path);
 	if (
-		!lock.isDirectory() ||
-		lock.isSymbolicLink() ||
+		!opened.isDirectory() ||
+		!named.isDirectory() ||
+		named.isSymbolicLink() ||
+		opened.dev !== named.dev ||
+		opened.ino !== named.ino ||
 		(process.platform !== "win32" &&
-			((lock.mode & 0o777) !== 0o700 || !isCurrentUser(lock)))
+			((opened.mode & 0o777) !== 0o700 || !isCurrentUser(opened)))
 	) {
 		invalid(file);
+	}
+}
+
+function createPrivateLock(path: string): void {
+	const previousUmask = process.umask(0);
+	try {
+		fs.mkdirSync(path, 0o700);
+	} finally {
+		process.umask(previousUmask);
 	}
 }
 
@@ -158,15 +175,29 @@ function tryAcquirePrivateLock(file: PrivateJsonFile): boolean {
 	const directoryDescriptor = openVerifiedDirectory(file);
 	const path = privateLockPath(file);
 	let acquired = false;
+	let lockDescriptor: number | undefined;
 	try {
 		verifyNamedDirectory(directoryDescriptor, file);
-		fs.mkdirSync(path, 0o700);
+		createPrivateLock(path);
 		acquired = true;
-		fs.chmodSync(path, 0o700);
-		verifyPrivateLock(path, file);
+		lockDescriptor = fs.openSync(
+			path,
+			fs.constants.O_RDONLY | DIRECTORY | NO_FOLLOW,
+		);
+		fs.fchmodSync(lockDescriptor, 0o700);
+		verifyPrivateLock(lockDescriptor, path, file);
 		verifyNamedDirectory(directoryDescriptor, file);
+		fs.closeSync(lockDescriptor);
+		lockDescriptor = undefined;
 		return true;
 	} catch (error) {
+		if (lockDescriptor !== undefined) {
+			try {
+				fs.closeSync(lockDescriptor);
+			} catch {
+				// The stable validation error below intentionally hides cleanup details.
+			}
+		}
 		if (acquired) {
 			try {
 				fs.rmdirSync(path);

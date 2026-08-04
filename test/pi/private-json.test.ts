@@ -17,6 +17,7 @@ const fsOverrides = vi.hoisted(() => ({
 	lstat: undefined as undefined | ((path: fs.PathLike) => fs.Stats),
 	beforeOpen: undefined as undefined | ((path: fs.PathLike) => void),
 	write: undefined as undefined | ((descriptor: number) => void),
+	fchmod: undefined as undefined | ((descriptor: number) => void),
 	rename: undefined as undefined | ((from: fs.PathLike, to: fs.PathLike) => void),
 }));
 
@@ -40,6 +41,10 @@ vi.mock("node:fs", async (importOriginal) => {
 		) {
 			fsOverrides.write?.(descriptor);
 			return actual.writeSync(descriptor, data, offset, length, position);
+		},
+		fchmodSync(descriptor: number, mode: fs.Mode) {
+			fsOverrides.fchmod?.(descriptor);
+			return actual.fchmodSync(descriptor, mode);
 		},
 		renameSync(from: fs.PathLike, to: fs.PathLike) {
 			fsOverrides.rename?.(from, to);
@@ -314,6 +319,37 @@ it.skipIf(process.platform === "win32")(
 		} finally {
 			process.umask(previousUmask);
 		}
+	},
+);
+
+it.skipIf(process.platform === "win32")(
+	"rejects a replaced lock without changing its symlink target during permission hardening",
+	async () => {
+		const layout = await temporaryLayout();
+		const file = privateAuth(layout);
+		const lockPath = `${file.path}.lock`;
+		const outside = await temporaryDirectory("archivist-outside-");
+		const target = `${outside}/target`;
+		await writeFile(target, "must-remain", { mode: 0o600 });
+		const originalMode = (await fs.promises.stat(target)).mode & 0o777;
+
+		fsOverrides.fchmod = (descriptor) => {
+			if (!fs.fstatSync(descriptor).isDirectory()) return;
+			fsOverrides.fchmod = undefined;
+			fs.rmdirSync(lockPath);
+			fs.symlinkSync(target, lockPath);
+		};
+
+		try {
+			expect(() => withPrivateLockSync(file, () => "unreachable")).toThrow(
+				expect.objectContaining({ code: file.invalidCode }),
+			);
+		} finally {
+			fsOverrides.fchmod = undefined;
+			fs.rmSync(lockPath, { force: true });
+		}
+
+		expect((await fs.promises.stat(target)).mode & 0o777).toBe(originalMode);
 	},
 );
 
