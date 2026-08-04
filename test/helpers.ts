@@ -2,6 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { onTestFinished } from "vitest";
+import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
 	createArchivistContainer,
 	type ArchivistContainer,
@@ -10,6 +12,7 @@ import { createFingerprint } from "../src/config/fingerprint.js";
 import { createLayout, type ArchivistLayout } from "../src/config/layout.js";
 import type {
 	EmbeddingProvider,
+	GroundedAnswer,
 	IndexFingerprint,
 } from "../src/domain/contracts.js";
 import { ImportService } from "../src/documents/import-service.js";
@@ -126,6 +129,48 @@ export async function importGuide(
 ): Promise<void> {
 	const path = await writeFixture(app.layout.home, "guide.md", text);
 	await app.imports.import({ paths: [path], confirmReplacement: false });
+}
+
+export async function executeTool(
+	tools: readonly ToolDefinition[],
+	name: string,
+	input: unknown,
+	signal?: AbortSignal,
+): Promise<AgentToolResult<unknown>> {
+	const tool = tools.find((candidate) => candidate.name === name);
+	if (tool === undefined) throw new Error(`Tool ${name} is not registered.`);
+	return tool.execute("test-call", input, signal, undefined, undefined as never);
+}
+
+export async function validSubmissionFixture(app: ArchivistContainer): Promise<{
+	readonly queryRunId: string;
+	readonly answer: GroundedAnswer;
+}> {
+	const path = await writeFixture(
+		app.layout.home,
+		"submission-fixture.md",
+		"# Fixture\nExact fixture evidence.",
+	);
+	await app.imports.import({ paths: [path], confirmReplacement: false });
+	const search = await app.search.search("fixture evidence");
+	if (search.kind !== "success" || search.results[0] === undefined) {
+		throw new Error("Expected fixture search evidence.");
+	}
+	const evidence = search.results[0];
+	return {
+		queryRunId: search.queryRunId,
+		answer: {
+			status: "grounded",
+			sections: [{
+				heading: "Answer",
+				claims: [{
+					text: "Exact fixture evidence.",
+					citations: [{ evidenceId: evidence.evidenceId, quote: "Exact fixture evidence." }],
+				}],
+			}],
+			limitations: [],
+		},
+	};
 }
 
 export async function writeFixture(

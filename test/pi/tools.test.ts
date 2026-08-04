@@ -1,0 +1,395 @@
+import { expect, it, vi } from "vitest";
+import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
+import { createArchivistTools } from "../../src/pi/tools.js";
+import type { HealthReport } from "../../src/app/container.js";
+import type { TrustedIssuedEvidence } from "../../src/evidence/run-store.js";
+import type { PublishedAnswer } from "../../src/evidence/publication.js";
+import type { SearchResponse } from "../../src/retrieval/search-service.js";
+import {
+	executeTool,
+	makeOfflineContainer,
+	validSubmissionFixture,
+	writeFixture,
+} from "../helpers.js";
+
+function createDeferred<T>() {
+	let resolve: (value: T) => void;
+	let reject: (cause: unknown) => void;
+	const promise = new Promise<T>((valueResolver, causeReject) => {
+		resolve = valueResolver;
+		reject = causeReject;
+	});
+	return { promise, resolve: resolve!, reject: reject! };
+}
+
+it("exposes exactly seven archivist tools and only validates final submissions", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	expect(tools.map((tool) => tool.name)).toEqual([
+		"ingest_documents",
+		"list_documents",
+		"inspect_document",
+		"search_corpus",
+		"read_evidence",
+		"corpus_status",
+		"submit_grounded_answer",
+	]);
+	expect(tools.every((tool) => !("isTerminal" in tool))).toBe(true);
+
+	const result = await executeTool(
+		tools,
+		"submit_grounded_answer",
+		await validSubmissionFixture(app),
+	);
+	expect(result).toMatchObject({
+		details: { kind: "validated_final", queryRunId: expect.any(String) },
+		terminate: true,
+	});
+});
+
+it("validates every schema before calling a service", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	const calls = { imports: 0, list: 0, inspect: 0, search: 0, read: 0, check: 0, submit: 0 };
+	app.imports.import = async () => (calls.imports += 1, { items: [] });
+	app.registry.listActive = async () => (calls.list += 1, []);
+	app.registry.inspect = async () => (calls.inspect += 1, undefined);
+	app.search.search = async () => (calls.search += 1, { kind: "success", queryRunId: "run_test", results: [] });
+	app.evidence.read = async () => (calls.read += 1, {} as never);
+	app.check = async () => (calls.check += 1, {} as never);
+	app.answers.submit = async () => (calls.submit += 1, {} as never);
+
+	for (const [name, input] of [
+		["ingest_documents", { paths: [], confirmReplacement: false }],
+		["list_documents", { extra: true }],
+		["inspect_document", { documentId: "", extra: true }],
+		["search_corpus", { question: "", extra: true }],
+		["read_evidence", { queryRunId: "", evidenceId: "x", extra: true }],
+		["corpus_status", { extra: true }],
+		["submit_grounded_answer", { queryRunId: "", answer: {}, extra: true }],
+	] as const) {
+		const result = await executeTool(tools, name, input);
+		expect(result.details).toEqual({ kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" });
+	}
+	expect(calls).toEqual({ imports: 0, list: 0, inspect: 0, search: 0, read: 0, check: 0, submit: 0 });
+});
+
+it("returns only logical metadata, complete issued evidence, and redacted errors", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	const originalPath = await writeFixture(
+		app.layout.home,
+		"private/source.md",
+		"# Heading\nExact complete evidence text.",
+	);
+	const ingested = await executeTool(tools, "ingest_documents", {
+		paths: [originalPath],
+		confirmReplacement: false,
+	});
+	expect(JSON.stringify(ingested)).not.toContain(originalPath);
+	expect(JSON.stringify(ingested)).not.toContain("hash");
+
+	const listed = await executeTool(tools, "list_documents", {});
+	expect(listed.details).toEqual({
+		kind: "documents",
+		documents: [expect.objectContaining({ displayName: "source.md" })],
+	});
+	const documentId = (listed.details as { documents: Array<{ documentId: string }> }).documents[0]!.documentId;
+	const inspected = await executeTool(tools, "inspect_document", { documentId });
+	expect(inspected.details).toMatchObject({ kind: "document", document: { documentId, displayName: "source.md" } });
+
+	const searched = await executeTool(tools, "search_corpus", { question: "complete evidence" });
+	expect(searched.details).toMatchObject({ kind: "search", queryRunId: expect.any(String) });
+	const search = searched.details as { queryRunId: string; evidence: Array<{ evidenceId: string; displayName: string; heading: string; text: string }> };
+	expect(search.evidence).toHaveLength(1);
+	expect(search.evidence[0]).toEqual({
+		evidenceId: expect.any(String),
+		displayName: "source.md",
+		heading: "Heading",
+		text: "# Heading\nExact complete evidence text.",
+	});
+	expect(JSON.stringify(searched)).not.toMatch(/score|vector|rowId|chunkId|documentId|versionId|hash|path/i);
+
+	const read = await executeTool(tools, "read_evidence", {
+		queryRunId: search.queryRunId,
+		evidenceId: search.evidence[0]!.evidenceId,
+	});
+	expect(read.details).toMatchObject({ kind: "evidence", evidence: search.evidence[0] });
+
+	const status = await executeTool(tools, "corpus_status", {});
+	expect(status.details).toMatchObject({
+		kind: "status",
+		registry: "ready",
+		index: "ready",
+	});
+	expect(JSON.stringify(status)).not.toContain(app.layout.home);
+	expect(JSON.stringify(status)).not.toContain("fingerprint");
+
+	const missing = await executeTool(tools, "read_evidence", { queryRunId: "run_missing", evidenceId: "ev_missing" });
+	expect(missing.details).toEqual({ kind: "error", code: "ARCHIVIST_QUERY_RUN_UNKNOWN" });
+	expect(JSON.stringify(missing)).not.toContain("run_missing");
+});
+
+it("preserves evidence read count and deadline errors", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	const path = await writeFixture(app.layout.home, "limits.md", "# Limits\nExact limit evidence.");
+	await executeTool(tools, "ingest_documents", { paths: [path], confirmReplacement: false });
+	const search = await executeTool(tools, "search_corpus", { question: "limit evidence" });
+	const details = search.details as { queryRunId: string; evidence: Array<{ evidenceId: string }> };
+	const evidenceId = details.evidence[0]!.evidenceId;
+	for (let read = 0; read < 8; read += 1) {
+		await executeTool(tools, "read_evidence", { queryRunId: details.queryRunId, evidenceId });
+	}
+	expect((await executeTool(tools, "read_evidence", { queryRunId: details.queryRunId, evidenceId })).details).toEqual({
+		kind: "error",
+		code: "ARCHIVIST_EVIDENCE_READ_LIMIT",
+	});
+
+	const deadlineSearch = await executeTool(tools, "search_corpus", { question: "limit evidence" });
+	const deadline = deadlineSearch.details as { queryRunId: string; evidence: Array<{ evidenceId: string }> };
+	vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_001);
+	try {
+		expect((await executeTool(tools, "read_evidence", {
+			queryRunId: deadline.queryRunId,
+			evidenceId: deadline.evidence[0]!.evidenceId,
+		})).details).toEqual({ kind: "error", code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED" });
+	} finally {
+		vi.restoreAllMocks();
+	}
+});
+
+it("only exposes approved validation codes for invalid final submissions", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	const fixture = await validSubmissionFixture(app);
+	app.answers.submit = async () => {
+		throw { code: "ARCHIVIST_DEPENDENCY_SECRET" };
+	};
+
+	expect((await executeTool(tools, "submit_grounded_answer", fixture)).details).toEqual({
+		kind: "error",
+		code: "ARCHIVIST_TOOL_FAILED",
+	});
+
+	app.registry.listActive = async () => {
+		throw { code: "ARCHIVIST_DEPENDENCY_SECRET" };
+	};
+	expect((await executeTool(tools, "list_documents", {})).details).toEqual({
+		kind: "error",
+		code: "ARCHIVIST_TOOL_FAILED",
+	});
+});
+
+it("redacts unknown ingest item failure codes to ARCHIVIST_TOOL_FAILED", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	app.imports.import = async () => ({
+		items: [{
+			normalizedName: "private.md",
+			outcome: "failed",
+			error: { code: "ARCHIVIST_PRIVATE_FAILURE", message: "private failure" },
+		}],
+	});
+
+	const report = await executeTool(tools, "ingest_documents", {
+		paths: ["private.md"],
+		confirmReplacement: false,
+	});
+	expect(report.details).toEqual({
+		kind: "ingest",
+		items: [{
+			normalizedName: "private.md",
+			outcome: "failed",
+			code: "ARCHIVIST_TOOL_FAILED",
+		}],
+	});
+});
+
+it("returns canceled nonterminal when awaited work resolves after abort for representative tools", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+
+	const ingestCalled = createDeferred<void>();
+	const searchCalled = createDeferred<void>();
+	const submitCalled = createDeferred<void>();
+	const ingestResult = createDeferred<{ readonly items: readonly [] }>();
+	const searchResult = createDeferred<{ readonly kind: "success"; readonly queryRunId: "run_fixture"; readonly results: readonly [] }>();
+	const submitResult = createDeferred<{ readonly status: "grounded"; readonly rendered: string }>();
+	const ingestSettled = { value: false };
+	const searchSettled = { value: false };
+	const submitSettled = { value: false };
+
+	app.imports.import = async () => {
+		ingestCalled.resolve();
+		const result = await ingestResult.promise;
+		ingestSettled.value = true;
+		return result;
+	};
+	app.search.search = async () => {
+		searchCalled.resolve();
+		const result = await searchResult.promise;
+		searchSettled.value = true;
+		return result;
+	};
+	app.answers.submit = async () => {
+		submitCalled.resolve();
+		const result = await submitResult.promise;
+		submitSettled.value = true;
+		return result;
+	};
+
+	const scenarios = [
+		{
+			name: "ingest_documents",
+			input: { paths: ["fixture.md"], confirmReplacement: false } as const,
+			entered: ingestCalled.promise,
+			settled: ingestSettled,
+			resolve: () => ingestResult.resolve({ items: [] }),
+		},
+		{
+			name: "search_corpus",
+			input: { question: "fixture" },
+			entered: searchCalled.promise,
+			settled: searchSettled,
+			resolve: () => searchResult.resolve({ kind: "success", queryRunId: "run_fixture", results: [] }),
+		},
+		{
+			name: "submit_grounded_answer",
+			input: {
+				queryRunId: "run_fixture",
+				answer: { status: "no_evidence", sections: [], limitations: ["No evidence."] },
+			},
+			entered: submitCalled.promise,
+			settled: submitSettled,
+			resolve: () => submitResult.resolve({ status: "grounded", rendered: "Finalized answer." }),
+		},
+	] as const;
+
+	for (const scenario of scenarios) {
+		const controller = new AbortController();
+		const run = executeTool(tools, scenario.name, scenario.input, controller.signal);
+		await scenario.entered;
+		expect(scenario.settled.value).toBe(false);
+		controller.abort();
+		scenario.resolve();
+		const cancelled = await run;
+		expect(cancelled).toMatchObject({
+			details: { kind: "error", code: "ARCHIVIST_TOOL_CANCELLED" },
+		});
+		expect(cancelled).not.toHaveProperty("terminate");
+	}
+});
+
+it("rejects pre-aborted calls for all tools without service access", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	const calls = { imports: 0, list: 0, inspect: 0, search: 0, read: 0, check: 0, submit: 0 };
+	app.imports.import = vi.fn(async () => (calls.imports += 1, { items: [] }));
+	app.registry.listActive = vi.fn(async () => (calls.list += 1, []));
+	app.registry.inspect = vi.fn(async () => (calls.inspect += 1, undefined));
+	const searchResponse = {
+		kind: "success",
+		queryRunId: "run_test",
+		results: [],
+	} satisfies SearchResponse;
+	const trustedIssuedEvidence = {
+		evidenceId: "ev",
+		documentId: "doc_fixture",
+		versionId: "ver_fixture",
+		chunkId: "chunk_fixture",
+		text: "fixture",
+		displayName: "fixture",
+		headingPath: [],
+		characterStart: 0,
+		characterEnd: 0,
+		lineStart: 1,
+		lineEnd: 1,
+	} satisfies TrustedIssuedEvidence;
+	const healthReport = {
+		home: "archivist-home",
+		embeddingProvider: "fake",
+		embeddingModel: "archivist-fake-v1",
+		registry: "ready",
+		index: "ready",
+		fingerprint: "fingerprint",
+		credential: "not_required",
+	} satisfies HealthReport;
+	const publishedAnswer = {
+		status: "grounded",
+		rendered: "",
+	} satisfies PublishedAnswer;
+	app.search.search = vi.fn(async () => (calls.search += 1, searchResponse));
+	app.evidence.read = vi.fn(async () => (calls.read += 1, trustedIssuedEvidence));
+	app.check = vi.fn(async () => (calls.check += 1, healthReport));
+	app.answers.submit = vi.fn(async () => (calls.submit += 1, publishedAnswer));
+
+	const controller = new AbortController();
+	controller.abort();
+
+	for (const [name, input] of [
+		["ingest_documents", { paths: ["fixture.md"], confirmReplacement: false }],
+		["list_documents", {}],
+		["inspect_document", { documentId: "doc_fixture" }],
+		["search_corpus", { question: "fixture" }],
+		["read_evidence", { queryRunId: "run_fixture", evidenceId: "ev_fixture" }],
+		["corpus_status", {}],
+		["submit_grounded_answer", {
+			queryRunId: "run_fixture",
+			answer: { status: "no_evidence", sections: [], limitations: ["No evidence."] },
+		}],
+	] as const) {
+		const cancelled = await executeTool(tools, name, input, controller.signal);
+		expect(cancelled).toMatchObject({
+			details: { kind: "error", code: "ARCHIVIST_TOOL_CANCELLED" },
+		});
+		expect(cancelled).not.toHaveProperty("terminate");
+	}
+	expect(calls).toEqual({ imports: 0, list: 0, inspect: 0, search: 0, read: 0, check: 0, submit: 0 });
+});
+
+it("returns invalid-final correction details without unvalidated prose and does not mutate after cancellation", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	const fixture = await validSubmissionFixture(app);
+	const invalid = await executeTool(tools, "submit_grounded_answer", {
+		...fixture,
+		answer: {
+			...fixture.answer,
+			sections: [{
+				heading: "Answer",
+				claims: [{
+					text: "Exact fixture evidence.",
+					citations: [{ evidenceId: "ev_unknown", quote: "not issued" }],
+				}],
+			}],
+		},
+	});
+	expect(invalid.details).toEqual({ kind: "invalid_final", code: "ARCHIVIST_CITATION_EVIDENCE_INVALID" });
+	expect(JSON.stringify(invalid)).not.toContain("unvalidated");
+
+	const controller = new AbortController();
+	controller.abort();
+	const before = app.traces.get(fixture.queryRunId)?.events.length;
+	const cancelled = await executeTool(tools, "submit_grounded_answer", fixture, controller.signal);
+	expect(cancelled.details).toEqual({ kind: "error", code: "ARCHIVIST_TOOL_CANCELLED" });
+	expect(app.traces.get(fixture.queryRunId)?.events).toHaveLength(before ?? 0);
+});
