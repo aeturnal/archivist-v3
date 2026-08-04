@@ -469,15 +469,21 @@ it("returns canceled nonterminal when awaited work resolves after abort for repr
 	}
 });
 
-it("terminally closes a real completed search when abort is observed after it returns", async () => {
+it("closes exactly one real search trace when its completed run is cancelled before the tool returns", async () => {
 	const embeddings = new DeferredFakeEmbeddingProvider();
 	const app = await makeOfflineContainer({ embeddings });
 	const begin = vi.spyOn(app.evidence, "begin");
-	const tools = createArchivistTools(app);
+	const finish = vi.spyOn(app.traces, "finish");
+	const search = app.search.search.bind(app.search);
 	const controller = new AbortController();
+	app.search.search = async (question) => {
+		const searched = await search(question);
+		controller.abort();
+		return searched;
+	};
 
 	const pending = executeTool(
-		tools,
+		createArchivistTools(app),
 		"search_corpus",
 		{ question: "private cancelled question" },
 		controller.signal,
@@ -485,7 +491,6 @@ it("terminally closes a real completed search when abort is observed after it re
 	await embeddings.entered.promise;
 	const run = begin.mock.results[0]?.value;
 	if (run === undefined) throw new Error("Expected the real search to begin a run.");
-	controller.abort();
 	embeddings.release.resolve();
 	const cancelled = await pending;
 
@@ -496,6 +501,12 @@ it("terminally closes a real completed search when abort is observed after it re
 	expect(cancelled).not.toHaveProperty("terminate");
 	expect(JSON.stringify(cancelled)).not.toContain(run.queryRunId);
 	expect(JSON.stringify(cancelled)).not.toContain("private cancelled question");
+	expect(finish).toHaveBeenCalledTimes(1);
+	expect(finish).toHaveBeenCalledWith(run.queryRunId, "weak_evidence", expect.objectContaining({
+		type: "query_failed",
+		code: "ARCHIVIST_TOOL_CANCELLED",
+		details: {},
+	}));
 	const terminal = app.traces.get(run.queryRunId);
 	expect(terminal?.status).toBe("weak_evidence");
 	expect(terminal?.events.at(-1)).toMatchObject({
@@ -503,37 +514,64 @@ it("terminally closes a real completed search when abort is observed after it re
 		code: "ARCHIVIST_TOOL_CANCELLED",
 		details: {},
 	});
-	expect(() => app.traces.finish(run.queryRunId, "weak_evidence", {
-		type: "query_failed",
-		elapsedMs: 999_999,
-		code: "ARCHIVIST_TOOL_CANCELLED",
-		details: {},
-	})).toThrow(expect.objectContaining({ code: "ARCHIVIST_TRACE_FINISHED" }));
+	await new Promise<void>((resolve) => setImmediate(resolve));
 	expect(app.traces.get(run.queryRunId)).toEqual(terminal);
 });
 
-it("leaves an already-terminal trace unchanged on post-search cancellation", async () => {
+it("leaves an already-terminal real-search trace unchanged on post-search cancellation", async () => {
+	const embeddings = new DeferredFakeEmbeddingProvider();
+	const app = await makeOfflineContainer({ embeddings });
+	const begin = vi.spyOn(app.evidence, "begin");
+	const finish = vi.spyOn(app.traces, "finish");
+	const search = app.search.search.bind(app.search);
+	const controller = new AbortController();
+	app.search.search = async (question) => {
+		const searched = await search(question);
+		app.traces.finish(searched.queryRunId, "no_evidence", {
+			type: "final_status",
+			elapsedMs: 1,
+			details: { status: "no_evidence" },
+		});
+		controller.abort();
+		return searched;
+	};
+
+	const pending = executeTool(
+		createArchivistTools(app),
+		"search_corpus",
+		{ question: "private terminal question" },
+		controller.signal,
+	);
+	await embeddings.entered.promise;
+	const run = begin.mock.results[0]?.value;
+	if (run === undefined) throw new Error("Expected the real search to begin a run.");
+	embeddings.release.resolve();
+	const cancelled = await pending;
+
+	expect(cancelled.details).toEqual({
+		kind: "error",
+		code: "ARCHIVIST_TOOL_CANCELLED",
+	});
+	expect(JSON.stringify(cancelled)).not.toContain(run.queryRunId);
+	const terminal = app.traces.get(run.queryRunId);
+	expect(terminal?.status).toBe("no_evidence");
+	expect(finish).toHaveBeenCalledTimes(1);
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	expect(app.traces.get(run.queryRunId)).toEqual(terminal);
+});
+
+it("does not create a real search run for a pre-aborted search call", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
-	const run = app.evidence.begin("private terminal question", Date.now());
-	app.traces.start(run.queryRunId, "private terminal question");
-	app.traces.finish(run.queryRunId, "no_evidence", {
-		type: "final_status",
-		elapsedMs: 1,
-		details: { status: "no_evidence" },
-	});
-	const terminal = app.traces.get(run.queryRunId);
+	const begin = vi.spyOn(app.evidence, "begin");
 	const controller = new AbortController();
-	app.search.search = async () => {
-		controller.abort();
-		return { kind: "success", queryRunId: run.queryRunId, results: [] };
-	};
+	controller.abort();
 
 	const cancelled = await executeTool(
 		createArchivistTools(app),
 		"search_corpus",
-		{ question: "cancel after return" },
+		{ question: "private pre-aborted question" },
 		controller.signal,
 	);
 
@@ -541,8 +579,8 @@ it("leaves an already-terminal trace unchanged on post-search cancellation", asy
 		kind: "error",
 		code: "ARCHIVIST_TOOL_CANCELLED",
 	});
-	expect(JSON.stringify(cancelled)).not.toContain(run.queryRunId);
-	expect(app.traces.get(run.queryRunId)).toEqual(terminal);
+	expect(JSON.stringify(cancelled)).not.toContain("private pre-aborted question");
+	expect(begin).not.toHaveBeenCalled();
 });
 
 it("rejects pre-aborted calls for all tools without service access", async () => {
