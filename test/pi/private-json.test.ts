@@ -3,8 +3,9 @@ import { chmod, chown, mkdir, symlink, unlink, writeFile } from "node:fs/promise
 import { dirname } from "node:path";
 import { expect, it, vi } from "vitest";
 
-const lstatOverride = vi.hoisted(() => ({
-	current: undefined as undefined | ((path: fs.PathLike) => fs.Stats),
+const fsOverrides = vi.hoisted(() => ({
+	lstat: undefined as undefined | ((path: fs.PathLike) => fs.Stats),
+	beforeOpen: undefined as undefined | ((path: fs.PathLike) => void),
 }));
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -12,7 +13,11 @@ vi.mock("node:fs", async (importOriginal) => {
 	return {
 		...actual,
 		lstatSync(path: fs.PathLike) {
-			return lstatOverride.current?.(path) ?? actual.lstatSync(path);
+			return fsOverrides.lstat?.(path) ?? actual.lstatSync(path);
+		},
+		openSync(path: fs.PathLike, flags: string | number, mode?: number) {
+			fsOverrides.beforeOpen?.(path);
+			return actual.openSync(path, flags, mode);
 		},
 	};
 });
@@ -119,7 +124,7 @@ it("rejects oversized private JSON", async () => {
 it("rejects an opened/path identity mismatch", async () => {
 	const layout = await temporaryLayout();
 	await writeFile(layout.piAuth, "{}", { mode: 0o600 });
-	lstatOverride.current = (path) => {
+	fsOverrides.lstat = (path) => {
 		const details = fs.statSync(path);
 		if (path !== layout.piAuth) return details;
 		const mismatch = Object.create(details) as fs.Stats;
@@ -130,7 +135,7 @@ it("rejects an opened/path identity mismatch", async () => {
 	try {
 		expectInvalid(privateAuth(layout));
 	} finally {
-		lstatOverride.current = undefined;
+		fsOverrides.lstat = undefined;
 	}
 });
 
@@ -142,5 +147,48 @@ it.skipIf(process.platform === "win32")(
 		await chmod(dirname(layout.piAuth), 0o755);
 
 		expectInvalid(privateAuth(layout));
+	},
+);
+
+it.skipIf(process.platform === "win32" || process.getuid() !== 0)(
+	"rejects a private JSON file in a directory owned by another user",
+	async () => {
+		const layout = await temporaryLayout();
+		await writeFile(layout.piAuth, "{}", { mode: 0o600 });
+		await chown(dirname(layout.piAuth), 1, 1);
+
+		expectInvalid(privateAuth(layout));
+	},
+);
+
+it("rejects malformed UTF-8", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.piAuth, Buffer.from([0xc3, 0x28]), { mode: 0o600 });
+
+	expectInvalid(privateAuth(layout));
+});
+
+it.skipIf(process.platform === "win32")(
+	"rejects a file opened after its verified parent directory is replaced",
+	async () => {
+		const layout = await temporaryLayout();
+		const privateDirectory = dirname(layout.piAuth);
+		const replacement = `${privateDirectory}-replaced`;
+		await writeFile(layout.piAuth, "{}", { mode: 0o600 });
+		fsOverrides.beforeOpen = (path) => {
+			if (path !== layout.piAuth) return;
+			fsOverrides.beforeOpen = undefined;
+			fs.renameSync(privateDirectory, replacement);
+			fs.mkdirSync(privateDirectory, { mode: 0o700 });
+			fs.writeFileSync(layout.piAuth, "{}", { mode: 0o600 });
+		};
+
+		try {
+			expectInvalid(privateAuth(layout));
+		} finally {
+			fsOverrides.beforeOpen = undefined;
+			fs.rmSync(privateDirectory, { recursive: true, force: true });
+			fs.renameSync(replacement, privateDirectory);
+		}
 	},
 );

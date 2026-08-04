@@ -35,6 +35,22 @@ function isCurrentUser(stat: fs.Stats): boolean {
 	return typeof process.getuid !== "function" || stat.uid === process.getuid();
 }
 
+function verifyNamedDirectory(descriptor: number, file: PrivateJsonFile): void {
+	const opened = fs.fstatSync(descriptor);
+	const named = fs.lstatSync(file.directory);
+	if (
+		!opened.isDirectory() ||
+		!named.isDirectory() ||
+		named.isSymbolicLink() ||
+		opened.dev !== named.dev ||
+		opened.ino !== named.ino ||
+		(process.platform !== "win32" &&
+			((opened.mode & 0o777) !== 0o700 || !isCurrentUser(opened)))
+	) {
+		invalid(file);
+	}
+}
+
 function openVerifiedDirectory(file: PrivateJsonFile): number {
 	if (resolve(dirname(file.path)) !== resolve(file.directory)) invalid(file);
 
@@ -49,19 +65,7 @@ function openVerifiedDirectory(file: PrivateJsonFile): number {
 	}
 
 	try {
-		const opened = fs.fstatSync(descriptor);
-		const named = fs.lstatSync(file.directory);
-		if (
-			!opened.isDirectory() ||
-			!named.isDirectory() ||
-			named.isSymbolicLink() ||
-			opened.dev !== named.dev ||
-			opened.ino !== named.ino ||
-			(process.platform !== "win32" &&
-				((opened.mode & 0o777) !== 0o700 || !isCurrentUser(opened)))
-		) {
-			invalid(file);
-		}
+		verifyNamedDirectory(descriptor, file);
 		return descriptor;
 	} catch {
 		closeOrInvalidate(descriptor, file);
@@ -86,6 +90,7 @@ export function readPrivateJsonObject(
 		}
 
 		try {
+			verifyNamedDirectory(directoryDescriptor, file);
 			const opened = fs.fstatSync(descriptor);
 			const named = fs.lstatSync(file.path);
 			if (
