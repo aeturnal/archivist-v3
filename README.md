@@ -7,9 +7,12 @@ Archivist is a private, citation-grounded terminal interface for a Markdown/text
 ```sh
 npm install
 npm run build
+npm config set prefix "$HOME/.local"
 npm link
 archivist
 ```
+
+Ensure `$HOME/.local/bin` is before system-wide package directories in `PATH`. This keeps `npm link` user-owned and avoids `sudo` or root-owned global links. Open a new shell after changing `PATH`.
 
 Use `archivist --check` for a redacted health operation. It is not an install or use replacement.
 

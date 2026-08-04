@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { InteractiveMode, type AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import {
@@ -245,7 +246,12 @@ export async function main(
 }
 
 function isDirectExecution(): boolean {
-	return process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1];
+	if (process.argv[1] === undefined) return false;
+	try {
+		return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+	} catch {
+		return false;
+	}
 }
 
 if (isDirectExecution()) {

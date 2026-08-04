@@ -1,5 +1,7 @@
 import { execFile as execFileCallback } from "node:child_process";
-import { access, readFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, stat, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
 
@@ -15,8 +17,16 @@ function npmCommand(platform: NodeJS.Platform): NpmCommand {
 	return platform === "win32" ? { file: "npm.cmd", shell: true } : { file: "npm", shell: false };
 }
 
+function parseJson(text: string): unknown {
+	try {
+		return JSON.parse(text) as unknown;
+	} catch (cause) {
+		throw new Error("Expected valid JSON output.", { cause });
+	}
+}
+
 function packedPaths(output: string): readonly string[] {
-	const parsed: unknown = JSON.parse(output);
+	const parsed = parseJson(output);
 	if (!Array.isArray(parsed) || parsed.length !== 1) throw new Error("npm pack did not return one package result.");
 	const result = parsed[0];
 	if (typeof result !== "object" || result === null || !("files" in result) || !Array.isArray(result.files)) {
@@ -63,6 +73,9 @@ it("documents the Layer 1 install, isolated runtime, and publication boundary", 
 		expect(readme).toContain(command);
 	}
 	expect(readme).toContain("Node >=22.19.0");
+	expect(readme).toContain("npm config set prefix \"$HOME/.local\"");
+	expect(readme).toContain("$HOME/.local/bin");
+	expect(readme).toContain("avoids `sudo`");
 	expect(readme).toContain("archivist --check");
 	expect(readme).toContain("health");
 	expect(readme).toContain("<ARCHIVIST_HOME>/pi/settings.json");
@@ -155,7 +168,7 @@ it("documents exact Layer 1 limits, operations, recovery, and omissions", async 
 });
 
 it("keeps the package contract limited to the built application and Layer 1 docs", async () => {
-	const pkg = JSON.parse(await readFile("package.json", "utf8")) as {
+	const pkg = parseJson(await readFile("package.json", "utf8")) as {
 		readonly bin?: Record<string, string>;
 		readonly files?: readonly string[];
 	};
@@ -171,6 +184,27 @@ it("keeps the package contract limited to the built application and Layer 1 docs
 it("selects the Windows npm command shim without changing Unix execution", () => {
 	expect(npmCommand("win32")).toEqual({ file: "npm.cmd", shell: true });
 	expect(npmCommand("darwin")).toEqual({ file: "npm", shell: false });
+});
+
+it.skipIf(process.platform === "win32")("builds an executable Unix command", async () => {
+	const npm = npmCommand(process.platform);
+	await execFile(npm.file, ["run", "build"], { shell: npm.shell, timeout: commandTimeoutMs });
+	expect((await stat("dist/bin/archivist.js")).mode & 0o111).not.toBe(0);
+});
+
+it.skipIf(process.platform === "win32")("runs through an npm-style executable symlink", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "archivist-linked-bin-"));
+	try {
+		const command = join(directory, "archivist");
+		await symlink(resolve("dist/bin/archivist.js"), command);
+		const { stdout } = await execFile(command, ["--check"], {
+			env: { ...process.env, ARCHIVIST_HOME: join(directory, "home"), NODE_NO_WARNINGS: "1" },
+			timeout: commandTimeoutMs,
+		});
+		expect(parseJson(stdout)).toMatchObject({ registry: "ready", index: "ready" });
+	} finally {
+		await rm(directory, { force: true, recursive: true });
+	}
 });
 
 it("packs only the release runtime allowlist without creating a tarball", async () => {
