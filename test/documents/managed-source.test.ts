@@ -1,0 +1,497 @@
+import {
+	lstat,
+	mkdir,
+	readdir,
+	readFile,
+	stat,
+	symlink,
+	unlink,
+	writeFile,
+} from "node:fs/promises";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { ManagedSourceStore } from "../../src/documents/managed-source.js";
+import { temporaryLayout, writeFixture } from "../helpers.js";
+
+it("stages an opaque copy without returning the original or managed path", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(
+		layout.home,
+		"private/notes.md",
+		"# Notes\ntext",
+	);
+	const store = new ManagedSourceStore(layout.sourcesDir);
+	const copy = await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_a",
+		versionId: "ver_a",
+		mediaType: "text/markdown",
+	});
+
+	expect(copy).toEqual({
+		documentId: "doc_a",
+		versionId: "ver_a",
+		mediaType: "text/markdown",
+		byteLength: 12,
+		contentHash:
+			"6b0445c5b9eeba4b01a468824a3be7a13ddcb6c646bc95e2526252f2da34cbe0",
+	});
+	expect(JSON.stringify(copy)).not.toContain(original);
+	expect(JSON.stringify(copy)).not.toContain(layout.sourcesDir);
+	expect(await store.exists("doc_a", "ver_a")).toBe(false);
+	await store.finalize("doc_a", "ver_a");
+	expect(await store.exists("doc_a", "ver_a")).toBe(true);
+});
+
+it.each([
+	["notes.md", "text/markdown"],
+	["notes.markdown", "text/markdown"],
+	["notes.txt", "text/plain"],
+	["notes.MD", "text/markdown"],
+	["notes.TXT", "text/plain"],
+] as const)("supports %s as %s", async (name, mediaType) => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(layout.home, name, "contents");
+	const store = new ManagedSourceStore(layout.sourcesDir);
+
+	const copy = await store.stageFromOriginal({
+		originalPath: original,
+		documentId: `doc_${name.replaceAll(".", "_")}`,
+		versionId: "ver_1",
+		mediaType,
+	});
+	await store.finalize(copy.documentId, copy.versionId);
+
+	expect(copy.mediaType).toBe(mediaType);
+	expect(await store.exists(copy.documentId, copy.versionId)).toBe(true);
+});
+
+it("reads the exact staged bytes and reports their literal length and SHA-256", async () => {
+	const layout = await temporaryLayout();
+	const bytes = new Uint8Array([0x00, 0xff, 0x41, 0x0a]);
+	const original = await writeFixture(layout.home, "binary.txt", bytes);
+	const store = new ManagedSourceStore(layout.sourcesDir);
+
+	const copy = await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_binary",
+		versionId: "ver_binary",
+		mediaType: "text/plain",
+	});
+	await store.finalize(copy.documentId, copy.versionId);
+
+	expect(copy.byteLength).toBe(4);
+	expect(copy.contentHash).toBe(
+		"46a1fda4b60882b250ae85357e3b3e51fa7fe529c67f246b36eb16a702c7dfd6",
+	);
+	expect(Array.from(await store.read(copy.documentId, copy.versionId))).toEqual(
+		[0x00, 0xff, 0x41, 0x0a],
+	);
+});
+
+it("reads a staged copy before finalization and keeps finalized reads compatible", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(layout.home, "notes.md", "managed bytes");
+	const store = new ManagedSourceStore(layout.sourcesDir);
+	const copy = await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_staged_read",
+		versionId: "ver_staged_read",
+		mediaType: "text/markdown",
+	});
+
+	expect(Array.from(await store.read(copy.documentId, copy.versionId))).toEqual(
+		Array.from(Buffer.from("managed bytes")),
+	);
+	await store.finalize(copy.documentId, copy.versionId);
+	expect(Array.from(await store.read(copy.documentId, copy.versionId))).toEqual(
+		Array.from(Buffer.from("managed bytes")),
+	);
+});
+
+it("rejects unsupported extensions and mismatched media types with path-free errors", async () => {
+	const layout = await temporaryLayout();
+	const unsupported = await writeFixture(layout.home, "secrets.pdf", "secret");
+	const mismatched = await writeFixture(layout.home, "secrets.txt", "secret");
+	const store = new ManagedSourceStore(layout.sourcesDir);
+
+	for (const input of [
+		{
+			originalPath: unsupported,
+			documentId: "doc_pdf",
+			versionId: "ver_pdf",
+			mediaType: "text/plain" as const,
+		},
+		{
+			originalPath: mismatched,
+			documentId: "doc_txt",
+			versionId: "ver_txt",
+			mediaType: "text/markdown" as const,
+		},
+	]) {
+		let failure: unknown;
+		try {
+			await store.stageFromOriginal(input);
+		} catch (error) {
+			failure = error;
+		}
+		expect(failure).toBeInstanceOf(Error);
+		expect((failure as Error).message).toBe(
+			"Original source must be a supported regular file.",
+		);
+		expect((failure as Error).message).not.toContain(input.originalPath);
+		expect((failure as Error).message).not.toContain(layout.sourcesDir);
+	}
+});
+
+it("wraps missing source and managed entries in stable path-free errors", async () => {
+	const layout = await temporaryLayout();
+	const missingOriginal = join(layout.home, "private/missing.md");
+	const store = new ManagedSourceStore(layout.sourcesDir);
+
+	const operations = [
+		{
+			run: () =>
+				store.stageFromOriginal({
+					originalPath: missingOriginal,
+					documentId: "doc_missing",
+					versionId: "ver_missing",
+					mediaType: "text/markdown",
+				}),
+			message: "Managed source could not be staged.",
+		},
+		{
+			run: () => store.read("doc_missing", "ver_missing"),
+			message: "Managed source does not exist.",
+		},
+	];
+
+	for (const operation of operations) {
+		let failure: unknown;
+		try {
+			await operation.run();
+		} catch (error) {
+			failure = error;
+		}
+		expect(failure).toBeInstanceOf(Error);
+		expect((failure as Error).message).toBe(operation.message);
+		expect((failure as Error).message).not.toContain(missingOriginal);
+		expect((failure as Error).message).not.toContain(layout.sourcesDir);
+	}
+});
+
+it("rejects directories as non-regular original sources", async () => {
+	const layout = await temporaryLayout();
+	const directory = join(layout.home, "directory.md");
+	await mkdir(directory);
+	const store = new ManagedSourceStore(layout.sourcesDir);
+
+	await expect(
+		store.stageFromOriginal({
+			originalPath: directory,
+			documentId: "doc_directory",
+			versionId: "ver_directory",
+			mediaType: "text/markdown",
+		}),
+	).rejects.toThrow("Original source must be a supported regular file.");
+});
+
+it.skipIf(process.platform === "win32")(
+	"rejects an original symlink without following or naming it",
+	async () => {
+		const layout = await temporaryLayout();
+		const target = await writeFixture(
+			layout.home,
+			"private/target.md",
+			"secret",
+		);
+		const original = join(layout.home, "private/original.md");
+		await symlink(target, original);
+		const store = new ManagedSourceStore(layout.sourcesDir);
+
+		let failure: unknown;
+		try {
+			await store.stageFromOriginal({
+				originalPath: original,
+				documentId: "doc_link",
+				versionId: "ver_link",
+				mediaType: "text/markdown",
+			});
+		} catch (error) {
+			failure = error;
+		}
+
+		expect(failure).toBeInstanceOf(Error);
+		expect((failure as Error).message).toBe(
+			"Original source must be a supported regular file.",
+		);
+		expect((failure as Error).message).not.toContain(original);
+		expect(await readFile(target, "utf8")).toBe("secret");
+	},
+);
+
+it("rejects traversal and separator characters in runtime IDs on every operation", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(layout.home, "notes.md", "notes");
+	const store = new ManagedSourceStore(layout.sourcesDir);
+	const invalidDocumentId = "../escape";
+	const invalidVersionId = "ver/escape";
+
+	const operations = [
+		() =>
+			store.stageFromOriginal({
+				originalPath: original,
+				documentId: invalidDocumentId,
+				versionId: "ver_safe",
+				mediaType: "text/markdown",
+			}),
+		() => store.finalize("doc_safe", invalidVersionId),
+		() => store.read(invalidDocumentId, "ver_safe"),
+		() => store.discard("doc_safe", invalidVersionId),
+		() => store.discardStaged("doc_safe", invalidVersionId),
+		() => store.exists(invalidDocumentId, "ver_safe"),
+	];
+
+	for (const operation of operations) {
+		await expect(operation()).rejects.toThrow("Managed source ID is invalid.");
+	}
+});
+
+it.skipIf(process.platform === "win32")(
+	"keeps staged and finalized storage private on the source filesystem",
+	async () => {
+		const layout = await temporaryLayout();
+		const original = await writeFixture(layout.home, "notes.md", "private");
+		const store = new ManagedSourceStore(layout.sourcesDir);
+		await store.stageFromOriginal({
+			originalPath: original,
+			documentId: "doc_modes",
+			versionId: "ver_modes",
+			mediaType: "text/markdown",
+		});
+
+		const documentDir = join(layout.sourcesDir, "doc_modes");
+		const [stagedName] = await readdir(documentDir);
+		expect(stagedName).toBeDefined();
+		const stagedPath = join(documentDir, stagedName as string);
+		expect((await stat(documentDir)).mode & 0o777).toBe(0o700);
+		expect((await stat(stagedPath)).mode & 0o777).toBe(0o600);
+		expect((await stat(stagedPath)).dev).toBe(
+			(await stat(layout.sourcesDir)).dev,
+		);
+
+		await store.finalize("doc_modes", "ver_modes");
+		const [finalName] = await readdir(documentDir);
+		expect(finalName).not.toContain("staged");
+		expect(
+			(await stat(join(documentDir, finalName as string))).mode & 0o777,
+		).toBe(0o600);
+	},
+);
+
+it("discards only the staged entry without deleting a colliding final", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(layout.home, "notes.md", "staged");
+	const store = new ManagedSourceStore(layout.sourcesDir);
+	await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_stage_only",
+		versionId: "ver_stage_only",
+		mediaType: "text/markdown",
+	});
+	const documentDir = join(layout.sourcesDir, "doc_stage_only");
+	const stagedPath = join(documentDir, "ver_stage_only.md.staged");
+	const finalPath = join(documentDir, "ver_stage_only.md");
+	await writeFile(finalPath, "existing final", { mode: 0o600 });
+
+	await store.discardStaged("doc_stage_only", "ver_stage_only");
+
+	await expect(lstat(stagedPath)).rejects.toMatchObject({ code: "ENOENT" });
+	expect(await readFile(finalPath, "utf8")).toBe("existing final");
+});
+
+it("discards either a staged or finalized managed source", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(layout.home, "notes.md", "notes");
+	const store = new ManagedSourceStore(layout.sourcesDir);
+
+	await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_staged",
+		versionId: "ver_staged",
+		mediaType: "text/markdown",
+	});
+	await store.discard("doc_staged", "ver_staged");
+	expect(await readdir(join(layout.sourcesDir, "doc_staged"))).toEqual([]);
+
+	await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_final",
+		versionId: "ver_final",
+		mediaType: "text/markdown",
+	});
+	await store.finalize("doc_final", "ver_final");
+	await store.discard("doc_final", "ver_final");
+	expect(await store.exists("doc_final", "ver_final")).toBe(false);
+});
+
+it("preserves an existing regular final instead of replacing it", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(
+		layout.home,
+		"replacement.md",
+		"replacement",
+	);
+	const store = new ManagedSourceStore(layout.sourcesDir);
+	await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_collision",
+		versionId: "ver_collision",
+		mediaType: "text/markdown",
+	});
+
+	const documentDir = join(layout.sourcesDir, "doc_collision");
+	const finalPath = join(documentDir, "ver_collision.md");
+	const stagedPath = join(documentDir, "ver_collision.md.staged");
+	await writeFile(finalPath, "existing", { mode: 0o600 });
+
+	await expect(
+		store.finalize("doc_collision", "ver_collision"),
+	).rejects.toThrow("Managed source already exists.");
+	expect(await readFile(finalPath, "utf8")).toBe("existing");
+	expect(await readFile(stagedPath, "utf8")).toBe("replacement");
+});
+
+it("rejects a final with another supported extension without changing it", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(
+		layout.home,
+		"replacement.md",
+		"replacement",
+	);
+	const store = new ManagedSourceStore(layout.sourcesDir);
+	await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_extension_collision",
+		versionId: "ver_extension_collision",
+		mediaType: "text/markdown",
+	});
+
+	const documentDir = join(layout.sourcesDir, "doc_extension_collision");
+	const existingFinal = join(documentDir, "ver_extension_collision.txt");
+	await writeFile(existingFinal, "existing", { mode: 0o600 });
+
+	await expect(
+		store.finalize("doc_extension_collision", "ver_extension_collision"),
+	).rejects.toThrow("Managed source already exists.");
+	expect(await readFile(existingFinal, "utf8")).toBe("existing");
+	expect((await readdir(documentDir)).sort()).toEqual([
+		"ver_extension_collision.md.staged",
+		"ver_extension_collision.txt",
+	]);
+});
+
+it("allows only one concurrent finalize to publish without replacement", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(layout.home, "concurrent.md", "managed");
+	const store = new ManagedSourceStore(layout.sourcesDir);
+	await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_concurrent",
+		versionId: "ver_concurrent",
+		mediaType: "text/markdown",
+	});
+
+	const results = await Promise.allSettled([
+		store.finalize("doc_concurrent", "ver_concurrent"),
+		store.finalize("doc_concurrent", "ver_concurrent"),
+	]);
+	const fulfilled = results.filter((result) => result.status === "fulfilled");
+	const rejected = results.filter((result) => result.status === "rejected");
+
+	expect(fulfilled).toHaveLength(1);
+	expect(rejected).toHaveLength(1);
+	expect(rejected[0]?.reason).toMatchObject({
+		message: "Managed source already exists.",
+	});
+	expect(
+		Array.from(await store.read("doc_concurrent", "ver_concurrent")),
+	).toEqual([109, 97, 110, 97, 103, 101, 100]);
+	expect(await readdir(join(layout.sourcesDir, "doc_concurrent"))).toEqual([
+		"ver_concurrent.md",
+	]);
+});
+
+it.skipIf(process.platform === "win32")(
+	"refuses staged and final symlinks during finalization",
+	async () => {
+		const layout = await temporaryLayout();
+		const original = await writeFixture(layout.home, "notes.md", "notes");
+		const target = await writeFixture(layout.home, "outside.txt", "outside");
+		const store = new ManagedSourceStore(layout.sourcesDir);
+
+		await store.stageFromOriginal({
+			originalPath: original,
+			documentId: "doc_staged_link",
+			versionId: "ver_staged_link",
+			mediaType: "text/markdown",
+		});
+		const stagedDir = join(layout.sourcesDir, "doc_staged_link");
+		const [stagedName] = await readdir(stagedDir);
+		const stagedPath = join(stagedDir, stagedName as string);
+		await unlink(stagedPath);
+		await symlink(target, stagedPath);
+		await expect(
+			store.finalize("doc_staged_link", "ver_staged_link"),
+		).rejects.toThrow("Managed source entry is unsafe.");
+
+		await store.stageFromOriginal({
+			originalPath: original,
+			documentId: "doc_final_link",
+			versionId: "ver_final_link",
+			mediaType: "text/markdown",
+		});
+		const finalDir = join(layout.sourcesDir, "doc_final_link");
+		const [secondStagedName] = await readdir(finalDir);
+		const finalPath = join(
+			finalDir,
+			(secondStagedName as string).replace(/\.staged$/, ""),
+		);
+		await symlink(target, finalPath);
+		await expect(
+			store.finalize("doc_final_link", "ver_final_link"),
+		).rejects.toThrow("Managed source entry is unsafe.");
+		expect((await lstat(finalPath)).isSymbolicLink()).toBe(true);
+		expect(await readFile(target, "utf8")).toBe("outside");
+	},
+);
+
+it.skipIf(process.platform === "win32")(
+	"never follows a final symlink while reading or discarding",
+	async () => {
+		const layout = await temporaryLayout();
+		const original = await writeFixture(layout.home, "notes.md", "managed");
+		const target = await writeFixture(layout.home, "outside.txt", "outside");
+		const store = new ManagedSourceStore(layout.sourcesDir);
+		await store.stageFromOriginal({
+			originalPath: original,
+			documentId: "doc_read_link",
+			versionId: "ver_read_link",
+			mediaType: "text/markdown",
+		});
+		await store.finalize("doc_read_link", "ver_read_link");
+		const finalDir = join(layout.sourcesDir, "doc_read_link");
+		const [finalName] = await readdir(finalDir);
+		const finalPath = join(finalDir, finalName as string);
+		await unlink(finalPath);
+		await symlink(target, finalPath);
+
+		await expect(store.read("doc_read_link", "ver_read_link")).rejects.toThrow(
+			"Managed source entry is unsafe.",
+		);
+		await store.discard("doc_read_link", "ver_read_link");
+
+		expect(await readFile(target, "utf8")).toBe("outside");
+		await expect(lstat(finalPath)).rejects.toMatchObject({ code: "ENOENT" });
+	},
+);

@@ -1,0 +1,288 @@
+import { createHash } from "node:crypto";
+import { constants, type Stats } from "node:fs";
+import { lstat, open, readdir, type FileHandle } from "node:fs/promises";
+import { basename, extname, isAbsolute, join, resolve } from "node:path";
+import { Value } from "typebox/value";
+import {
+	ImportRequestSchema,
+	type ImportRequest,
+} from "../domain/contracts.js";
+
+export interface SelectedImportFile {
+	readonly originalPath: string;
+	readonly displayName: string;
+	readonly normalizedName: string;
+	readonly mediaType: "text/markdown" | "text/plain";
+	readonly byteLength: number;
+	readonly contentHash: string;
+}
+
+export type ImportDecision =
+	| { readonly outcome: "import" }
+	| { readonly outcome: "skip" }
+	| { readonly outcome: "replacement_confirmation_required" }
+	| { readonly outcome: "replacement_not_available" };
+
+type SupportedExtension = ".md" | ".markdown" | ".txt";
+type SupportedMediaType = SelectedImportFile["mediaType"];
+
+interface HashedFile {
+	readonly byteLength: number;
+	readonly contentHash: string;
+}
+
+const maximumSelectedFiles = 50;
+const batchConfirmationThreshold = 10;
+const maximumSelectedBytes = 100 * 1024 * 1024;
+const readBufferBytes = 64 * 1024;
+const mediaTypes: Readonly<Record<SupportedExtension, SupportedMediaType>> = {
+	".md": "text/markdown",
+	".markdown": "text/markdown",
+	".txt": "text/plain",
+};
+
+class ImportRequestError extends Error {
+	public constructor(
+		public readonly code: string,
+		message: string,
+	) {
+		super(message);
+		this.name = "ImportRequestError";
+	}
+}
+
+function fail(code: string, message: string): never {
+	throw new ImportRequestError(code, message);
+}
+
+function failPathLimit(): never {
+	fail(
+		"ARCHIVIST_IMPORT_PATH_LIMIT",
+		"An import cannot select more than 50 files.",
+	);
+}
+
+function failInvalidSource(): never {
+	fail(
+		"ARCHIVIST_IMPORT_SOURCE_INVALID",
+		"An import source must be a supported regular file or directory.",
+	);
+}
+
+function isImportRequestError(error: unknown): error is ImportRequestError {
+	return error instanceof ImportRequestError;
+}
+
+function mediaTypeFor(path: string): SupportedMediaType | undefined {
+	const extension = extname(path).toLowerCase();
+	return mediaTypes[extension as SupportedExtension];
+}
+
+function compareCodeUnits(left: string, right: string): number {
+	if (left < right) return -1;
+	if (left > right) return 1;
+	return 0;
+}
+
+function compareSelectedPaths(left: string, right: string): number {
+	const byName = compareCodeUnits(
+		normalizeReplacementName(left),
+		normalizeReplacementName(right),
+	);
+	return byName === 0 ? compareCodeUnits(left, right) : byName;
+}
+
+function assertSameIdentity(expected: Stats, actual: Stats): void {
+	if (
+		!actual.isFile() ||
+		expected.dev !== actual.dev ||
+		expected.ino !== actual.ino
+	) {
+		failInvalidSource();
+	}
+}
+
+async function addDirectoryFiles(
+	directory: string,
+	selectedPaths: Set<string>,
+): Promise<void> {
+	const entries = await readdir(directory, { withFileTypes: true });
+	entries.sort((left, right) => compareCodeUnits(left.name, right.name));
+
+	for (const entry of entries) {
+		if (entry.isSymbolicLink()) continue;
+		const path = join(directory, entry.name);
+		const details = await lstat(path);
+		if (details.isSymbolicLink()) continue;
+		if (details.isDirectory()) {
+			await addDirectoryFiles(path, selectedPaths);
+			continue;
+		}
+		if (!details.isFile() || mediaTypeFor(path) === undefined) continue;
+
+		selectedPaths.add(resolve(path));
+		if (selectedPaths.size > maximumSelectedFiles) failPathLimit();
+	}
+}
+
+async function expandSelectedPaths(
+	paths: readonly string[],
+): Promise<readonly string[]> {
+	const selectedPaths = new Set<string>();
+
+	try {
+		for (const suppliedPath of paths) {
+			const path = resolve(suppliedPath);
+			const details = await lstat(path);
+			if (details.isSymbolicLink()) failInvalidSource();
+			if (details.isDirectory()) {
+				await addDirectoryFiles(path, selectedPaths);
+				continue;
+			}
+			if (!details.isFile() || mediaTypeFor(path) === undefined) {
+				failInvalidSource();
+			}
+
+			selectedPaths.add(path);
+			if (selectedPaths.size > maximumSelectedFiles) failPathLimit();
+		}
+	} catch (error) {
+		if (isImportRequestError(error)) throw error;
+		failInvalidSource();
+	}
+
+	return [...selectedPaths].sort(compareSelectedPaths);
+}
+
+async function close(handle: FileHandle | undefined): Promise<void> {
+	await handle?.close();
+}
+
+async function hashFile(
+	path: string,
+	selectedByteLength: number,
+): Promise<HashedFile> {
+	let handle: FileHandle | undefined;
+	try {
+		const pathDetails = await lstat(path);
+		if (
+			pathDetails.isSymbolicLink() ||
+			!pathDetails.isFile() ||
+			mediaTypeFor(path) === undefined
+		) {
+			failInvalidSource();
+		}
+
+		handle = await open(
+			path,
+			constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+		);
+		const openedDetails = await handle.stat();
+		assertSameIdentity(pathDetails, openedDetails);
+
+		const hash = createHash("sha256");
+		const buffer = Buffer.allocUnsafe(readBufferBytes);
+		let byteLength = 0;
+		while (true) {
+			const { bytesRead } = await handle.read(
+				buffer,
+				0,
+				buffer.byteLength,
+				null,
+			);
+			if (bytesRead === 0) break;
+			byteLength += bytesRead;
+			if (selectedByteLength + byteLength > maximumSelectedBytes) {
+				fail("ARCHIVIST_IMPORT_SIZE_LIMIT", "An import cannot exceed 100 MiB.");
+			}
+			hash.update(buffer.subarray(0, bytesRead));
+		}
+
+		const finalOpenedDetails = await handle.stat();
+		assertSameIdentity(pathDetails, finalOpenedDetails);
+		if (finalOpenedDetails.size !== byteLength) failInvalidSource();
+		const finalPathDetails = await lstat(path);
+		if (finalPathDetails.isSymbolicLink()) failInvalidSource();
+		assertSameIdentity(pathDetails, finalPathDetails);
+
+		return { byteLength, contentHash: hash.digest("hex") };
+	} catch (error) {
+		if (isImportRequestError(error)) throw error;
+		failInvalidSource();
+	} finally {
+		await close(handle);
+	}
+}
+
+export function normalizeReplacementName(path: string): string {
+	return basename(path).normalize("NFC").toLowerCase();
+}
+
+export function decideImport(
+	active: { readonly contentHash: string } | undefined,
+	candidate: { readonly contentHash: string },
+	confirmed: boolean,
+): ImportDecision {
+	if (active === undefined) return { outcome: "import" };
+	if (active.contentHash === candidate.contentHash) return { outcome: "skip" };
+	return confirmed
+		? { outcome: "replacement_not_available" }
+		: { outcome: "replacement_confirmation_required" };
+}
+
+export async function selectImportFiles(
+	request: unknown,
+): Promise<readonly SelectedImportFile[]> {
+	if (!Value.Check(ImportRequestSchema, request)) {
+		if (
+			typeof request === "object" &&
+			request !== null &&
+			"paths" in request &&
+			Array.isArray(request.paths) &&
+			request.paths.length > maximumSelectedFiles
+		) {
+			failPathLimit();
+		}
+		fail(
+			"ARCHIVIST_IMPORT_REQUEST_INVALID",
+			"The import request does not match the required shape.",
+		);
+	}
+
+	const validatedRequest: ImportRequest = Value.Clone(request);
+	if (!validatedRequest.paths.every((path) => isAbsolute(path))) {
+		fail(
+			"ARCHIVIST_IMPORT_PATH_INVALID",
+			"Every import path must be absolute.",
+		);
+	}
+
+	const selectedPaths = await expandSelectedPaths(validatedRequest.paths);
+	if (
+		selectedPaths.length > batchConfirmationThreshold &&
+		validatedRequest.confirmBatch !== true
+	) {
+		fail(
+			"ARCHIVIST_BATCH_CONFIRMATION_REQUIRED",
+			"Batch confirmation is required for more than 10 files.",
+		);
+	}
+
+	const selectedFiles: SelectedImportFile[] = [];
+	let selectedByteLength = 0;
+	for (const originalPath of selectedPaths) {
+		const mediaType = mediaTypeFor(originalPath);
+		if (mediaType === undefined) failInvalidSource();
+		const hashed = await hashFile(originalPath, selectedByteLength);
+		selectedByteLength += hashed.byteLength;
+		selectedFiles.push({
+			originalPath,
+			displayName: basename(originalPath),
+			normalizedName: normalizeReplacementName(originalPath),
+			mediaType,
+			byteLength: hashed.byteLength,
+			contentHash: hashed.contentHash,
+		});
+	}
+	return selectedFiles;
+}

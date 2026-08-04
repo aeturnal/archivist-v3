@@ -1,0 +1,280 @@
+import type { TSchema } from "typebox";
+import { Value } from "typebox/value";
+import { describe, expect, it } from "vitest";
+import {
+	AnswerClaimSchema,
+	AnswerSchema,
+	AnswerSectionSchema,
+	CitationSchema,
+	DocumentSummarySchema,
+	EvidenceReadRequestSchema,
+	ImportRequestSchema,
+	IndexFingerprintSchema,
+	SearchRequestSchema,
+	StableErrorSchema,
+	TraceEventSchema,
+	validateGroundedAnswer,
+} from "../../src/domain/contracts.js";
+
+const citation = { evidenceId: "evidence-1", quote: "Fact" } as const;
+const claim = { text: "Fact", citations: [citation] } as const;
+const section = { heading: "Result", claims: [claim] } as const;
+const groundedAnswer = {
+	status: "grounded",
+	limitations: [],
+	sections: [section],
+} as const;
+const documentSummary = {
+	documentId: "document-1",
+	displayName: "Document",
+	normalizedName: "document.md",
+	activeVersionId: "version-1",
+	mediaType: "text/markdown",
+	chunkCount: 1,
+} as const;
+const fingerprint = {
+	value: "openai:text-embedding-3-small:heading-v1",
+	provider: "openai",
+	model: "text-embedding-3-small",
+	dimensions: 1536,
+	normalization: "l2-v1",
+	metric: "cosine",
+	embeddingImplementation: "openai-v1",
+	chunkingVersion: "heading-v1",
+	targetChunkCharacters: 1800,
+	overlapCharacters: 0,
+	schemaVersion: 1,
+} as const;
+
+const validSchemas: readonly [string, TSchema, unknown][] = [
+	["citation", CitationSchema, citation],
+	["answer claim", AnswerClaimSchema, claim],
+	["answer section", AnswerSectionSchema, section],
+	["grounded answer", AnswerSchema, groundedAnswer],
+	["search request", SearchRequestSchema, { question: "What happened?" }],
+	[
+		"evidence-read request",
+		EvidenceReadRequestSchema,
+		{ queryRunId: "query-1", evidenceId: "evidence-1" },
+	],
+	[
+		"import request",
+		ImportRequestSchema,
+		{ paths: ["/tmp/document.md"], confirmReplacement: false },
+	],
+	["document summary", DocumentSummarySchema, documentSummary],
+	[
+		"trace event",
+		TraceEventSchema,
+		{ type: "search", elapsedMs: 4, details: { hitCount: 1 } },
+	],
+	["index fingerprint", IndexFingerprintSchema, fingerprint],
+	[
+		"stable error",
+		StableErrorSchema,
+		{ code: "ARCHIVIST_TEST", message: "Test failure" },
+	],
+];
+
+it.each(validSchemas)("accepts a valid %s", (_name, schema, input) => {
+	expect(Value.Check(schema, input)).toBe(true);
+});
+
+it("returns a detached validated answer", () => {
+	const result = validateGroundedAnswer(groundedAnswer);
+
+	expect(result).toEqual({ ok: true, value: groundedAnswer });
+	if (result.ok) expect(result.value).not.toBe(groundedAnswer);
+});
+
+it.each([
+	{
+		name: "an empty heading",
+		input: { ...groundedAnswer, sections: [{ ...section, heading: "" }] },
+	},
+	{
+		name: "an unknown nested field",
+		input: {
+			...groundedAnswer,
+			sections: [{ ...section, claims: [{ ...claim, unknown: true }] }],
+		},
+	},
+])("returns the stable invalid-shape code for $name", ({ input }) => {
+	expect(validateGroundedAnswer(input)).toMatchObject({
+		ok: false,
+		error: { code: "ARCHIVIST_ANSWER_INVALID" },
+	});
+});
+
+describe("answer claim semantics", () => {
+	function answerWithClaimCounts(...counts: readonly number[]) {
+		return {
+			...groundedAnswer,
+			sections: counts.map((count, sectionIndex) => ({
+				heading: `Section ${sectionIndex + 1}`,
+				claims: Array.from({ length: count }, (_, claimIndex) => ({
+					text: `Fact ${sectionIndex + 1}.${claimIndex + 1}`,
+					citations: [citation],
+				})),
+			})),
+		};
+	}
+
+	it("rejects 25 total claims split across sections", () => {
+		const answer = answerWithClaimCounts(12, 13);
+
+		expect(Value.Check(AnswerSchema, answer)).toBe(true);
+		expect(validateGroundedAnswer(answer)).toMatchObject({
+			ok: false,
+			error: { code: "ARCHIVIST_ANSWER_CLAIM_LIMIT" },
+		});
+	});
+
+	it("accepts 24 total claims split across sections", () => {
+		const answer = answerWithClaimCounts(12, 12);
+
+		expect(validateGroundedAnswer(answer)).toMatchObject({ ok: true });
+	});
+
+	it.each([
+		["grounded", [], "ARCHIVIST_ANSWER_CITATION_REQUIRED"],
+		["no_evidence", [citation], "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN"],
+		["retrieval_error", [citation], "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN"],
+	] as const)(
+		"rejects invalid claims for %s",
+		(status, citations, expectedCode) => {
+			const result = validateGroundedAnswer({
+				...groundedAnswer,
+				status,
+				sections: [{ ...section, claims: [{ ...claim, citations }] }],
+			});
+
+			expect(result).toMatchObject({
+				ok: false,
+				error: { code: expectedCode },
+			});
+		},
+	);
+
+	it.each([
+		["grounded", [], "ARCHIVIST_ANSWER_CITATION_REQUIRED"],
+		["partial", [], "ARCHIVIST_ANSWER_CITATION_REQUIRED"],
+		["weak_evidence", [], "ARCHIVIST_ANSWER_CITATION_REQUIRED"],
+		["no_evidence", [{ heading: "User heading", claims: [] }], "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN"],
+		["retrieval_error", [{ heading: "User heading", claims: [] }], "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN"],
+	] as const)(
+		"rejects sections that violate the answer content policy for %s",
+		(status, sections, expectedCode) => {
+			expect(
+				validateGroundedAnswer({ ...groundedAnswer, status, sections }),
+			).toMatchObject({ ok: false, error: { code: expectedCode } });
+		},
+	);
+});
+
+describe("import bounds", () => {
+	it.each([
+		[0, false],
+		[1, true],
+		[50, true],
+		[51, false],
+	] as const)("validates %i paths as %s", (pathCount, expected) => {
+		expect(
+			Value.Check(ImportRequestSchema, {
+				paths: Array.from({ length: pathCount }, (_, index) => `/tmp/${index}`),
+				confirmReplacement: false,
+			}),
+		).toBe(expected);
+	});
+});
+
+describe("fixed fingerprint literals", () => {
+	it.each([
+		["provider", "fake"],
+		["model", "text-embedding-3-large"],
+		["dimensions", 3072],
+		["normalization", "none"],
+		["metric", "dot"],
+		["embeddingImplementation", "openai-v2"],
+		["chunkingVersion", "heading-v2"],
+		["targetChunkCharacters", 2000],
+		["overlapCharacters", 1],
+		["schemaVersion", 2],
+	] as const)("rejects a noncanonical %s", (field, value) => {
+		expect(
+			Value.Check(IndexFingerprintSchema, { ...fingerprint, [field]: value }),
+		).toBe(false);
+	});
+});
+
+const unknownPropertyCases: readonly [string, TSchema, unknown][] = [
+	["answer", AnswerSchema, { ...groundedAnswer, unknown: true }],
+	[
+		"answer section",
+		AnswerSchema,
+		{ ...groundedAnswer, sections: [{ ...section, unknown: true }] },
+	],
+	[
+		"answer claim",
+		AnswerSchema,
+		{
+			...groundedAnswer,
+			sections: [{ ...section, claims: [{ ...claim, unknown: true }] }],
+		},
+	],
+	[
+		"citation",
+		AnswerSchema,
+		{
+			...groundedAnswer,
+			sections: [
+				{
+					...section,
+					claims: [{ ...claim, citations: [{ ...citation, unknown: true }] }],
+				},
+			],
+		},
+	],
+	[
+		"search request",
+		SearchRequestSchema,
+		{ question: "What happened?", unknown: true },
+	],
+	[
+		"evidence-read request",
+		EvidenceReadRequestSchema,
+		{ queryRunId: "query-1", evidenceId: "evidence-1", unknown: true },
+	],
+	[
+		"import request",
+		ImportRequestSchema,
+		{ paths: ["/tmp/document.md"], confirmReplacement: false, unknown: true },
+	],
+	[
+		"document summary",
+		DocumentSummarySchema,
+		{ ...documentSummary, unknown: true },
+	],
+	[
+		"trace event",
+		TraceEventSchema,
+		{ type: "search", elapsedMs: 4, details: {}, unknown: true },
+	],
+	[
+		"index fingerprint",
+		IndexFingerprintSchema,
+		{ ...fingerprint, unknown: true },
+	],
+	[
+		"stable error",
+		StableErrorSchema,
+		{ code: "ARCHIVIST_TEST", message: "Test failure", unknown: true },
+	],
+];
+
+it.each(unknownPropertyCases)(
+	"rejects unknown properties in a %s",
+	(_name, schema, input) => {
+		expect(Value.Check(schema, input)).toBe(false);
+	},
+);
