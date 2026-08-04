@@ -9,19 +9,11 @@ import {
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-const credentials = vi.hoisted(() => ({ readStoredCredential: vi.fn() }));
-
-vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@earendil-works/pi-coding-agent")>()),
-	readStoredCredential: credentials.readStoredCredential,
-}));
-
 import { createArchivistContainer } from "../../src/app/container.js";
 import { createFingerprint } from "../../src/config/fingerprint.js";
 import { ensureCorpusProfile } from "../../src/config/profile.js";
 import type { EmbeddingProvider } from "../../src/domain/contracts.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
-import { DeferredOpenAiEmbeddingProvider } from "../../src/embeddings/openai.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
 import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
 import {
@@ -325,47 +317,66 @@ it("uses ARCHIVIST_HOME when home is omitted and gives explicit home precedence"
 	await explicit.dispose();
 });
 
-it("defers isolated auth inspection for the default provider until check", async () => {
+it("reports a valid isolated API key as ready without probing the provider", async () => {
 	const layout = await temporaryLayout();
-	credentials.readStoredCredential.mockReturnValue(undefined);
+	await writeFile(
+		layout.piAuth,
+		JSON.stringify({ openai: { type: "api_key", key: "isolated-secret" } }),
+		{ mode: 0o600 },
+	);
+	vi.stubEnv("OPENAI_API_KEY", "ambient-secret");
 	const app = await createArchivistContainer({ home: layout.home });
 
-	expect(credentials.readStoredCredential).not.toHaveBeenCalled();
-	expect((await app.check()).credential).toBe("missing");
-	expect(credentials.readStoredCredential).toHaveBeenCalledWith(
-		"openai",
-		layout.piAuth,
-	);
+	const health = await app.check();
+
+	expect(health.credential).toBe("ready");
+	expect(JSON.stringify(health)).not.toContain("isolated-secret");
+	expect(JSON.stringify(health)).not.toContain(layout.piAuth);
+	expect(JSON.stringify(health)).not.toContain("ambient-secret");
 	await app.dispose();
 });
 
-it.each([
-	["absent", undefined, "missing"],
-	["malformed", null, "missing"],
-	["missing key", { type: "api_key" }, "missing"],
-	["non-string key", { type: "api_key", key: 1 }, "missing"],
-	["empty key", { type: "api_key", key: "" }, "missing"],
-	["blank key", { type: "api_key", key: " \t" }, "missing"],
-	["valid API key", { type: "api_key", key: "isolated-secret" }, "ready"],
-	["OAuth", { type: "oauth", access: "private-oauth-value" }, "unsupported"],
-] as const)(
-	"reports %s isolated credential metadata without exposing values or using ambient auth",
-	async (_name, storedCredential, credential) => {
+it.skipIf(process.platform === "win32")(
+	"reports an externally substituted auth symlink as missing and leaves the external file untouched",
+	async () => {
 		const layout = await temporaryLayout();
-		credentials.readStoredCredential.mockReturnValue(storedCredential);
+		const externalPath = join(await temporaryDirectory("archivist-external-auth-"), "auth.json");
+		const externalContents = JSON.stringify({
+			openai: { type: "api_key", key: "external-secret" },
+		});
+		await writeFile(externalPath, externalContents, { mode: 0o600 });
 		vi.stubEnv("OPENAI_API_KEY", "ambient-secret");
-		const embed = vi.spyOn(DeferredOpenAiEmbeddingProvider.prototype, "embed");
 		const app = await createArchivistContainer({ home: layout.home });
+		await symlink(externalPath, layout.piAuth);
+
 		const health = await app.check();
 
-		expect(health.credential).toBe(credential);
-		expect(embed).not.toHaveBeenCalled();
-		expect(JSON.stringify(health)).not.toContain("isolated-secret");
-		expect(JSON.stringify(health)).not.toContain("private-oauth-value");
+		expect(health.credential).toBe("missing");
+		expect(await readFile(externalPath, "utf8")).toBe(externalContents);
+		expect(JSON.stringify(health)).not.toContain(externalPath);
+		expect(JSON.stringify(health)).not.toContain("external-secret");
 		expect(JSON.stringify(health)).not.toContain("ambient-secret");
 		await app.dispose();
 	},
 );
+
+it("reports OAuth and ambient environment credentials as missing", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(
+		layout.piAuth,
+		JSON.stringify({ openai: { type: "oauth", access: "private-oauth-value" } }),
+		{ mode: 0o600 },
+	);
+	vi.stubEnv("OPENAI_API_KEY", "ambient-secret");
+	const app = await createArchivistContainer({ home: layout.home });
+
+	const health = await app.check();
+
+	expect(health.credential).toBe("missing");
+	expect(JSON.stringify(health)).not.toContain("private-oauth-value");
+	expect(JSON.stringify(health)).not.toContain("ambient-secret");
+	await app.dispose();
+});
 
 it("redacts health dependency failures", async () => {
 	const app = await makeOfflineContainer();

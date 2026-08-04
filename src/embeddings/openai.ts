@@ -86,6 +86,12 @@ async function readIsolatedApiKey(authPath: string): Promise<string | undefined>
 	}
 }
 
+export async function hasUsableIsolatedOpenAiApiKey(
+	authPath: string,
+): Promise<boolean> {
+	return (await readIsolatedApiKey(authPath)) !== undefined;
+}
+
 function responseData(response: unknown): unknown[] {
 	if (!isRecord(response) || !Array.isArray(response.data)) {
 		throw invalidEmbedding();

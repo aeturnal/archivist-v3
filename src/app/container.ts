@@ -1,4 +1,3 @@
-import { readStoredCredential } from "@earendil-works/pi-coding-agent";
 import { loadArchivistConfig } from "../config/config.js";
 import { createFingerprint } from "../config/fingerprint.js";
 import { ensureCorpusProfile } from "../config/profile.js";
@@ -10,7 +9,10 @@ import {
 import type { CorpusRegistry, EmbeddingProvider } from "../domain/contracts.js";
 import { ImportService } from "../documents/import-service.js";
 import { ManagedSourceStore } from "../documents/managed-source.js";
-import { DeferredOpenAiEmbeddingProvider } from "../embeddings/openai.js";
+import {
+	DeferredOpenAiEmbeddingProvider,
+	hasUsableIsolatedOpenAiApiKey,
+} from "../embeddings/openai.js";
 import { AnswerPublicationService } from "../evidence/publication.js";
 import { RunEvidenceStore } from "../evidence/run-store.js";
 import { SearchService } from "../retrieval/search-service.js";
@@ -52,17 +54,8 @@ function safeEmbeddingModel(provider: EmbeddingProvider["provider"]): string {
 	return provider === "fake" ? "archivist-fake-v1" : "text-embedding-3-small";
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function credentialState(authPath: string): CredentialState {
-	const credential: unknown = readStoredCredential("openai", authPath);
-	if (!isRecord(credential)) return "missing";
-	if (credential.type !== "api_key") return "unsupported";
-	return typeof credential.key === "string" && credential.key.trim() !== ""
-		? "ready"
-		: "missing";
+async function credentialState(authPath: string): Promise<CredentialState> {
+	return (await hasUsableIsolatedOpenAiApiKey(authPath)) ? "ready" : "missing";
 }
 
 async function healthStatus(operation: () => Promise<void>): Promise<HealthStatus> {

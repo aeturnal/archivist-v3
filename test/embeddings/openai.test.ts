@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
 	DeferredOpenAiEmbeddingProvider,
+	hasUsableIsolatedOpenAiApiKey,
 	OpenAiEmbeddingProvider,
 } from "../../src/embeddings/openai.js";
 
@@ -68,12 +69,25 @@ afterEach(async () => {
 	);
 });
 
-it("rejects missing isolated API-key auth without reading environment auth", async () => {
+it("reports only a usable isolated literal API key without constructing a client", async () => {
+	const authPath = await writeAuth({
+		openai: { type: "api_key", key: "isolated-secret" },
+	});
 	vi.stubEnv("OPENAI_API_KEY", "ambient-secret");
 
+	await expect(hasUsableIsolatedOpenAiApiKey(authPath)).resolves.toBe(true);
+	expect(sdk.construct).not.toHaveBeenCalled();
+});
+
+it("reports missing and OAuth isolated auth as unusable", async () => {
+	const oauthPath = await writeAuth({
+		openai: { type: "oauth", access: "private-oauth" },
+	});
+
 	await expect(
-		OpenAiEmbeddingProvider.fromIsolatedAuth("/tmp/absent-auth.json"),
-	).rejects.toMatchObject({ code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED" });
+		hasUsableIsolatedOpenAiApiKey("/tmp/absent-auth.json"),
+	).resolves.toBe(false);
+	await expect(hasUsableIsolatedOpenAiApiKey(oauthPath)).resolves.toBe(false);
 	expect(sdk.construct).not.toHaveBeenCalled();
 });
 
@@ -169,6 +183,7 @@ it("rejects untrusted auth files without exposing their path or key", async () =
 	await mkdir(directoryPath, { mode: 0o700 });
 
 	for (const authPath of [symlinkPath, wrongModePath, directoryPath]) {
+		await expect(hasUsableIsolatedOpenAiApiKey(authPath)).resolves.toBe(false);
 		let error: unknown;
 		try {
 			await OpenAiEmbeddingProvider.fromIsolatedAuth(authPath);
