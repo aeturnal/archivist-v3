@@ -82,10 +82,11 @@ it("returns immutable budget snapshots and validates finite non-negative inputs"
 	const policy = new Layer1QueryQualityPolicy();
 	const initial = policy.begin("one", 0);
 	const searched = policy.permitSearch(initial, 0);
-	const read = policy.permitEvidenceRead(initial, 0, 0);
+	const read = policy.permitEvidenceRead(initial, 40_000, 0);
 
 	expect(searched).not.toBe(initial);
 	expect(read).not.toBe(initial);
+	expect(read).toMatchObject({ evidenceReadCount: 1, exposedCharacters: 40_000 });
 	expect(initial).toEqual({
 		searchCount: 0,
 		evidenceReadCount: 0,
@@ -127,33 +128,19 @@ it("rejects non-finite or negative values in supplied budget snapshots", () => {
 	}
 });
 
-it("permits exact evidence read and character boundaries without spending rejected reads", async () => {
+it("never rejects evidence reads because aggregate character telemetry is large", async () => {
 	const store = new RunEvidenceStore();
-	const exact = store.begin("exact", 0);
-	const exactEvidence = store.issue(
-		exact.queryRunId,
-		hit({ text: "x".repeat(QUERY_LIMITS.evidenceCharacters) }),
-		"Guide",
-	);
+	const run = store.begin("large", 0);
+	const text = "x".repeat(10_000);
+	const evidence = store.issue(run.queryRunId, hit({ text }), "Guide");
 
-	await expect(
-		store.read(exact.queryRunId, exactEvidence.evidenceId, QUERY_LIMITS.deadlineMs),
-	).resolves.toMatchObject({ text: "x".repeat(QUERY_LIMITS.evidenceCharacters) });
-
-	const rejected = store.begin("rejected", 0);
-	const nearlyFull = store.issue(
-		rejected.queryRunId,
-		hit({ text: "a".repeat(QUERY_LIMITS.evidenceCharacters - 1) }),
-		"Guide",
-	);
-	const tooLarge = store.issue(rejected.queryRunId, hit({ text: "bc" }), "Guide");
-	const lastCharacter = store.issue(rejected.queryRunId, hit({ text: "z" }), "Guide");
-	await store.read(rejected.queryRunId, nearlyFull.evidenceId, 1);
-	await expect(store.read(rejected.queryRunId, tooLarge.evidenceId, 1)).rejects.toMatchObject({
-		code: "ARCHIVIST_EVIDENCE_CHARACTER_LIMIT",
-	});
-	await expect(store.read(rejected.queryRunId, lastCharacter.evidenceId, 1)).resolves.toMatchObject({
-		text: "z",
+	for (let index = 0; index < QUERY_LIMITS.evidenceReads; index += 1) {
+		await expect(store.read(run.queryRunId, evidence.evidenceId, index)).resolves.toMatchObject({
+			text,
+		});
+	}
+	await expect(store.read(run.queryRunId, evidence.evidenceId, 100)).rejects.toMatchObject({
+		code: "ARCHIVIST_EVIDENCE_READ_LIMIT",
 	});
 });
 
@@ -202,7 +189,7 @@ it("allows repeated reads while charging each accepted read", async () => {
 	});
 });
 
-it("issues opaque prefixed IDs and privacy-safe bounded previews", () => {
+it("issues opaque prefixed IDs with complete exact text and safe display metadata", () => {
 	const store = new RunEvidenceStore();
 	const run = store.begin("one", 0);
 	const evidence = store.issue(
@@ -215,7 +202,7 @@ it("issues opaque prefixed IDs and privacy-safe bounded previews", () => {
 	expect(evidence.evidenceId).toMatch(/^ev_[0-9a-f-]{36}$/);
 	expect(evidence).toEqual({
 		evidenceId: evidence.evidenceId,
-		preview: "p".repeat(500),
+		text: "p".repeat(501),
 		displayName: "Guide",
 		headingPath: ["Guide", "Private"],
 	});

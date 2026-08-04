@@ -13,7 +13,6 @@ export const QUERY_LIMITS = {
 	searchCount: 1,
 	candidates: 12,
 	evidenceReads: 8,
-	evidenceCharacters: 32_000,
 	claims: 24,
 	citationsPerClaim: 4,
 	corrections: 1,

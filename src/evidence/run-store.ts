@@ -21,7 +21,7 @@ export interface StartedQueryRun {
 
 export interface IssuedEvidence {
 	readonly evidenceId: EvidenceId;
-	readonly preview: string;
+	readonly text: string;
 	readonly displayName: string;
 	readonly headingPath: readonly string[];
 }
@@ -138,16 +138,13 @@ export class Layer1QueryQualityPolicy implements QueryQualityPolicy {
 				`A query run permits at most ${QUERY_LIMITS.evidenceReads} evidence reads.`,
 			);
 		}
-		if (budget.exposedCharacters + characterCount > QUERY_LIMITS.evidenceCharacters) {
-			throw stableError(
-				"ARCHIVIST_EVIDENCE_CHARACTER_LIMIT",
-				`A query run permits at most ${QUERY_LIMITS.evidenceCharacters} evidence characters.`,
-			);
-		}
+		const exposedCharacters = budget.exposedCharacters + characterCount;
 		return {
 			...copyBudget(budget),
 			evidenceReadCount: budget.evidenceReadCount + 1,
-			exposedCharacters: budget.exposedCharacters + characterCount,
+			exposedCharacters: Number.isFinite(exposedCharacters)
+				? exposedCharacters
+				: Number.MAX_VALUE,
 		};
 	}
 
@@ -212,7 +209,7 @@ export class RunEvidenceStore {
 		this.#owners.set(evidenceId, queryRunId);
 		return {
 			evidenceId,
-			preview: hit.text.slice(0, 500),
+			text: hit.text,
 			displayName,
 			headingPath: [...hit.headingPath],
 		};

@@ -22,7 +22,6 @@ distanceMetric = "cosine"
 searchCount = 1
 candidates = 12
 evidenceReads = 8
-evidenceCharacters = 32000
 claims = 24
 citationsPerClaim = 4
 corrections = 1
@@ -39,7 +38,6 @@ const EXPECTED_CONFIG = {
 		searchCount: 1,
 		candidates: 12,
 		evidenceReads: 8,
-		evidenceCharacters: 32_000,
 		claims: 24,
 		citationsPerClaim: 4,
 		corrections: 1,
@@ -135,11 +133,6 @@ it.each([
 	["searchCount", "searchCount = 1", 'searchCount = "1"'],
 	["candidates", "candidates = 12", 'candidates = "12"'],
 	["evidenceReads", "evidenceReads = 8", 'evidenceReads = "8"'],
-	[
-		"evidenceCharacters",
-		"evidenceCharacters = 32000",
-		'evidenceCharacters = "32000"',
-	],
 	["claims", "claims = 24", 'claims = "24"'],
 	["citationsPerClaim", "citationsPerClaim = 4", 'citationsPerClaim = "4"'],
 	["corrections", "corrections = 1", 'corrections = "1"'],
@@ -171,11 +164,6 @@ it.each([
 	["searchCount", "searchCount = 1", "searchCount = 2"],
 	["candidates", "candidates = 12", "candidates = 13"],
 	["evidenceReads", "evidenceReads = 8", "evidenceReads = 9"],
-	[
-		"evidenceCharacters",
-		"evidenceCharacters = 32000",
-		"evidenceCharacters = 32001",
-	],
 	["claims", "claims = 24", "claims = 25"],
 	["citationsPerClaim", "citationsPerClaim = 4", "citationsPerClaim = 5"],
 	["corrections", "corrections = 1", "corrections = 2"],

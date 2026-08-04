@@ -11,8 +11,11 @@ import type {
 import { ImportService } from "../src/documents/import-service.js";
 import { ManagedSourceStore } from "../src/documents/managed-source.js";
 import { DeterministicFakeEmbeddingProvider } from "../src/embeddings/fake.js";
+import { RunEvidenceStore } from "../src/evidence/run-store.js";
+import { SearchService } from "../src/retrieval/search-service.js";
 import { LanceChunkIndex } from "../src/storage/lance-index.js";
 import { SqliteCorpusRegistry } from "../src/storage/registry.js";
+import { ProcessTraceStore } from "../src/trace/trace.js";
 
 export async function temporaryDirectory(
 	prefix = "archivist-",
@@ -62,6 +65,35 @@ export async function makeOfflineImportService(options: {
 		registry.close();
 	});
 	return { layout, registry, sources, embeddings, index, imports };
+}
+
+export interface OfflineSearchService extends OfflineImportService {
+	readonly evidence: RunEvidenceStore;
+	readonly traces: ProcessTraceStore;
+	readonly search: SearchService;
+}
+
+export async function makeOfflineSearchService(): Promise<OfflineSearchService> {
+	const app = await makeOfflineImportService();
+	const evidence = new RunEvidenceStore();
+	const traces = new ProcessTraceStore();
+	const search = new SearchService({
+		registry: app.registry,
+		embeddings: app.embeddings,
+		index: app.index,
+		evidence,
+		traces,
+		fingerprint: app.layout.fingerprint,
+	});
+	return { ...app, evidence, traces, search };
+}
+
+export async function importGuide(
+	app: OfflineImportService,
+	text: string,
+): Promise<void> {
+	const path = await writeFixture(app.layout.home, "guide.md", text);
+	await app.imports.import({ paths: [path], confirmReplacement: false });
 }
 
 export async function writeFixture(
