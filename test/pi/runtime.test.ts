@@ -242,6 +242,7 @@ function deferred<T>(): {
 }
 
 afterEach(() => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 	vi.mocked(createAgentSessionFromServices).mockClear();
 	vi.mocked(createAgentSessionRuntime).mockClear();
@@ -931,6 +932,47 @@ it("delegates physically contained resume and import but rejects a cwd override 
 
 	expect(fixture.switchSession).toHaveBeenCalledTimes(1);
 	expect(fixture.importFromJsonl).toHaveBeenCalledTimes(1);
+});
+
+it("records query-relative elapsed time when an agent ends unretried", async () => {
+	vi.useFakeTimers({ now: 1_000, toFake: ["Date"] });
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	const searched = await app.search.search("delayed terminal error");
+	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
+
+	vi.advanceTimersByTime(10);
+	fixture.session.emit(searchEvent(searched.queryRunId));
+	vi.advanceTimersByTime(5_000);
+	fixture.session.emit(agentEndEvent({ stopReason: "error" }));
+
+	expect(app.traces.get(searched.queryRunId)?.events.at(-1)).toMatchObject({
+		type: "query_failed",
+		elapsedMs: 5_010,
+	});
+});
+
+it("keeps terminal elapsed monotonic after correction when system time moves backward", async () => {
+	vi.useFakeTimers({ now: 2_000, toFake: ["Date"] });
+	const app = await appWithCredential();
+	const fixture = await createWithFakeRuntime(app);
+	const searched = await app.search.search("backward terminal clock");
+	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
+
+	app.traces.append(searched.queryRunId, {
+		type: "search_completed",
+		elapsedMs: 10,
+		details: { evidenceCount: 0 },
+	});
+	fixture.session.emit(searchEvent(searched.queryRunId));
+	fixture.session.emit(agentEndEvent());
+	vi.setSystemTime(2_005);
+	fixture.session.emit(agentEndEvent());
+
+	expect(app.traces.get(searched.queryRunId)?.events.at(-1)).toMatchObject({
+		type: "query_failed",
+		elapsedMs: 10,
+	});
 });
 
 it("queues one submit-only correction after search and finishes the next end as claim-free weak evidence", async () => {

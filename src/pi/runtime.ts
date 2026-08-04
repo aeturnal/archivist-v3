@@ -744,11 +744,13 @@ class ArchivistCoordinator {
 		run.finished = true;
 		const trace = this.container.traces.get(run.queryRunId);
 		if (trace?.status !== undefined) return;
-		const elapsedMs =
+		const elapsedMs = Math.max(
 			trace?.events.reduce(
 				(maximum, event) => Math.max(maximum, event.elapsedMs),
 				0,
-			) ?? 0;
+			) ?? 0,
+			this.container.evidence.elapsedMs(run.queryRunId, Date.now()),
+		);
 		// A terminal failure without a validated final remains a redacted missing-final
 		// outcome, so it uses the established public code rather than provider details.
 		this.container.traces.finish(run.queryRunId, "weak_evidence", {
