@@ -1,9 +1,10 @@
-import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type {
 	AgentSession,
 	AgentSessionEvent,
 	CreateAgentSessionRuntimeFactory,
+	CreateModelRuntimeOptions,
 	ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -55,7 +56,9 @@ async function appWithCredential(
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
-	await writeFile(app.layout.piAuth, JSON.stringify({ [provider]: credential }));
+	await writeFile(app.layout.piAuth, JSON.stringify({ [provider]: credential }), {
+		mode: 0o600,
+	});
 	return app;
 }
 
@@ -236,9 +239,9 @@ afterEach(() => {
 it("uses isolated managers, literal resources, explicit model/thinking, and exactly seven custom tools", async () => {
 	const app = await appWithCredential();
 	const originalModelCreate = ModelRuntime.create.bind(ModelRuntime);
-	const modelCreates: unknown[] = [];
+	const modelCreates: CreateModelRuntimeOptions[] = [];
 	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
-		modelCreates.push(options);
+		modelCreates.push(options ?? {});
 		return originalModelCreate(options);
 	});
 	const originalSessionCreate = SessionManager.create.bind(SessionManager);
@@ -255,11 +258,12 @@ it("uses isolated managers, literal resources, explicit model/thinking, and exac
 
 	const runtime = await createArchivistRuntime(app, selection);
 	try {
-		expect(modelCreates).toEqual([{
-			authPath: app.layout.piAuth,
+		expect(modelCreates).toEqual([expect.objectContaining({
+			credentials: expect.any(Object),
 			modelsPath: app.layout.piModels,
 			allowModelNetwork: false,
-		}]);
+		})]);
+		expect(modelCreates[0]).not.toHaveProperty("authPath");
 		expect(sessionCreates).toEqual([[app.layout.home, app.layout.sessionsDir]]);
 		expect(settingsCreates).not.toHaveBeenCalled();
 		expect(settingsInMemory).toHaveBeenCalledWith({}, {
@@ -392,6 +396,122 @@ it("rejects an oversized isolated settings file", async () => {
 	});
 
 	await expectSettingsFailureBeforeRuntime(app, "oversized-secret");
+});
+
+async function expectAuthFailureBeforeRuntime(
+	app: ArchivistContainer,
+	secret: string,
+): Promise<void> {
+	const modelCreate = vi.spyOn(ModelRuntime, "create");
+	const failure = await createArchivistRuntime(app, selection).catch((error) => error);
+	expect(failure).toEqual({
+		code: "ARCHIVIST_PI_AUTH_REQUIRED",
+		message: "A direct stored Archivist credential is required.",
+	});
+	expect(JSON.stringify(failure)).not.toContain(secret);
+	expect(JSON.stringify(failure)).not.toContain(app.layout.home);
+	expect(modelCreate).not.toHaveBeenCalled();
+	expect(createAgentSessionRuntime).not.toHaveBeenCalled();
+}
+
+it("rejects a missing auth file", async () => {
+	const app = await appWithCredential();
+	await unlink(app.layout.piAuth);
+
+	await expectAuthFailureBeforeRuntime(app, "missing-auth-secret");
+});
+
+it.skipIf(process.platform === "win32")(
+	"rejects an auth symlink substituted after container creation", async () => {
+		const app = await appWithCredential();
+		const target = resolve(app.layout.home, "ambient-auth.json");
+		await writeFile(target, '{"openai":{"type":"api_key","key":"symlink-secret"}}', {
+			mode: 0o600,
+		});
+		await unlink(app.layout.piAuth);
+		await symlink(target, app.layout.piAuth);
+
+		await expectAuthFailureBeforeRuntime(app, "symlink-secret");
+	},
+);
+
+it("rejects an auth file whose mode is not exactly 0600", async () => {
+	const app = await appWithCredential();
+	await chmod(app.layout.piAuth, 0o640);
+
+	await expectAuthFailureBeforeRuntime(app, "sk-offline-test");
+});
+
+it("rejects a nonregular auth path", async () => {
+	const app = await appWithCredential();
+	await unlink(app.layout.piAuth);
+	await mkdir(app.layout.piAuth);
+
+	await expectAuthFailureBeforeRuntime(app, "nonregular-secret");
+});
+
+it.each([
+	["malformed JSON", Buffer.from('{"openai":"malformed-secret"', "utf8"), "malformed-secret"],
+	["invalid UTF-8", Buffer.from([0x7b, 0x22, 0x78, 0x22, 0x3a, 0xff, 0x7d]), "invalid-utf8-secret"],
+] as const)("rejects %s in isolated auth", async (_label, bytes, secret) => {
+	const app = await appWithCredential();
+	await writeFile(app.layout.piAuth, bytes, { mode: 0o600 });
+
+	await expectAuthFailureBeforeRuntime(app, secret);
+});
+
+it("rejects an oversized auth file without exposing its contents", async () => {
+	const app = await appWithCredential();
+	const secret = "oversized-auth-secret";
+	await writeFile(app.layout.piAuth, `${secret}${" ".repeat(65_536)}`, {
+		mode: 0o600,
+	});
+
+	await expectAuthFailureBeforeRuntime(app, secret);
+});
+
+it("keeps selected OAuth credential refreshes in the supplied in-memory store", async () => {
+	const app = await appWithCredential({
+		type: "oauth",
+		access: "old-access",
+		refresh: "old-refresh",
+		expires: 1,
+	});
+	const originalModelCreate = ModelRuntime.create.bind(ModelRuntime);
+	let options: CreateModelRuntimeOptions | undefined;
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (captured) => {
+		options = captured;
+		return originalModelCreate(captured);
+	});
+
+	const fixture = await createWithFakeRuntime(app);
+	const credentials = options?.credentials;
+	if (credentials === undefined) throw new Error("Expected in-memory credentials.");
+	await credentials.modify("openai", async (current) => ({
+		...current,
+		type: "oauth",
+		access: "refreshed-access",
+		refresh: "refreshed-refresh",
+		expires: 2,
+	}));
+
+	expect(await credentials.read("openai")).toEqual({
+		type: "oauth",
+		access: "refreshed-access",
+		refresh: "refreshed-refresh",
+		expires: 2,
+	});
+	expect(JSON.parse(await readFile(app.layout.piAuth, "utf8"))).toEqual({
+		openai: {
+			type: "oauth",
+			access: "old-access",
+			refresh: "old-refresh",
+			expires: 1,
+		},
+	});
+	await credentials.delete("openai");
+	expect(await credentials.read("openai")).toBeUndefined();
+	expect(fixture.session.subscribeCount).toBe(1);
 });
 
 it("rejects ambient-only and wrong-provider authentication without exposing selection data", async () => {

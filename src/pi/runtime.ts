@@ -1,10 +1,11 @@
+import { constants } from "node:fs";
+import { type FileHandle, lstat, open } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import {
 	createAgentSessionFromServices,
 	createAgentSessionRuntime,
 	ModelRuntime,
-	readStoredCredential,
 	SessionManager,
 	type AgentSession,
 	type AgentSessionEvent,
@@ -56,6 +57,23 @@ const THINKING_LEVELS: ReadonlySet<string> = new Set([
 ]);
 const CORRECTION =
 	"Use submit_grounded_answer now. Do not reply with assistant prose.";
+const MAX_AUTH_BYTES = 64 * 1024;
+const NO_FOLLOW = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
+const NON_BLOCK = process.platform === "win32" ? 0 : constants.O_NONBLOCK;
+
+type StoredCredential =
+	| { readonly type: "api_key"; readonly key: string }
+	| {
+			readonly type: "oauth";
+			readonly access: string;
+			readonly refresh: string;
+			readonly expires: number;
+		};
+
+type CredentialInfo = {
+	readonly providerId: string;
+	readonly type: StoredCredential["type"];
+};
 
 function stableError(code: string, message: string): StableError {
 	return { code, message };
@@ -104,7 +122,7 @@ function isLiteralApiKey(value: unknown): boolean {
 	return true;
 }
 
-function isStoredCredential(value: unknown): boolean {
+function isStoredCredential(value: unknown): value is StoredCredential {
 	if (!isRecord(value)) return false;
 	if (value.type === "api_key") return isLiteralApiKey(value.key);
 	return (
@@ -116,6 +134,133 @@ function isStoredCredential(value: unknown): boolean {
 		typeof value.expires === "number" &&
 		Number.isFinite(value.expires)
 	);
+}
+
+function authRequired(): StableError {
+	return stableError(
+		"ARCHIVIST_PI_AUTH_REQUIRED",
+		"A direct stored Archivist credential is required.",
+	);
+}
+
+async function readBounded(handle: FileHandle): Promise<Uint8Array> {
+	const buffer = Buffer.allocUnsafe(MAX_AUTH_BYTES + 1);
+	let offset = 0;
+	while (offset < buffer.length) {
+		const { bytesRead } = await handle.read(
+			buffer,
+			offset,
+			buffer.length - offset,
+			null,
+		);
+		if (bytesRead === 0) break;
+		offset += bytesRead;
+	}
+	if (offset > MAX_AUTH_BYTES) throw authRequired();
+	return buffer.subarray(0, offset);
+}
+
+async function readIsolatedCredentials(
+	layout: ArchivistContainer["layout"],
+): Promise<Map<string, StoredCredential>> {
+	let authPath: string;
+	let handle: FileHandle;
+	try {
+		authPath = assertContained(layout, layout.piAuth);
+		handle = await open(authPath, constants.O_RDONLY | NO_FOLLOW | NON_BLOCK);
+	} catch {
+		throw authRequired();
+	}
+
+	try {
+		const [openedDetails, pathDetails] = await Promise.all([
+			handle.stat(),
+			lstat(authPath),
+		]);
+		assertContained(layout, authPath);
+		if (
+			!openedDetails.isFile() ||
+			!pathDetails.isFile() ||
+			pathDetails.isSymbolicLink() ||
+			openedDetails.dev !== pathDetails.dev ||
+			openedDetails.ino !== pathDetails.ino ||
+			openedDetails.size > MAX_AUTH_BYTES ||
+			(process.platform !== "win32" &&
+				((openedDetails.mode & 0o777) !== 0o600 ||
+					(typeof process.getuid === "function" &&
+						openedDetails.uid !== process.getuid())))
+		) {
+			throw authRequired();
+		}
+		const parsed: unknown = JSON.parse(
+			new TextDecoder("utf-8", { fatal: true }).decode(
+				await readBounded(handle),
+			),
+		);
+		if (!isRecord(parsed)) throw authRequired();
+		return new Map(
+			Object.entries(parsed).flatMap(([provider, credential]) =>
+				isStoredCredential(credential) ? [[provider, credential] as const] : [],
+			),
+		);
+	} catch {
+		throw authRequired();
+	} finally {
+		await handle.close();
+	}
+}
+
+class InMemoryCredentialStore {
+	private readonly credentials: Map<string, StoredCredential>;
+	private readonly chains = new Map<string, Promise<void>>();
+
+	constructor(credentials: Map<string, StoredCredential>) {
+		this.credentials = new Map(credentials);
+	}
+
+	async read(providerId: string): Promise<StoredCredential | undefined> {
+		return this.credentials.get(providerId);
+	}
+
+	async list(): Promise<readonly CredentialInfo[]> {
+		return [...this.credentials].map(([providerId, credential]) => ({
+			providerId,
+			type: credential.type,
+		}));
+	}
+
+	async modify(
+		providerId: string,
+		fn: (current: StoredCredential | undefined) => Promise<StoredCredential | undefined>,
+	): Promise<StoredCredential | undefined> {
+		return this.mutate(providerId, async () => {
+			const current = this.credentials.get(providerId);
+			const next = await fn(current);
+			if (next !== undefined) this.credentials.set(providerId, next);
+			return next ?? current;
+		});
+	}
+
+	async delete(providerId: string): Promise<void> {
+		await this.mutate(providerId, async () => {
+			this.credentials.delete(providerId);
+		});
+	}
+
+	private async mutate<T>(providerId: string, fn: () => Promise<T>): Promise<T> {
+		const previous = this.chains.get(providerId) ?? Promise.resolve();
+		let release: (() => void) | undefined;
+		const current = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		this.chains.set(providerId, previous.then(() => current, () => current));
+		await previous;
+		try {
+			return await fn();
+		} finally {
+			release?.();
+		}
+	}
 }
 
 function resultDetails(event: AgentSessionEvent): Record<string, unknown> | undefined {
@@ -434,8 +579,11 @@ export async function createArchivistRuntime(
 		thinking: settingsManager.getDefaultThinkingLevel(),
 	};
 	validateSelection(resolvedSelection);
+	const storedCredentials = await readIsolatedCredentials(container.layout);
+	const credential = storedCredentials.get(resolvedSelection.provider);
+	if (credential === undefined) throw authRequired();
 	const modelRuntime = await ModelRuntime.create({
-		authPath: container.layout.piAuth,
+		credentials: new InMemoryCredentialStore(storedCredentials),
 		modelsPath: container.layout.piModels,
 		allowModelNetwork: false,
 	});
@@ -449,17 +597,6 @@ export async function createArchivistRuntime(
 			"The selected Archivist model is unavailable.",
 		);
 	}
-	const credential = readStoredCredential(
-		resolvedSelection.provider,
-		container.layout.piAuth,
-	);
-	if (!isStoredCredential(credential)) {
-		throw stableError(
-			"ARCHIVIST_PI_AUTH_REQUIRED",
-			"A direct stored Archivist credential is required.",
-		);
-	}
-
 	const resourceLoader = await createArchivistResourceLoader(BUNDLED_POLICY_ID);
 	const searchGate = new SearchTurnGate();
 	const customTools = [...createArchivistTools(container, searchGate)];
