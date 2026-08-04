@@ -1,5 +1,6 @@
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 export interface PrivateJsonFile {
 	readonly directory: string;
@@ -70,6 +71,166 @@ function openVerifiedDirectory(file: PrivateJsonFile): number {
 	} catch {
 		closeOrInvalidate(descriptor, file);
 		invalid(file);
+	}
+}
+
+export function replacePrivateJsonObject(
+	file: PrivateJsonFile,
+	value: Record<string, unknown>,
+): void {
+	const directoryDescriptor = openVerifiedDirectory(file);
+	let temporaryPath: string | undefined;
+	let descriptor: number | undefined;
+
+	try {
+		const json = JSON.stringify(value);
+		if (typeof json !== "string" || Buffer.byteLength(json) > file.maxBytes) {
+			invalid(file);
+		}
+
+		verifyNamedDirectory(directoryDescriptor, file);
+		temporaryPath = join(
+			file.directory,
+			`.${basename(file.path)}.${randomBytes(16).toString("hex")}.tmp`,
+		);
+		descriptor = fs.openSync(
+			temporaryPath,
+			fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NO_FOLLOW,
+			0o600,
+		);
+		const contents = Buffer.from(json);
+		let offset = 0;
+		while (offset < contents.length) {
+			offset += fs.writeSync(descriptor, contents, offset, contents.length - offset);
+		}
+		fs.fchmodSync(descriptor, 0o600);
+		fs.fsyncSync(descriptor);
+		fs.closeSync(descriptor);
+		descriptor = undefined;
+
+		verifyNamedDirectory(directoryDescriptor, file);
+		fs.renameSync(temporaryPath, file.path);
+		temporaryPath = undefined;
+	} catch {
+		if (descriptor !== undefined) {
+			try {
+				fs.closeSync(descriptor);
+			} catch {
+				// The stable validation error below intentionally hides cleanup details.
+			}
+		}
+		if (temporaryPath !== undefined) {
+			try {
+				fs.unlinkSync(temporaryPath);
+			} catch {
+				// The stable validation error below intentionally hides cleanup details.
+			}
+		}
+		invalid(file);
+	} finally {
+		closeOrInvalidate(directoryDescriptor, file);
+	}
+}
+
+const LOCK_TIMEOUT_MS = 100;
+const LOCK_RETRY_MS = 10;
+const lockWaitBuffer = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+
+function privateLockPath(file: PrivateJsonFile): string {
+	return `${file.path}.lock`;
+}
+
+function verifyPrivateLock(path: string, file: PrivateJsonFile): void {
+	const lock = fs.lstatSync(path);
+	if (
+		!lock.isDirectory() ||
+		lock.isSymbolicLink() ||
+		(process.platform !== "win32" &&
+			((lock.mode & 0o777) !== 0o700 || !isCurrentUser(lock)))
+	) {
+		invalid(file);
+	}
+}
+
+function tryAcquirePrivateLock(file: PrivateJsonFile): boolean {
+	const directoryDescriptor = openVerifiedDirectory(file);
+	const path = privateLockPath(file);
+	let acquired = false;
+	try {
+		verifyNamedDirectory(directoryDescriptor, file);
+		fs.mkdirSync(path, 0o700);
+		acquired = true;
+		verifyPrivateLock(path, file);
+		verifyNamedDirectory(directoryDescriptor, file);
+		return true;
+	} catch (error) {
+		if (acquired) {
+			try {
+				fs.rmdirSync(path);
+			} catch {
+				// The stable validation error below intentionally hides cleanup details.
+			}
+		}
+		if (hasCode(error, "EEXIST")) return false;
+		invalid(file);
+	} finally {
+		closeOrInvalidate(directoryDescriptor, file);
+	}
+}
+
+function releasePrivateLock(file: PrivateJsonFile): void {
+	const directoryDescriptor = openVerifiedDirectory(file);
+	try {
+		verifyNamedDirectory(directoryDescriptor, file);
+		fs.rmdirSync(privateLockPath(file));
+	} catch {
+		invalid(file);
+	} finally {
+		closeOrInvalidate(directoryDescriptor, file);
+	}
+}
+
+function acquirePrivateLockSync(file: PrivateJsonFile): void {
+	const deadline = Date.now() + LOCK_TIMEOUT_MS;
+	do {
+		if (tryAcquirePrivateLock(file)) return;
+		if (Date.now() >= deadline) break;
+		Atomics.wait(lockWaitBuffer, 0, 0, LOCK_RETRY_MS);
+	} while (true);
+	invalid(file);
+}
+
+async function acquirePrivateLock(file: PrivateJsonFile): Promise<void> {
+	const deadline = Date.now() + LOCK_TIMEOUT_MS;
+	do {
+		if (tryAcquirePrivateLock(file)) return;
+		if (Date.now() >= deadline) break;
+		await new Promise<void>((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
+	} while (true);
+	invalid(file);
+}
+
+export async function withPrivateLock<T>(
+	file: PrivateJsonFile,
+	fn: () => Promise<T>,
+): Promise<T> {
+	await acquirePrivateLock(file);
+	try {
+		return await fn();
+	} finally {
+		releasePrivateLock(file);
+	}
+}
+
+export function withPrivateLockSync<T>(
+	file: PrivateJsonFile,
+	fn: () => T,
+): T {
+	acquirePrivateLockSync(file);
+	try {
+		return fn();
+	} finally {
+		releasePrivateLock(file);
 	}
 }
 

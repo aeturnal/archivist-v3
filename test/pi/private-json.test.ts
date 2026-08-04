@@ -1,11 +1,23 @@
 import * as fs from "node:fs";
-import { chmod, chown, mkdir, symlink, unlink, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	chown,
+	mkdir,
+	readdir,
+	readFile,
+	rm,
+	symlink,
+	unlink,
+	writeFile,
+} from "node:fs/promises";
 import { dirname } from "node:path";
 import { expect, it, vi } from "vitest";
 
 const fsOverrides = vi.hoisted(() => ({
 	lstat: undefined as undefined | ((path: fs.PathLike) => fs.Stats),
 	beforeOpen: undefined as undefined | ((path: fs.PathLike) => void),
+	write: undefined as undefined | ((descriptor: number) => void),
+	rename: undefined as undefined | ((from: fs.PathLike, to: fs.PathLike) => void),
 }));
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -19,11 +31,28 @@ vi.mock("node:fs", async (importOriginal) => {
 			fsOverrides.beforeOpen?.(path);
 			return actual.openSync(path, flags, mode);
 		},
+		writeSync(
+			descriptor: number,
+			data: string | Uint8Array,
+			offset?: number,
+			length?: number,
+			position?: number | null,
+		) {
+			fsOverrides.write?.(descriptor);
+			return actual.writeSync(descriptor, data, offset, length, position);
+		},
+		renameSync(from: fs.PathLike, to: fs.PathLike) {
+			fsOverrides.rename?.(from, to);
+			return actual.renameSync(from, to);
+		},
 	};
 });
 
 import {
 	readPrivateJsonObject,
+	replacePrivateJsonObject,
+	withPrivateLock,
+	withPrivateLockSync,
 	type PrivateJsonFile,
 } from "../../src/pi/private-json.js";
 import type { ArchivistLayout } from "../../src/config/layout.js";
@@ -166,6 +195,111 @@ it("rejects malformed UTF-8", async () => {
 	await writeFile(layout.piAuth, Buffer.from([0xc3, 0x28]), { mode: 0o600 });
 
 	expectInvalid(privateAuth(layout));
+});
+
+it("replaces private JSON with a mode-0600 file and no temporary residue", async () => {
+	const layout = await temporaryLayout();
+	const file = privateAuth(layout);
+
+	replacePrivateJsonObject(file, { first: true });
+	expect(readPrivateJsonObject(file)).toEqual({ first: true });
+	expect((await fs.promises.stat(file.path)).mode & 0o777).toBe(0o600);
+	expect((await readdir(file.directory)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+
+	replacePrivateJsonObject(file, { second: true });
+	expect(readPrivateJsonObject(file)).toEqual({ second: true });
+	expect((await readdir(file.directory)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+});
+
+it.each(["write", "rename"] as const)(
+	"preserves the previous private JSON object when %s fails",
+	async (operation) => {
+		const layout = await temporaryLayout();
+		const file = privateAuth(layout);
+		await writeFile(file.path, '{"previous":true}', { mode: 0o600 });
+		const failure = new Error(`${operation} failure`);
+		if (operation === "write") fsOverrides.write = () => { throw failure; };
+		else fsOverrides.rename = () => { throw failure; };
+
+		try {
+			expect(() => replacePrivateJsonObject(file, { next: true })).toThrow(
+				expect.objectContaining({ code: file.invalidCode }),
+			);
+		} finally {
+			fsOverrides.write = undefined;
+			fsOverrides.rename = undefined;
+		}
+
+		expect(await readFile(file.path, "utf8")).toBe('{"previous":true}');
+		expect((await readdir(file.directory)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+	},
+);
+
+it("serializes async private locks and removes the mode-0700 lock directory", async () => {
+	const layout = await temporaryLayout();
+	const file = privateAuth(layout);
+	const lockPath = `${file.path}.lock`;
+	const events: string[] = [];
+	let release!: () => void;
+	let entered!: () => void;
+	const held = new Promise<void>((resolve) => { release = resolve; });
+	const firstEntered = new Promise<void>((resolve) => { entered = resolve; });
+	const first = withPrivateLock(file, async () => {
+		events.push("first");
+		entered();
+		await held;
+		return "first";
+	});
+	await firstEntered;
+	const second = withPrivateLock(file, async () => {
+		events.push("second");
+		return "second";
+	});
+
+	expect((await fs.promises.stat(lockPath)).mode & 0o777).toBe(0o700);
+	await new Promise((resolve) => setTimeout(resolve, 25));
+	expect(events).toEqual(["first"]);
+	release();
+	expect(await first).toBe("first");
+	expect(await second).toBe("second");
+	expect(events).toEqual(["first", "second"]);
+	await expect(fs.promises.stat(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("acquires and releases a synchronous private lock", async () => {
+	const layout = await temporaryLayout();
+	const file = privateAuth(layout);
+
+	expect(withPrivateLockSync(file, () => "locked")).toBe("locked");
+	await expect(fs.promises.stat(`${file.path}.lock`)).rejects.toMatchObject({
+		code: "ENOENT",
+	});
+});
+
+it("bounds private lock acquisition when another owner holds the lock", async () => {
+	const layout = await temporaryLayout();
+	const file = privateAuth(layout);
+	const lockPath = `${file.path}.lock`;
+	await mkdir(lockPath, { mode: 0o700 });
+	const startedAt = Date.now();
+
+	try {
+		await expect(withPrivateLock(file, async () => "unreachable")).rejects.toThrow(
+			expect.objectContaining({ code: file.invalidCode }),
+		);
+		expect(Date.now() - startedAt).toBeGreaterThanOrEqual(50);
+	} finally {
+		await rm(lockPath, { recursive: true, force: true });
+	}
+});
+
+it("releases a private lock after its callback rejects", async () => {
+	const layout = await temporaryLayout();
+	const file = privateAuth(layout);
+	const failure = new Error("callback failure");
+
+	await expect(withPrivateLock(file, async () => { throw failure; })).rejects.toThrow(failure);
+	expect(withPrivateLockSync(file, () => "reacquired")).toBe("reacquired");
 });
 
 it.skipIf(process.platform === "win32")(
