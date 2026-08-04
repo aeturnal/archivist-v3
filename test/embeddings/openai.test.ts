@@ -1,5 +1,7 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { promisify } from "node:util";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -23,6 +25,7 @@ vi.mock("openai", () => ({
 }));
 
 const temporaryDirectories: string[] = [];
+const execFileAsync = promisify(execFile);
 
 async function createAuthPath(): Promise<string> {
 	const directory = await mkdtemp(join(tmpdir(), "archivist-openai-"));
@@ -149,13 +152,82 @@ it.each([
 	expect(sdk.construct).not.toHaveBeenCalled();
 });
 
-it("rejects malformed isolated auth JSON", async () => {
-	const authPath = await writeRawAuth("{not-json");
+it("rejects untrusted auth files without exposing their path or key", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "archivist-openai-untrusted-"));
+	temporaryDirectories.push(directory);
+	const secret = "external-private-api-key";
+	const externalPath = join(directory, "external.json");
+	const symlinkPath = join(directory, "auth-link.json");
+	const wrongModePath = join(directory, "wrong-mode.json");
+	const directoryPath = join(directory, "auth-directory");
+	await writeFile(externalPath, JSON.stringify({
+		openai: { type: "api_key", key: secret },
+	}), { mode: 0o600 });
+	await symlink(externalPath, symlinkPath);
+	await writeFile(wrongModePath, "{not-json", { mode: 0o600 });
+	await chmod(wrongModePath, 0o644);
+	await mkdir(directoryPath, { mode: 0o700 });
+
+	for (const authPath of [symlinkPath, wrongModePath, directoryPath]) {
+		let error: unknown;
+		try {
+			await OpenAiEmbeddingProvider.fromIsolatedAuth(authPath);
+		} catch (caught) {
+			error = caught;
+		}
+		expect(error).toMatchObject({ code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED" });
+		const serialized = JSON.stringify(error);
+		expect(serialized).not.toContain(authPath);
+		expect(serialized).not.toContain(secret);
+	}
+	expect(sdk.construct).not.toHaveBeenCalled();
+});
+
+it("rejects a FIFO auth path without blocking", async () => {
+	if (process.platform === "win32") return;
+	const directory = await mkdtemp(join(tmpdir(), "archivist-openai-fifo-"));
+	temporaryDirectories.push(directory);
+	const authPath = join(directory, "auth.json");
+	await execFileAsync("mkfifo", [authPath]);
 
 	await expect(
 		OpenAiEmbeddingProvider.fromIsolatedAuth(authPath),
 	).rejects.toMatchObject({ code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED" });
 	expect(sdk.construct).not.toHaveBeenCalled();
+});
+
+it("rejects malformed, oversized, and interpolated isolated auth", async () => {
+	const paths = await Promise.all([
+		writeRawAuth("{not-json"),
+		writeRawAuth(JSON.stringify({ openai: { type: "api_key", key: "$OPENAI_API_KEY" } })),
+		writeRawAuth("x".repeat(64 * 1024 + 1)),
+	]);
+
+	for (const authPath of paths) {
+		await expect(
+			OpenAiEmbeddingProvider.fromIsolatedAuth(authPath),
+		).rejects.toMatchObject({ code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED" });
+	}
+	expect(sdk.construct).not.toHaveBeenCalled();
+});
+
+it("defers no-follow auth loading until embed", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "archivist-openai-deferred-"));
+	temporaryDirectories.push(directory);
+	const externalPath = join(directory, "external.json");
+	const authPath = join(directory, "auth.json");
+	await writeFile(externalPath, JSON.stringify({
+		openai: { type: "api_key", key: "external-private-api-key" },
+	}), { mode: 0o600 });
+	await symlink(externalPath, authPath);
+	const provider = new DeferredOpenAiEmbeddingProvider(authPath);
+
+	expect(sdk.construct).not.toHaveBeenCalled();
+	await expect(provider.embed(["private input"])).rejects.toMatchObject({
+		code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED",
+	});
+	expect(sdk.construct).not.toHaveBeenCalled();
+	expect(sdk.createEmbedding).not.toHaveBeenCalled();
 });
 
 it("does no auth, client, or network work in the deferred constructor", async () => {

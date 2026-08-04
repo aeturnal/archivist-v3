@@ -1,9 +1,11 @@
-import { readStoredCredential } from "@earendil-works/pi-coding-agent";
+import { constants } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import OpenAI from "openai";
 import type { EmbeddingProvider, StableError } from "../domain/contracts.js";
 import { EMBEDDING_DIMENSIONS, normalizeVector } from "./provider.js";
 
 const MODEL = "text-embedding-3-small" as const;
+const MAX_AUTH_BYTES = 64 * 1024;
 
 function authRequired(): StableError {
 	return {
@@ -22,6 +24,66 @@ function invalidEmbedding(): StableError {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
+}
+
+async function readIsolatedApiKey(authPath: string): Promise<string | undefined> {
+	try {
+		const pathDetails = await lstat(authPath);
+		if (!pathDetails.isFile() || pathDetails.size > MAX_AUTH_BYTES) {
+			return undefined;
+		}
+		if (process.platform !== "win32") {
+			if ((pathDetails.mode & 0o777) !== 0o600) return undefined;
+			const uid = process.getuid?.();
+			if (uid !== undefined && pathDetails.uid !== uid) return undefined;
+		}
+
+		const handle = await open(
+			authPath,
+			constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+		);
+		try {
+			const openedDetails = await handle.stat();
+			if (
+				!openedDetails.isFile() ||
+				openedDetails.size > MAX_AUTH_BYTES ||
+				openedDetails.dev !== pathDetails.dev ||
+				openedDetails.ino !== pathDetails.ino
+			) {
+				return undefined;
+			}
+			if (process.platform !== "win32") {
+				if ((openedDetails.mode & 0o777) !== 0o600) return undefined;
+				const uid = process.getuid?.();
+				if (uid !== undefined && openedDetails.uid !== uid) return undefined;
+			}
+
+			const content = Buffer.alloc(MAX_AUTH_BYTES + 1);
+			const { bytesRead } = await handle.read(content, 0, content.length, 0);
+			if (bytesRead > MAX_AUTH_BYTES) return undefined;
+			const parsed: unknown = JSON.parse(
+				new TextDecoder("utf-8", { fatal: true }).decode(
+					content.subarray(0, bytesRead),
+				),
+			);
+			if (!isRecord(parsed) || !isRecord(parsed.openai)) return undefined;
+			const credential = parsed.openai;
+			if (
+				credential.type !== "api_key" ||
+				typeof credential.key !== "string" ||
+				credential.key.trim() === "" ||
+				credential.key.includes("$") ||
+				credential.key.includes("!")
+			) {
+				return undefined;
+			}
+			return credential.key;
+		} finally {
+			await handle.close();
+		}
+	} catch {
+		return undefined;
+	}
 }
 
 function responseData(response: unknown): unknown[] {
@@ -59,16 +121,10 @@ export class OpenAiEmbeddingProvider implements EmbeddingProvider {
 		if (typeof authPath !== "string" || authPath.trim() === "") {
 			throw authRequired();
 		}
-		const credential = readStoredCredential("openai", authPath);
-		if (
-			credential?.type !== "api_key" ||
-			typeof credential.key !== "string" ||
-			credential.key.trim() === ""
-		) {
-			throw authRequired();
-		}
+		const apiKey = await readIsolatedApiKey(authPath);
+		if (apiKey === undefined) throw authRequired();
 
-		return new OpenAiEmbeddingProvider(new OpenAI({ apiKey: credential.key }));
+		return new OpenAiEmbeddingProvider(new OpenAI({ apiKey }));
 	}
 
 	async embed(texts: readonly string[]): Promise<Float32Array[]> {
