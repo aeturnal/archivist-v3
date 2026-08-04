@@ -17,6 +17,7 @@ import type { ArchivistContainer } from "../app/container.js";
 import { assertContained } from "../config/layout.js";
 import type { QueryRunId, StableError } from "../domain/contracts.js";
 import { createArchivistResourceLoader } from "./resources.js";
+import { SearchTurnGate } from "./search-turn-gate.js";
 import { createArchivistTools } from "./tools.js";
 
 export interface RuntimeSelection {
@@ -227,8 +228,23 @@ function installSessionBoundary(
 interface ActiveRun {
 	readonly queryRunId: QueryRunId;
 	correctionQueued: boolean;
+	correctionPending: boolean;
 	accepted: boolean;
 	finished: boolean;
+}
+
+function userMessageText(event: AgentSessionEvent): string | undefined {
+	if (event.type !== "message_start" || event.message.role !== "user") {
+		return undefined;
+	}
+	if (!Array.isArray(event.message.content)) return undefined;
+	return event.message.content
+		.flatMap((part) =>
+			isRecord(part) && part.type === "text" && typeof part.text === "string"
+				? [part.text]
+				: [],
+		)
+		.join("");
 }
 
 class ArchivistCoordinator {
@@ -240,11 +256,14 @@ class ArchivistCoordinator {
 	private pending = new Set<Promise<void>>();
 	private generation = 0;
 
-	constructor(private readonly container: ArchivistContainer) {}
+	constructor(
+		private readonly container: ArchivistContainer,
+		private readonly searchGate: SearchTurnGate,
+	) {}
 
 	bind(session: AgentSession): void {
 		if (this.session === session) return;
-		if (this.activeRun !== undefined && !this.activeRun.accepted && !this.activeRun.finished) {
+		if (this.activeRun !== undefined && !this.activeRun.finished) {
 			this.finishRun(this.activeRun);
 		}
 		this.unsubscribe?.();
@@ -269,6 +288,20 @@ class ArchivistCoordinator {
 	}
 
 	private observe(event: AgentSessionEvent): void {
+		const message = userMessageText(event);
+		if (message !== undefined) {
+			const run = this.activeRun;
+			if (run?.correctionPending === true && message === CORRECTION) {
+				run.correctionPending = false;
+				return;
+			}
+			if (run !== undefined && !run.finished) {
+				this.finishRun(run);
+			}
+			this.activeRun = undefined;
+			this.searchGate.reset();
+			return;
+		}
 		if (event.type === "tool_execution_end") {
 			if (this.toolCalls.has(event.toolCallId)) return;
 			this.toolCalls.add(event.toolCallId);
@@ -289,9 +322,16 @@ class ArchivistCoordinator {
 
 		if (event.toolName === "search_corpus" && details?.kind === "search") {
 			if (this.activeRun?.queryRunId !== queryRunId) {
+				if (
+					this.activeRun !== undefined &&
+					!this.activeRun.finished
+				) {
+					this.finishRun(this.activeRun);
+				}
 				this.activeRun = {
 					queryRunId: queryRunId as QueryRunId,
 					correctionQueued: false,
+					correctionPending: false,
 					accepted: false,
 					finished: false,
 				};
@@ -320,6 +360,7 @@ class ArchivistCoordinator {
 		}
 		if (!run.correctionQueued) {
 			run.correctionQueued = true;
+			run.correctionPending = true;
 			const session = this.session;
 			if (session === undefined) return;
 			const generation = this.generation;
@@ -422,8 +463,9 @@ export async function createArchivistRuntime(
 	}
 
 	const resourceLoader = await createArchivistResourceLoader(BUNDLED_POLICY_ID);
-	const customTools = [...createArchivistTools(container)];
-	const coordinator = new ArchivistCoordinator(container);
+	const searchGate = new SearchTurnGate();
+	const customTools = [...createArchivistTools(container, searchGate)];
+	const coordinator = new ArchivistCoordinator(container, searchGate);
 	const services: AgentSessionServices = {
 		cwd: container.layout.home,
 		agentDir: piDir,

@@ -2,6 +2,7 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ArchivistContainer } from "../app/container.js";
+import type { SearchTurnGateLike } from "./search-turn-gate.js";
 import {
 	AnswerSchema,
 	EvidenceReadRequestSchema,
@@ -122,6 +123,7 @@ function cancelled(signal: AbortSignal | undefined) {
 
 export function createArchivistTools(
 	container: ArchivistContainer,
+	searchGate?: SearchTurnGateLike,
 ): readonly CustomTool[] {
 	return [
 		defineTool<typeof ImportRequestSchema, ToolDetails>({
@@ -204,14 +206,29 @@ export function createArchivistTools(
 				const stopped = cancelled(signal);
 				if (stopped !== undefined) return stopped;
 				if (!Value.Check(SearchRequestSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
+				if (searchGate !== undefined && !searchGate.consume()) {
+					return error("ARCHIVIST_SEARCH_LIMIT");
+				}
 				try {
 					const searched = await container.search.search(params.question);
 					const stoppedAfterCall = cancelled(signal);
 					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
-					if (searched.kind === "retrieval_error") return error(searched.error.code);
+					if (searched.kind === "retrieval_error") {
+						return result(
+							"Corpus retrieval failed. Submit a claim-free retrieval_error answer now.",
+							{
+								kind: "search" as const,
+								outcome: "retrieval_error" as const,
+								queryRunId: searched.queryRunId,
+								evidence: [],
+								code: publicCode(searched.error.code),
+							},
+						);
+					}
 					const evidence = searched.results.slice(0, 8).map(({ evidenceId, displayName, heading, text }) => ({ evidenceId, displayName, heading, text }));
 					return result(evidence.map(renderEvidence).join("\n\n"), {
 						kind: "search" as const,
+						outcome: "success" as const,
 						queryRunId: searched.queryRunId,
 						evidence,
 					});
@@ -277,9 +294,16 @@ export function createArchivistTools(
 					const stoppedAfterCall = cancelled(signal);
 					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
 					const code = validationCode(cause);
-					return code === undefined
-						? error("ARCHIVIST_TOOL_FAILED")
-						: result("The submitted answer needs correction.", { kind: "invalid_final" as const, code });
+					if (code !== undefined) {
+						return result("The submitted answer needs correction.", {
+							kind: "invalid_final" as const,
+							code,
+						});
+					}
+					const failureCode = stableCode(cause);
+					return failureCode === "ARCHIVIST_QUERY_DEADLINE_EXCEEDED"
+						? error(failureCode)
+						: error("ARCHIVIST_TOOL_FAILED");
 				}
 			},
 		}),

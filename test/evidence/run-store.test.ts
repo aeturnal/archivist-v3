@@ -160,6 +160,21 @@ it("rejects deadline before exhausted evidence budgets and leaves rejected reads
 	});
 });
 
+it("authoritatively asserts a run deadline by query run ID", () => {
+	const store = new RunEvidenceStore();
+	const run = store.begin("one", 10);
+
+	expect(() => store.assertDeadline(run.queryRunId, 10 + QUERY_LIMITS.deadlineMs)).not.toThrow();
+	expectCode(
+		() => store.assertDeadline(run.queryRunId, 10 + QUERY_LIMITS.deadlineMs + 1),
+		"ARCHIVIST_QUERY_DEADLINE_EXCEEDED",
+	);
+	expectCode(
+		() => store.assertDeadline("run_unknown", 10),
+		"ARCHIVIST_QUERY_RUN_UNKNOWN",
+	);
+});
+
 it("rejects unknown runs and evidence IDs without exposing text", async () => {
 	const store = new RunEvidenceStore();
 	const run = store.begin("one", 0);

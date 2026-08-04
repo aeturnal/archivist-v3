@@ -1,5 +1,5 @@
-import { expect, it } from "vitest";
-import type { GroundedAnswer, QueryRunId } from "../../src/domain/contracts.js";
+import { expect, it, vi } from "vitest";
+import { QUERY_LIMITS, type GroundedAnswer, type QueryRunId } from "../../src/domain/contracts.js";
 import { makeOfflinePublicationServices, importGuide } from "../helpers.js";
 
 function answer(
@@ -206,6 +206,74 @@ it("publishes a claim-free deterministic retrieval failure from the failed-searc
 		"answer_validated",
 		"final_status",
 	]);
+});
+
+it("closes an expired run at publication entry before appending a submission", async () => {
+	const app = await makeOfflinePublicationServices();
+	const run = app.evidence.begin("question", 0);
+	app.traces.start(run.queryRunId, "question");
+	app.traces.append(run.queryRunId, {
+		type: "search_completed",
+		elapsedMs: 1,
+		details: { evidenceCount: 0 },
+	});
+	const now = vi.spyOn(Date, "now").mockReturnValue(QUERY_LIMITS.deadlineMs + 1);
+	try {
+		await expect(app.answers.submit({
+			queryRunId: run.queryRunId,
+			answer: answer("no_evidence", ["No evidence."], []),
+		})).rejects.toMatchObject({ code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED" });
+	} finally {
+		now.mockRestore();
+	}
+
+	const trace = app.traces.get(run.queryRunId);
+	expect(trace?.status).toBe("weak_evidence");
+	expect(trace?.events.map((event) => event.type)).toEqual([
+		"search_completed",
+		"query_failed",
+	]);
+	expect(trace?.events.at(-1)).toMatchObject({
+		code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED",
+		details: {},
+	});
+});
+
+it("rechecks the deadline immediately before validated final acceptance", async () => {
+	const app = await makeOfflinePublicationServices();
+	const run = app.evidence.begin("question", 0);
+	app.traces.start(run.queryRunId, "question");
+	app.traces.append(run.queryRunId, {
+		type: "search_completed",
+		elapsedMs: 1,
+		details: { evidenceCount: 0 },
+	});
+	const times = [0, 0, 0, QUERY_LIMITS.deadlineMs + 1];
+	const now = vi.spyOn(Date, "now").mockImplementation(
+		() => times.shift() ?? QUERY_LIMITS.deadlineMs + 1,
+	);
+	try {
+		await expect(app.answers.submit({
+			queryRunId: run.queryRunId,
+			answer: answer("no_evidence", ["No evidence."], []),
+		})).rejects.toMatchObject({ code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED" });
+	} finally {
+		now.mockRestore();
+	}
+
+	const trace = app.traces.get(run.queryRunId);
+	expect(times).toEqual([]);
+	expect(trace?.status).toBe("weak_evidence");
+	expect(trace?.events.map((event) => event.type)).toEqual([
+		"search_completed",
+		"answer_submitted",
+		"query_failed",
+	]);
+	expect(trace?.events.at(-1)).toMatchObject({
+		code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED",
+		details: {},
+	});
+	expect(trace?.events.some((event) => event.type === "answer_validated")).toBe(false);
 });
 
 it("renders every validated citation with application line coordinates and visible limitations", async () => {

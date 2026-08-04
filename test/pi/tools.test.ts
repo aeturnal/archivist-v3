@@ -105,7 +105,11 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	expect(inspected.details).toMatchObject({ kind: "document", document: { documentId, displayName: "source.md" } });
 
 	const searched = await executeTool(tools, "search_corpus", { question: "complete evidence" });
-	expect(searched.details).toMatchObject({ kind: "search", queryRunId: expect.any(String) });
+	expect(searched.details).toMatchObject({
+		kind: "search",
+		outcome: "success",
+		queryRunId: expect.any(String),
+	});
 	const search = searched.details as { queryRunId: string; evidence: Array<{ evidenceId: string; displayName: string; heading: string; text: string }> };
 	expect(search.evidence).toHaveLength(1);
 	expect(search.evidence[0]).toEqual({
@@ -134,6 +138,40 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	const missing = await executeTool(tools, "read_evidence", { queryRunId: "run_missing", evidenceId: "ev_missing" });
 	expect(missing.details).toEqual({ kind: "error", code: "ARCHIVIST_QUERY_RUN_UNKNOWN" });
 	expect(JSON.stringify(missing)).not.toContain("run_missing");
+});
+
+it("returns retrieval failures as redacted non-error search results with a usable run ID", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	app.search.search = async () => ({
+		kind: "retrieval_error",
+		queryRunId: "run_failed",
+		results: [],
+		error: {
+			code: "ARCHIVIST_RETRIEVAL_FAILED",
+			message: "private path /secret and private cause",
+		},
+	});
+
+	const failed = await executeTool(tools, "search_corpus", {
+		question: "private question",
+	});
+
+	expect(failed.details).toEqual({
+		kind: "search",
+		outcome: "retrieval_error",
+		queryRunId: "run_failed",
+		evidence: [],
+		code: "ARCHIVIST_RETRIEVAL_FAILED",
+	});
+	expect(failed.content).toEqual([{
+		type: "text",
+		text: "Corpus retrieval failed. Submit a claim-free retrieval_error answer now.",
+	}]);
+	expect(failed).not.toHaveProperty("terminate");
+	expect(JSON.stringify(failed)).not.toMatch(/private path|secret|private cause|private question/);
 });
 
 it("preserves evidence read count and deadline errors", async () => {
@@ -182,6 +220,16 @@ it("only exposes approved validation codes for invalid final submissions", async
 		code: "ARCHIVIST_TOOL_FAILED",
 	});
 
+	app.answers.submit = async () => {
+		throw { code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED" };
+	};
+	const expired = await executeTool(tools, "submit_grounded_answer", fixture);
+	expect(expired.details).toEqual({
+		kind: "error",
+		code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED",
+	});
+	expect(expired).not.toHaveProperty("terminate");
+
 	app.registry.listActive = async () => {
 		throw { code: "ARCHIVIST_DEPENDENCY_SECRET" };
 	};
@@ -215,6 +263,48 @@ it("redacts unknown ingest item failure codes to ARCHIVIST_TOOL_FAILED", async (
 			outcome: "failed",
 			code: "ARCHIVIST_TOOL_FAILED",
 		}],
+	});
+});
+
+it("atomically limits parallel search calls when a shared turn gate is injected", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	let consumed = false;
+	const gate = {
+		consume() {
+			if (consumed) return false;
+			consumed = true;
+			return true;
+		},
+		reset() {
+			consumed = false;
+		},
+	};
+	const tools = createArchivistTools(app, gate);
+	const entered = createDeferred<void>();
+	const deferredSearch = createDeferred<SearchResponse>();
+	let calls = 0;
+	app.search.search = async () => {
+		calls += 1;
+		entered.resolve();
+		return deferredSearch.promise;
+	};
+
+	const firstPromise = executeTool(tools, "search_corpus", { question: "first" });
+	await entered.promise;
+	const secondPromise = executeTool(tools, "search_corpus", { question: "parallel" });
+	await Promise.resolve();
+	deferredSearch.resolve({ kind: "success", queryRunId: "run_first", results: [] });
+	const [first, second] = await Promise.all([firstPromise, secondPromise]);
+
+	expect(second.details).toEqual({
+		kind: "error",
+		code: "ARCHIVIST_SEARCH_LIMIT",
+	});
+	expect(calls).toBe(1);
+	expect(first).toMatchObject({
+		details: { kind: "search", outcome: "success", queryRunId: "run_first" },
 	});
 });
 

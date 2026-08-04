@@ -186,6 +186,20 @@ export class RunEvidenceStore {
 		return { queryRunId, budget: copyBudget(budget) };
 	}
 
+	assertDeadline(queryRunId: QueryRunId, nowMs = Date.now()): void {
+		const run = this.#runs.get(queryRunId);
+		if (!run) {
+			throw stableError("ARCHIVIST_QUERY_RUN_UNKNOWN", "The query run is not active.");
+		}
+		assertAmount(nowMs);
+		if (nowMs > run.budget.deadlineMs) {
+			throw stableError(
+				"ARCHIVIST_QUERY_DEADLINE_EXCEEDED",
+				"The query deadline has been exceeded.",
+			);
+		}
+	}
+
 	issue(queryRunId: QueryRunId, hit: VectorHit, displayName: string): IssuedEvidence {
 		const run = this.#runs.get(queryRunId);
 		if (!run) {

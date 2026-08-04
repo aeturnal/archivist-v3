@@ -17,7 +17,7 @@ import type { RunEvidenceStore } from "./run-store.js";
 import { renderAnswer } from "./render.js";
 
 export interface AnswerPublicationServiceDependencies {
-	readonly evidence: Pick<RunEvidenceStore, "getIssued">;
+	readonly evidence: Pick<RunEvidenceStore, "assertDeadline" | "getIssued">;
 	readonly traces: Pick<ProcessTraceStore, "get" | "append" | "finish">;
 }
 
@@ -34,6 +34,11 @@ export interface PublishedAnswer {
 function stableError(code: string, message: string): StableError {
 	return { code, message };
 }
+
+const deadlineFailure = stableError(
+	"ARCHIVIST_QUERY_DEADLINE_EXCEEDED",
+	"The query deadline has been exceeded.",
+);
 
 function maximumElapsed(trace: ProcessTrace): number {
 	return trace.events.reduce(
@@ -134,6 +139,34 @@ function issuedEvidence(
 	return evidence;
 }
 
+function assertPublicationDeadline(
+	dependencies: AnswerPublicationServiceDependencies,
+	queryRunId: QueryRunId,
+): void {
+	try {
+		dependencies.evidence.assertDeadline(queryRunId);
+	} catch (cause) {
+		if (
+			typeof cause !== "object" ||
+			cause === null ||
+			!("code" in cause) ||
+			cause.code !== deadlineFailure.code
+		) {
+			throw cause;
+		}
+		const trace = dependencies.traces.get(queryRunId);
+		if (trace !== undefined && trace.status === undefined) {
+			dependencies.traces.finish(queryRunId, "weak_evidence", {
+				type: "query_failed",
+				elapsedMs: maximumElapsed(trace),
+				code: deadlineFailure.code,
+				details: {},
+			});
+		}
+		throw deadlineFailure;
+	}
+}
+
 function validationError(
 	traces: Pick<ProcessTraceStore, "append">,
 	queryRunId: QueryRunId,
@@ -166,6 +199,7 @@ export class AnswerPublicationService {
 				"This query run no longer accepts answer submissions.",
 			);
 		}
+		assertPublicationDeadline(this.dependencies, input.queryRunId);
 
 		const nextElapsed = elapsedValues(trace);
 		this.dependencies.traces.append(input.queryRunId, {
@@ -240,6 +274,7 @@ export class AnswerPublicationService {
 			);
 		}
 
+		assertPublicationDeadline(this.dependencies, input.queryRunId);
 		this.dependencies.traces.append(input.queryRunId, {
 			type: "answer_validated",
 			elapsedMs: nextElapsed(),
