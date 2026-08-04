@@ -18,6 +18,7 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => ({
 
 import { createArchivistContainer } from "../../src/app/container.js";
 import { createFingerprint } from "../../src/config/fingerprint.js";
+import { ensureCorpusProfile } from "../../src/config/profile.js";
 import type { EmbeddingProvider } from "../../src/domain/contracts.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import { DeferredOpenAiEmbeddingProvider } from "../../src/embeddings/openai.js";
@@ -184,6 +185,36 @@ it("atomically converges concurrent fresh container starts on one verified profi
 	} finally {
 		await Promise.all(fulfilled.map(({ value }) => value.dispose()));
 	}
+});
+
+it("keeps one profile and redacts the losing concurrent fingerprint", async () => {
+	const layout = await temporaryLayout();
+	const conflictingFingerprint = {
+		...layout.fingerprint,
+		value: `0${layout.fingerprint.value.slice(1)}`,
+	};
+	const starts = await Promise.allSettled([
+		ensureCorpusProfile(layout, layout.fingerprint),
+		ensureCorpusProfile(layout, conflictingFingerprint),
+	]);
+	const fulfilled = starts.filter(
+		(result): result is PromiseFulfilledResult<void> =>
+			result.status === "fulfilled",
+	);
+	const rejected = starts.filter(
+		(result): result is PromiseRejectedResult => result.status === "rejected",
+	);
+
+	expect(fulfilled).toHaveLength(1);
+	expect(rejected).toHaveLength(1);
+	expect(rejected[0]?.reason).toStrictEqual(FINGERPRINT_MISMATCH);
+	expect(await readFile(layout.profilePath, "utf8")).toBeOneOf([
+		EXPECTED_PROFILE,
+		EXPECTED_PROFILE.replace(
+			"ce83bf9c99fdd02ebceb9cbee3f873c8599d480e92fed0849f066323375cbdff",
+			conflictingFingerprint.value,
+		),
+	]);
 });
 
 it.skipIf(process.platform === "win32")(
