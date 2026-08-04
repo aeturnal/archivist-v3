@@ -1,7 +1,8 @@
+import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { type FileHandle, lstat, open } from "node:fs/promises";
+import { type FileHandle, lstat, mkdir, open, rmdir, unlink } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
 	createAgentSessionFromServices,
 	createAgentSessionRuntime,
@@ -58,6 +59,7 @@ const THINKING_LEVELS: ReadonlySet<string> = new Set([
 const CORRECTION =
 	"Use submit_grounded_answer now. Do not reply with assistant prose.";
 const MAX_AUTH_BYTES = 64 * 1024;
+const MAX_MODELS_BYTES = 1024 * 1024;
 const NO_FOLLOW = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
 const NON_BLOCK = process.platform === "win32" ? 0 : constants.O_NONBLOCK;
 
@@ -73,6 +75,12 @@ type StoredCredential =
 type CredentialInfo = {
 	readonly providerId: string;
 	readonly type: StoredCredential["type"];
+};
+
+type ModelSnapshot = {
+	readonly directory: string;
+	readonly path: string;
+	readonly storePath: string;
 };
 
 function stableError(code: string, message: string): StableError {
@@ -143,6 +151,17 @@ function authRequired(): StableError {
 	);
 }
 
+function modelsConfigInvalid(): StableError {
+	return stableError(
+		"ARCHIVIST_PI_MODELS_INVALID",
+		"The isolated Pi model configuration is invalid.",
+	);
+}
+
+function isMissing(error: unknown): boolean {
+	return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+}
+
 async function readBounded(handle: FileHandle): Promise<Uint8Array> {
 	const buffer = Buffer.allocUnsafe(MAX_AUTH_BYTES + 1);
 	let offset = 0;
@@ -158,6 +177,182 @@ async function readBounded(handle: FileHandle): Promise<Uint8Array> {
 	}
 	if (offset > MAX_AUTH_BYTES) throw authRequired();
 	return buffer.subarray(0, offset);
+}
+
+async function verifyPrivatePiDirectory(
+	layout: ArchivistContainer["layout"],
+): Promise<string> {
+	const piDir = assertContained(layout, dirname(layout.piModels));
+	let handle: FileHandle | undefined;
+	try {
+		handle = await open(
+			piDir,
+			constants.O_RDONLY | constants.O_DIRECTORY | NO_FOLLOW | NON_BLOCK,
+		);
+		const [openedDetails, pathDetails] = await Promise.all([
+			handle.stat(),
+			lstat(piDir),
+		]);
+		assertContained(layout, piDir);
+		if (
+			!openedDetails.isDirectory() ||
+			!pathDetails.isDirectory() ||
+			pathDetails.isSymbolicLink() ||
+			openedDetails.dev !== pathDetails.dev ||
+			openedDetails.ino !== pathDetails.ino ||
+			(process.platform !== "win32" &&
+				((openedDetails.mode & 0o777) !== 0o700 ||
+					(typeof process.getuid === "function" &&
+						openedDetails.uid !== process.getuid())))
+		) throw modelsConfigInvalid();
+		return piDir;
+	} catch {
+		throw modelsConfigInvalid();
+	} finally {
+		await handle?.close();
+	}
+}
+
+async function readBoundedModels(handle: FileHandle): Promise<Uint8Array> {
+	const buffer = Buffer.allocUnsafe(MAX_MODELS_BYTES + 1);
+	let offset = 0;
+	while (offset < buffer.length) {
+		const { bytesRead } = await handle.read(
+			buffer,
+			offset,
+			buffer.length - offset,
+			null,
+		);
+		if (bytesRead === 0) break;
+		offset += bytesRead;
+	}
+	if (offset > MAX_MODELS_BYTES) throw modelsConfigInvalid();
+	return buffer.subarray(0, offset);
+}
+
+async function readVerifiedModels(
+	layout: ArchivistContainer["layout"],
+): Promise<Uint8Array | undefined> {
+	let modelsPath: string;
+	let handle: FileHandle;
+	try {
+		await verifyPrivatePiDirectory(layout);
+		modelsPath = assertContained(layout, layout.piModels);
+		handle = await open(modelsPath, constants.O_RDONLY | NO_FOLLOW | NON_BLOCK);
+	} catch (error) {
+		if (isMissing(error)) return undefined;
+		throw modelsConfigInvalid();
+	}
+
+	try {
+		const [openedDetails, pathDetails] = await Promise.all([
+			handle.stat(),
+			lstat(modelsPath),
+		]);
+		assertContained(layout, modelsPath);
+		if (
+			!openedDetails.isFile() ||
+			!pathDetails.isFile() ||
+			pathDetails.isSymbolicLink() ||
+			openedDetails.dev !== pathDetails.dev ||
+			openedDetails.ino !== pathDetails.ino ||
+			openedDetails.size > MAX_MODELS_BYTES ||
+			(process.platform !== "win32" &&
+				((openedDetails.mode & 0o777) !== 0o600 ||
+					(typeof process.getuid === "function" &&
+						openedDetails.uid !== process.getuid())))
+		) {
+			throw modelsConfigInvalid();
+		}
+		const verified = await readBoundedModels(handle);
+		const parsed: unknown = JSON.parse(
+			new TextDecoder("utf-8", { fatal: true }).decode(verified),
+		);
+		if (!isRecord(parsed)) throw modelsConfigInvalid();
+		return verified;
+	} catch {
+		throw modelsConfigInvalid();
+	} finally {
+		await handle.close();
+	}
+}
+
+async function createModelSnapshot(
+	layout: ArchivistContainer["layout"],
+	bytes: Uint8Array,
+): Promise<ModelSnapshot> {
+	const piDir = await verifyPrivatePiDirectory(layout);
+	let directory: string | undefined;
+	let path: string | undefined;
+	try {
+		for (let attempts = 0; attempts < 10; attempts += 1) {
+			const candidate = join(piDir, `.archivist-models-${randomBytes(16).toString("hex")}`);
+			try {
+				await mkdir(candidate, { mode: 0o700 });
+				directory = candidate;
+				break;
+			} catch (error) {
+				if (!isRecord(error) || error.code !== "EEXIST") throw error;
+			}
+		}
+		if (directory === undefined) throw new Error("Could not create model snapshot.");
+		const directoryDetails = await lstat(directory);
+		assertContained(layout, directory);
+		if (
+			!directoryDetails.isDirectory() ||
+			directoryDetails.isSymbolicLink() ||
+			(process.platform !== "win32" &&
+				((directoryDetails.mode & 0o777) !== 0o700 ||
+					(typeof process.getuid === "function" && directoryDetails.uid !== process.getuid())))
+		) throw new Error("Invalid model snapshot directory.");
+		path = join(directory, "models.json");
+		const handle = await open(
+			path,
+			constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW,
+			0o600,
+		);
+		try {
+			await handle.writeFile(bytes);
+			await handle.chmod(0o600);
+			await handle.sync();
+		} finally {
+			await handle.close();
+		}
+		return { directory, path, storePath: join(directory, "models-store.json") };
+	} catch {
+		if (path !== undefined) await unlink(path).catch(() => {});
+		if (directory !== undefined) await rmdir(directory).catch(() => {});
+		throw modelsConfigInvalid();
+	}
+}
+
+async function disposeModelSnapshot(snapshot: ModelSnapshot): Promise<void> {
+	await unlink(snapshot.path).catch(() => {});
+	await unlink(snapshot.storePath).catch(() => {});
+	await rmdir(snapshot.directory).catch(() => {});
+}
+
+function installModelSnapshotCleanup(
+	runtime: AgentSessionRuntime,
+	snapshot: ModelSnapshot | undefined,
+): void {
+	if (snapshot === undefined) return;
+	const dispose = runtime.dispose.bind(runtime);
+	let disposal: Promise<void> | undefined;
+	runtime.dispose = () => {
+		if (disposal === undefined) {
+			disposal = (async () => {
+				try {
+					await dispose();
+				} catch (error) {
+					await disposeModelSnapshot(snapshot);
+					throw error;
+				}
+				await disposeModelSnapshot(snapshot);
+			})();
+		}
+		return disposal;
+	};
 }
 
 async function readIsolatedCredentials(
@@ -582,11 +777,18 @@ export async function createArchivistRuntime(
 	const storedCredentials = await readIsolatedCredentials(container.layout);
 	const credential = storedCredentials.get(resolvedSelection.provider);
 	if (credential === undefined) throw authRequired();
-	const modelRuntime = await ModelRuntime.create({
-		credentials: new InMemoryCredentialStore(storedCredentials),
-		modelsPath: container.layout.piModels,
-		allowModelNetwork: false,
-	});
+	const models = await readVerifiedModels(container.layout);
+	let snapshot: ModelSnapshot | undefined;
+	try {
+		if (models !== undefined) {
+			snapshot = await createModelSnapshot(container.layout, models);
+		}
+		const modelRuntime = await ModelRuntime.create({
+			credentials: new InMemoryCredentialStore(storedCredentials),
+			modelsPath: snapshot?.path ?? null,
+			...(snapshot === undefined ? {} : { modelsStorePath: snapshot.storePath }),
+			allowModelNetwork: false,
+		});
 	const model = modelRuntime.getModel(
 		resolvedSelection.provider,
 		resolvedSelection.modelId,
@@ -664,8 +866,13 @@ export async function createArchivistRuntime(
 	});
 	coordinator.bind(runtime.session);
 	installSessionBoundary(runtime, container.layout);
-	coordinators.set(runtime, coordinator);
-	return runtime;
+		installModelSnapshotCleanup(runtime, snapshot);
+		coordinators.set(runtime, coordinator);
+		return runtime;
+	} catch (error) {
+		if (snapshot !== undefined) await disposeModelSnapshot(snapshot);
+		throw error;
+	}
 }
 
 export async function runArchivistSession(

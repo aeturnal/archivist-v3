@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type {
 	AgentSession,
@@ -216,16 +216,27 @@ function agentEndEvent({
 function deferred<T>(): {
 	readonly promise: Promise<T>;
 	resolve(value: T): void;
+	reject(error: unknown): void;
 } {
 	let resolvePromise: ((value: T) => void) | undefined;
-	const promise = new Promise<T>((resolve) => {
+	let rejectPromise: ((error: unknown) => void) | undefined;
+	const promise = new Promise<T>((resolve, reject) => {
 		resolvePromise = resolve;
+		rejectPromise = reject;
 	});
 	return {
 		promise,
 		resolve(value) {
 			if (resolvePromise === undefined) throw new Error("Deferred promise already resolved.");
 			resolvePromise(value);
+			resolvePromise = undefined;
+			rejectPromise = undefined;
+		},
+		reject(error) {
+			if (rejectPromise === undefined) throw new Error("Deferred promise already settled.");
+			rejectPromise(error);
+			resolvePromise = undefined;
+			rejectPromise = undefined;
 		},
 	};
 }
@@ -260,7 +271,7 @@ it("uses isolated managers, literal resources, explicit model/thinking, and exac
 	try {
 		expect(modelCreates).toEqual([expect.objectContaining({
 			credentials: expect.any(Object),
-			modelsPath: app.layout.piModels,
+			modelsPath: null,
 			allowModelNetwork: false,
 		})]);
 		expect(modelCreates[0]).not.toHaveProperty("authPath");
@@ -396,6 +407,192 @@ it("rejects an oversized isolated settings file", async () => {
 	});
 
 	await expectSettingsFailureBeforeRuntime(app, "oversized-secret");
+});
+
+async function expectModelsFailureBeforeRuntime(
+	app: ArchivistContainer,
+	secret: string,
+): Promise<void> {
+	const modelCreate = vi.spyOn(ModelRuntime, "create");
+	const failure = await createArchivistRuntime(app, selection).catch((error) => error);
+	expect(failure).toEqual({
+		code: "ARCHIVIST_PI_MODELS_INVALID",
+		message: "The isolated Pi model configuration is invalid.",
+	});
+	expect(JSON.stringify(failure)).not.toContain(secret);
+	expect(JSON.stringify(failure)).not.toContain(app.layout.home);
+	expect(modelCreate).not.toHaveBeenCalled();
+	expect(createAgentSessionRuntime).not.toHaveBeenCalled();
+}
+
+it.skipIf(process.platform === "win32")(
+	"rejects a models symlink substituted after container creation before ModelRuntime", async () => {
+		const app = await appWithCredential();
+		const target = resolve(app.layout.home, "ambient-models.json");
+		await writeFile(target, '{"providers":{}}', { mode: 0o600 });
+		await symlink(target, app.layout.piModels);
+
+		await expectModelsFailureBeforeRuntime(app, "models-symlink-secret");
+	},
+);
+
+it("rejects models when their Pi parent is no longer private", async () => {
+	const app = await appWithCredential();
+	await writeFile(app.layout.piModels, '{"providers":{}}', { mode: 0o600 });
+	await chmod(dirname(app.layout.piModels), 0o755);
+
+	await expectModelsFailureBeforeRuntime(app, "models-parent-secret");
+});
+
+it.each([
+	["wrong mode", async (path: string) => chmod(path, 0o640), "models-mode-secret"],
+	["nonregular path", async (path: string) => { await unlink(path); await mkdir(path); }, "models-directory-secret"],
+	["malformed JSON", async (path: string) => writeFile(path, '{"private":"models-malformed-secret"', { mode: 0o600 }), "models-malformed-secret"],
+	["invalid UTF-8", async (path: string) => writeFile(path, Buffer.from([0x7b, 0x22, 0x78, 0x22, 0x3a, 0xff, 0x7d]), { mode: 0o600 }), "models-invalid-utf8-secret"],
+	["oversized content", async (path: string) => writeFile(path, `models-oversized-secret${" ".repeat(1_048_576)}`, { mode: 0o600 }), "models-oversized-secret"],
+] as const)("rejects %s isolated models without exposing content", async (_label, alter, secret) => {
+	const app = await appWithCredential();
+	await writeFile(app.layout.piModels, JSON.stringify({ private: secret }), {
+		mode: 0o600,
+	});
+	await alter(app.layout.piModels);
+
+	await expectModelsFailureBeforeRuntime(app, secret);
+});
+
+it("loads a custom model from an isolated snapshot that survives original replacement", async () => {
+	const customSelection = {
+		...selection,
+		modelId: "snapshot-model",
+		thinking: "off",
+	} satisfies RuntimeSelection;
+	const source = '{"providers":{"openai":{"models":[{"id":"snapshot-model"}]}}}';
+	const replacement = '{"providers":{"openai":{"models":[{"id":"replacement-model"}]}}}';
+	const app = await appWithCredential({ type: "api_key", key: "snapshot-key" });
+	await writeFile(app.layout.piModels, source, { mode: 0o600 });
+	const originalCreate = ModelRuntime.create.bind(ModelRuntime);
+	let modelsPath: string | null | undefined;
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
+		modelsPath = options?.modelsPath;
+		return originalCreate(options);
+	});
+
+	const runtime = await createArchivistRuntime(app, customSelection);
+	try {
+		if (modelsPath === null || modelsPath === undefined) throw new Error("Expected snapshot path.");
+		expect(modelsPath).not.toBe(app.layout.piModels);
+		expect(await readFile(modelsPath, "utf8")).toBe(source);
+		expect((await lstat(modelsPath)).mode & 0o777).toBe(0o600);
+		expect((await lstat(dirname(modelsPath))).mode & 0o777).toBe(0o700);
+		await writeFile(app.layout.piModels, replacement, { mode: 0o600 });
+		await runtime.services.modelRuntime.refresh();
+		expect(runtime.services.modelRuntime.getModel("openai", "snapshot-model")).toBeDefined();
+		expect(runtime.services.modelRuntime.getModel("openai", "replacement-model")).toBeUndefined();
+	} finally {
+		const disposal = runtime.dispose();
+		await disposal;
+		expect(runtime.dispose()).toBe(disposal);
+	}
+});
+
+it("cleans a model snapshot after runtime creation failure", async () => {
+	const app = await appWithCredential();
+	await writeFile(app.layout.piModels, '{"providers":{}}', { mode: 0o600 });
+	let modelsPath: string | null | undefined;
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
+		modelsPath = options?.modelsPath;
+		throw new Error("model runtime creation failed");
+	});
+
+	await expect(createArchivistRuntime(app, selection)).rejects.toThrow("model runtime creation failed");
+	if (modelsPath === null || modelsPath === undefined) throw new Error("Expected snapshot path.");
+	await expect(lstat(modelsPath)).rejects.toMatchObject({ code: "ENOENT" });
+	await expect(lstat(dirname(modelsPath))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("cleans a model snapshot after Pi runtime creation failure", async () => {
+	const app = await appWithCredential();
+	await writeFile(app.layout.piModels, '{"providers":{}}', { mode: 0o600 });
+	let modelsPath: string | null | undefined;
+	const originalCreate = ModelRuntime.create.bind(ModelRuntime);
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
+		modelsPath = options?.modelsPath;
+		return originalCreate(options);
+	});
+	vi.mocked(createAgentSessionRuntime).mockRejectedValueOnce(
+		new Error("Pi runtime creation failed"),
+	);
+
+	await expect(createArchivistRuntime(app, selection)).rejects.toThrow("Pi runtime creation failed");
+	if (modelsPath === null || modelsPath === undefined) throw new Error("Expected snapshot path.");
+	await expect(lstat(modelsPath)).rejects.toMatchObject({ code: "ENOENT" });
+	await expect(lstat(dirname(modelsPath))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("shares concurrent and subsequent disposal while preserving the primary error", async () => {
+	const app = await appWithCredential();
+	await writeFile(app.layout.piModels, '{"providers":{}}', { mode: 0o600 });
+	const fixture = fakeRuntimeFixture();
+	const disposal = deferred<void>();
+	fixture.dispose.mockImplementation(() => disposal.promise);
+	let modelsPath: string | null | undefined;
+	const originalCreate = ModelRuntime.create.bind(ModelRuntime);
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
+		modelsPath = options?.modelsPath;
+		return originalCreate(options);
+	});
+	vi.mocked(createAgentSessionRuntime).mockResolvedValueOnce(fixture.runtime);
+
+	await createArchivistRuntime(app, selection);
+	if (modelsPath === null || modelsPath === undefined) throw new Error("Expected snapshot path.");
+	const first = fixture.runtime.dispose();
+	let secondSettled = false;
+	const second = fixture.runtime.dispose().then(
+		() => { secondSettled = true; },
+		(error) => { secondSettled = true; throw error; },
+	);
+	await Promise.resolve();
+	const secondSettledBeforeRelease = secondSettled;
+	const primary = Object.assign(new Error("Pi runtime disposal failed"), {
+		code: "ARCHIVIST_PI_DISPOSAL_FAILED",
+	});
+	disposal.reject(primary);
+	const [firstError, secondError] = await Promise.all([
+		first.catch((error) => error),
+		second.catch((error) => error),
+	]);
+
+	expect(secondSettledBeforeRelease).toBe(false);
+	expect(firstError).toBe(primary);
+	expect(secondError).toBe(primary);
+	expect(code(firstError)).toBe("ARCHIVIST_PI_DISPOSAL_FAILED");
+	await expect(lstat(modelsPath)).rejects.toMatchObject({ code: "ENOENT" });
+	await expect(lstat(dirname(modelsPath))).rejects.toMatchObject({ code: "ENOENT" });
+	expect(fixture.runtime.dispose()).toBe(first);
+	expect(fixture.dispose).toHaveBeenCalledOnce();
+});
+
+it("cleans a model snapshot exactly once after Pi runtime disposal and preserves its error", async () => {
+	const app = await appWithCredential();
+	await writeFile(app.layout.piModels, '{"providers":{}}', { mode: 0o600 });
+	const fixture = fakeRuntimeFixture();
+	const primary = new Error("Pi runtime disposal failed");
+	fixture.dispose.mockRejectedValueOnce(primary);
+	let modelsPath: string | null | undefined;
+	const originalCreate = ModelRuntime.create.bind(ModelRuntime);
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
+		modelsPath = options?.modelsPath;
+		return originalCreate(options);
+	});
+	vi.mocked(createAgentSessionRuntime).mockResolvedValueOnce(fixture.runtime);
+
+	await createArchivistRuntime(app, selection);
+	if (modelsPath === null || modelsPath === undefined) throw new Error("Expected snapshot path.");
+	await expect(fixture.runtime.dispose()).rejects.toBe(primary);
+	await expect(lstat(modelsPath)).rejects.toMatchObject({ code: "ENOENT" });
+	await expect(lstat(dirname(modelsPath))).rejects.toMatchObject({ code: "ENOENT" });
+	await expect(fixture.runtime.dispose()).rejects.toBe(primary);
+	expect(fixture.dispose).toHaveBeenCalledOnce();
 });
 
 async function expectAuthFailureBeforeRuntime(
