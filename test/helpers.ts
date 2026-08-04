@@ -47,9 +47,8 @@ export async function makeOfflineContainer(options: {
 	const layout = await temporaryLayout();
 	const app = await createArchivistContainer({
 		home: layout.home,
-		...(options.embeddings === undefined
-			? {}
-			: { embeddingProvider: options.embeddings }),
+		embeddingProvider:
+			options.embeddings ?? new DeterministicFakeEmbeddingProvider(),
 	});
 	onTestFinished(() => app.dispose());
 	return app;

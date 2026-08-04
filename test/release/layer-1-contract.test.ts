@@ -1,0 +1,200 @@
+import { execFile as execFileCallback } from "node:child_process";
+import { access, readFile } from "node:fs/promises";
+import { promisify } from "node:util";
+import { expect, it } from "vitest";
+
+const execFile = promisify(execFileCallback);
+const commandTimeoutMs = 120_000;
+
+type NpmCommand = {
+	readonly file: "npm" | "npm.cmd";
+	readonly shell: boolean;
+};
+
+function npmCommand(platform: NodeJS.Platform): NpmCommand {
+	return platform === "win32" ? { file: "npm.cmd", shell: true } : { file: "npm", shell: false };
+}
+
+function packedPaths(output: string): readonly string[] {
+	const parsed: unknown = JSON.parse(output);
+	if (!Array.isArray(parsed) || parsed.length !== 1) throw new Error("npm pack did not return one package result.");
+	const result = parsed[0];
+	if (typeof result !== "object" || result === null || !("files" in result) || !Array.isArray(result.files)) {
+		throw new Error("npm pack did not return package files.");
+	}
+	const files: readonly unknown[] = result.files;
+	return files.map((file: unknown) => {
+		if (typeof file !== "object" || file === null || !("path" in file) || typeof file.path !== "string") {
+			throw new Error("npm pack returned a file without a path.");
+		}
+		return file.path;
+	});
+}
+
+async function expectMissing(path: string): Promise<void> {
+	await expect(access(path)).rejects.toThrow();
+}
+
+const omissions = [
+	"replacement/activation recovery",
+	"fenced-code/table atomicity",
+	"query expansion",
+	"reranking",
+	"specialist synthesis",
+	"grounding review",
+	"document cards",
+	"durable history",
+	"corpus administration",
+	"real-provider evaluations",
+] as const;
+
+async function releaseText(): Promise<{ readonly readme: string; readonly layerOne: string }> {
+	const [readme, layerOne] = await Promise.all([
+		readFile("README.md", "utf8"),
+		readFile("docs/layer-1.md", "utf8"),
+	]);
+	return { readme, layerOne };
+}
+
+it("documents the Layer 1 install, isolated runtime, and publication boundary", async () => {
+	const { readme } = await releaseText();
+
+	for (const command of ["npm install", "npm run build", "npm link", "archivist"]) {
+		expect(readme).toContain(command);
+	}
+	expect(readme).toContain("Node >=22.19.0");
+	expect(readme).toContain("archivist --check");
+	expect(readme).toContain("health");
+	expect(readme).toContain("<ARCHIVIST_HOME>/pi/settings.json");
+	expect(readme).toContain("<ARCHIVIST_HOME>/pi/auth.json");
+	expect(readme).toContain("<ARCHIVIST_HOME>/pi/models.json");
+	const setupCommand = [
+		"PI_CODING_AGENT_DIR=\"${ARCHIVIST_HOME:-$HOME/.archivist}/pi\"",
+		"npm exec -- pi",
+		"--no-approve",
+		"--no-context-files",
+		"--no-extensions",
+		"--no-skills",
+		"--no-prompt-templates",
+		"--no-themes",
+		"--no-tools",
+	].join(" ");
+	expect(readme).toContain(setupCommand);
+	expect(readme).toContain("no global `pi` is required");
+	expect(readme).not.toContain("PI_CODING_AGENT_DIR=<ARCHIVIST_HOME>/pi pi");
+	expect(readme).toContain("/login");
+	expect(readme).toContain("/model");
+	expect(readme).toContain("Shift+Tab");
+	for (const setting of ["defaultProvider", "defaultModel", "defaultThinkingLevel"]) {
+		expect(readme).toContain(setting);
+	}
+	expect(readme).toContain("No provider, model, or thinking CLI flags exist.");
+	expect(readme).toContain("No normal Pi or project `.pi` settings are a fallback.");
+	expect(readme).toContain("OpenAI API-key credential");
+	expect(readme).toContain("OAuth does not authorize embeddings");
+	expect(readme).toContain("no `OPENAI_API_KEY`");
+	expect(readme).toContain("normal or project Pi fallback");
+	expect(readme).toContain("UTF-8 Markdown/text only");
+	expect(readme).toContain("private managed copies");
+	expect(readme).toContain("citation-grounded");
+	expect(readme).toContain("No general filesystem, shell, or coding tools");
+	expect(readme).toContain("No general-knowledge fallback");
+	expect(readme).toContain("docs/layer-1.md");
+});
+
+it("documents exact Layer 1 limits, operations, recovery, and omissions", async () => {
+	const { layerOne } = await releaseText();
+
+	for (const requirement of [
+		"ARCHIVIST_HOME",
+		"~/.archivist",
+		"archivist --check",
+		"redacted",
+		"provider-free",
+		"ARCHIVIST_EMBEDDING_AUTH_REQUIRED",
+		"ARCHIVIST_FINGERPRINT_MISMATCH",
+		"credentials, original paths, managed paths, raw hashes, or evidence text",
+		"one search/run",
+		"max 12 candidates",
+		"max 8 complete exact search chunks",
+		"max 8 explicit rereads",
+		"24 total answer claims",
+		"max 4 citations/claim",
+		"one correction",
+		"120-second query deadline excluding user interaction",
+		"no aggregate evidence-character limit",
+		"~1,800-char chunks/~14,400 automatic exposure",
+		"run-scoped evidence",
+		"exact quotes",
+		"application line citations",
+		"managed copies",
+		"process-local traces",
+		"error/no-evidence distinction",
+		"ingest_documents",
+		"list_documents",
+		"inspect_document",
+		"search_corpus",
+		"read_evidence",
+		"corpus_status",
+		"submit_grounded_answer",
+		"no general tools",
+		"npm test",
+		"npm run e2e",
+		"npm run check",
+		"ARCHIVIST_REAL_PROVIDER_TEST=1 npm test -- test/real-provider.test.ts",
+		"Archivist real-provider connectivity fixture.",
+		"API credit cost",
+		"provider/network variability",
+		"not a real-provider evaluation",
+	]) {
+		expect(layerOne).toContain(requirement);
+	}
+	for (const omission of omissions) expect(layerOne).toContain(omission);
+	expect(layerOne).toMatch(/ARCHIVIST_EMBEDDING_AUTH_REQUIRED[\s\S]*Add or correct that credential[\s\S]*retry the import or search[\s\S]*Do not use `OPENAI_API_KEY`, normal Pi credentials, or conversational OAuth as a fallback\./);
+	expect(layerOne).toMatch(/ARCHIVIST_FINGERPRINT_MISMATCH[\s\S]*Stop indexing and searching[\s\S]*preserve the existing corpus state[\s\S]*compatible corpus or supported future recovery procedure/);
+});
+
+it("keeps the package contract limited to the built application and Layer 1 docs", async () => {
+	const pkg = JSON.parse(await readFile("package.json", "utf8")) as {
+		readonly bin?: Record<string, string>;
+		readonly files?: readonly string[];
+	};
+	expect(pkg.bin?.archivist).toBe("dist/bin/archivist.js");
+	expect(pkg.files).toEqual(expect.arrayContaining([
+		"dist",
+		"resources",
+		"README.md",
+		"docs/layer-1.md",
+	]));
+});
+
+it("selects the Windows npm command shim without changing Unix execution", () => {
+	expect(npmCommand("win32")).toEqual({ file: "npm.cmd", shell: true });
+	expect(npmCommand("darwin")).toEqual({ file: "npm", shell: false });
+});
+
+it("packs only the release runtime allowlist without creating a tarball", async () => {
+	const tarball = "archivist-0.1.0.tgz";
+	await expectMissing(tarball);
+	const npm = npmCommand(process.platform);
+	await execFile(npm.file, ["run", "build"], { shell: npm.shell, timeout: commandTimeoutMs });
+	const { stdout } = await execFile(npm.file, ["pack", "--dry-run", "--json"], { shell: npm.shell, timeout: commandTimeoutMs });
+	const paths = packedPaths(stdout);
+
+	expect(paths).toEqual(expect.arrayContaining([
+		"package.json",
+		"README.md",
+		"docs/layer-1.md",
+		"dist/bin/archivist.js",
+		"resources/main-agent/AGENTS.md",
+	]));
+	for (const path of paths) {
+		expect(
+		path === "package.json" || path === "README.md" || path === "docs/layer-1.md" ||
+			path.startsWith("dist/") || path.startsWith("resources/"),
+		).toBe(true);
+		expect(path).not.toMatch(/(^|\/)(src|test|\.pi|\.superpowers)(\/|$)/);
+		expect(path).not.toMatch(/(^|\/)(auth|settings|session|data|secret|credential)[^/]*/i);
+	}
+	await expectMissing(tarball);
+});
