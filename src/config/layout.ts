@@ -182,9 +182,12 @@ export async function createLayout(home: string): Promise<ArchivistLayout> {
 			base,
 			join(base.home, "data", "corpora", "default", "registry.sqlite3"),
 		),
-		profilePath: assertContained(
-			base,
-			join(base.home, "data", "corpora", "default", "profile.json"),
+		profilePath: join(
+			base.home,
+			"data",
+			"corpora",
+			"default",
+			"profile.json",
 		),
 		sourcesDir: assertContained(
 			base,
@@ -216,7 +219,9 @@ export async function createLayout(home: string): Promise<ArchivistLayout> {
 	}
 
 	for (const managedPath of Object.values(layout)) {
-		assertContained(layout, managedPath);
+		if (managedPath !== layout.profilePath) {
+			assertContained(layout, managedPath);
+		}
 	}
 
 	return layout;

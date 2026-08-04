@@ -1,3 +1,12 @@
+import {
+	chmod,
+	lstat,
+	mkdir,
+	readFile,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
 const credentials = vi.hoisted(() => ({ readStoredCredential: vi.fn() }));
@@ -26,6 +35,40 @@ afterEach(() => {
 	vi.resetAllMocks();
 });
 
+const FINGERPRINT_MISMATCH = {
+	code: "ARCHIVIST_FINGERPRINT_MISMATCH",
+	message: "The index fingerprint does not match the required values.",
+} as const;
+
+const EXPECTED_PROFILE = `{
+  "value": "ce83bf9c99fdd02ebceb9cbee3f873c8599d480e92fed0849f066323375cbdff",
+  "provider": "openai",
+  "model": "text-embedding-3-small",
+  "dimensions": 1536,
+  "normalization": "l2-v1",
+  "metric": "cosine",
+  "embeddingImplementation": "openai-v1",
+  "chunkingVersion": "heading-v1",
+  "targetChunkCharacters": 1800,
+  "overlapCharacters": 0,
+  "schemaVersion": 1
+}\n`;
+
+async function startupFailure(home: string): Promise<unknown> {
+	let app;
+	try {
+		app = await createArchivistContainer({
+			home,
+			embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+		});
+		return undefined;
+	} catch (error) {
+		return error;
+	} finally {
+		await app?.dispose();
+	}
+}
+
 class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
 	calls = 0;
 
@@ -34,6 +77,106 @@ class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
 		return super.embed(texts);
 	}
 }
+
+it("creates and revalidates the complete canonical corpus profile", async () => {
+	const layout = await temporaryLayout();
+	const first = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+	});
+	await first.dispose();
+
+	expect(await readFile(layout.profilePath, "utf8")).toBe(EXPECTED_PROFILE);
+	if (process.platform !== "win32") {
+		expect((await lstat(layout.profilePath)).mode & 0o777).toBe(0o600);
+	}
+
+	const restarted = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+	});
+	await restarted.dispose();
+});
+
+it.each([
+	["malformed JSON", "{"],
+	["invalid UTF-8", Uint8Array.from([0xc3, 0x28])],
+	["oversized JSON", " ".repeat(16 * 1024 + 1)],
+	["missing fields", '{"value":"different"}\n'],
+	[
+		"unknown fields",
+		EXPECTED_PROFILE.replace("\n}", ',\n  "unknown": true\n}'),
+	],
+	["changed value", EXPECTED_PROFILE.replace("ce83bf9c", "different")],
+	[
+		"changed structure",
+		EXPECTED_PROFILE.replace('"dimensions": 1536', '"dimensions": 3072'),
+	],
+] as const)(
+	"rejects a %s corpus profile with a redacted mismatch",
+	async (_name, profile) => {
+		const layout = await temporaryLayout();
+		await writeFile(layout.profilePath, profile, { mode: 0o600 });
+
+		expect(await startupFailure(layout.home)).toStrictEqual(
+			FINGERPRINT_MISMATCH,
+		);
+	},
+);
+
+it("fails closed before opening stores when an existing corpus has no profile", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.registryPath, "existing corpus", { mode: 0o600 });
+	const registryOpen = vi.spyOn(SqliteCorpusRegistry, "open");
+
+	expect(await startupFailure(layout.home)).toStrictEqual(FINGERPRINT_MISMATCH);
+	expect(registryOpen).not.toHaveBeenCalled();
+	registryOpen.mockRestore();
+});
+
+it("fails closed when a Lance artifact exists without a profile", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(join(layout.lanceDbDir, "existing-index"), "artifact", {
+		mode: 0o600,
+	});
+
+	expect(await startupFailure(layout.home)).toStrictEqual(FINGERPRINT_MISMATCH);
+});
+
+it.skipIf(process.platform === "win32")(
+	"rejects a profile symlink without exposing either path",
+	async () => {
+		const layout = await temporaryLayout();
+		const outside = join(
+			await temporaryDirectory("archivist-profile-"),
+			"outside.json",
+		);
+		await writeFile(outside, EXPECTED_PROFILE, { mode: 0o600 });
+		await symlink(outside, layout.profilePath, "file");
+
+		expect(await startupFailure(layout.home)).toStrictEqual(FINGERPRINT_MISMATCH);
+	},
+);
+
+it("rejects a nonregular profile entry", async () => {
+	const layout = await temporaryLayout();
+	await mkdir(layout.profilePath);
+
+	expect(await startupFailure(layout.home)).toStrictEqual(FINGERPRINT_MISMATCH);
+});
+
+it.skipIf(process.platform === "win32")(
+	"rejects a nonprivate profile file",
+	async () => {
+		const layout = await temporaryLayout();
+		await writeFile(layout.profilePath, EXPECTED_PROFILE, { mode: 0o600 });
+		await chmod(layout.profilePath, 0o644);
+
+		expect(await startupFailure(layout.home)).toStrictEqual(
+			FINGERPRINT_MISMATCH,
+		);
+	},
+);
 
 it("uses injected fake embeddings and reports redacted isolated health", async () => {
 	const layout = await temporaryLayout();

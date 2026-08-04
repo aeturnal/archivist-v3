@@ -1,6 +1,7 @@
 import { readStoredCredential } from "@earendil-works/pi-coding-agent";
 import { loadArchivistConfig } from "../config/config.js";
 import { createFingerprint } from "../config/fingerprint.js";
+import { ensureCorpusProfile } from "../config/profile.js";
 import {
 	createLayout,
 	resolveHome,
@@ -136,6 +137,7 @@ export async function createArchivistContainer(
 	const layout = await createLayout(home);
 	await loadArchivistConfig(layout);
 	const fingerprint = createFingerprint();
+	await ensureCorpusProfile(layout, fingerprint);
 	let registry: SqliteCorpusRegistry | undefined;
 	let index: LanceChunkIndex | undefined;
 	try {
