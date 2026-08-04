@@ -77,28 +77,32 @@ function lineNumberAt(lineStarts: readonly number[], offset: number): number {
 	return low + 1;
 }
 
-function appendLimitations(lines: string[], limitations: readonly string[]): void {
-	if (limitations.length === 0) return;
-	if (lines.length > 0) lines.push("");
-	lines.push("Limitations:", ...limitations.map((limitation) => `- ${limitation}`));
+function fixedLimitation(status: ValidatedAnswer["status"]): string | undefined {
+	if (status === "grounded") {
+		return "This answer is limited to claims supported by the cited corpus evidence.";
+	}
+	if (status === "partial") {
+		return "Some parts of the question were not supported by the available corpus evidence.";
+	}
+	if (status === "weak_evidence") {
+		return "The available corpus evidence is weak; treat this answer with caution.";
+	}
+	return undefined;
 }
 
-/** Renders only the resolved, citation-validated answer structure. */
+/** Renders only application-owned labels and the resolved, citation-validated claims. */
 export function renderAnswer(answer: ValidatedAnswer): string {
-	const lines: string[] = [];
 	if (answer.status === "no_evidence") {
-		lines.push("No evidence was found in the corpus.");
-		appendLimitations(lines, answer.limitations);
-		return lines.join("\n");
+		return "No evidence was found in the corpus.";
 	}
 	if (answer.status === "retrieval_error") {
-		lines.push("The corpus retrieval could not be completed.");
-		appendLimitations(lines, answer.limitations);
-		return lines.join("\n");
+		return "The corpus retrieval could not be completed.";
 	}
 
-	for (const section of answer.sections) {
-		lines.push(section.heading);
+	const lines: string[] = [];
+	const numberedSections = answer.sections.length > 1;
+	for (const [index, section] of answer.sections.entries()) {
+		lines.push(numberedSections ? `Answer ${index + 1}` : "Answer");
 		for (const claim of section.claims) {
 			lines.push(claim.text);
 			for (const citation of claim.citations) {
@@ -108,6 +112,7 @@ export function renderAnswer(answer: ValidatedAnswer): string {
 			}
 		}
 	}
-	appendLimitations(lines, answer.limitations);
+	const limitation = fixedLimitation(answer.status);
+	if (limitation !== undefined) lines.push("", "Limitations:", `- ${limitation}`);
 	return lines.join("\n");
 }

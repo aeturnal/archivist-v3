@@ -96,14 +96,29 @@ async function readProfile(
 	}
 }
 
-async function corpusIsFresh(layout: ArchivistLayout): Promise<boolean> {
-	assertContained(layout, layout.registryPath);
+async function pathIsAbsent(layout: ArchivistLayout, path: string): Promise<boolean> {
+	assertContained(layout, path);
 	try {
-		await lstat(layout.registryPath);
+		await lstat(path);
 		return false;
 	} catch (error) {
-		if (!hasCode(error, "ENOENT")) throw error;
+		if (hasCode(error, "ENOENT")) return true;
+		throw error;
 	}
+}
+
+async function corpusIsFresh(layout: ArchivistLayout): Promise<boolean> {
+	for (const registryArtifact of [
+		layout.registryPath,
+		`${layout.registryPath}-wal`,
+		`${layout.registryPath}-shm`,
+		`${layout.registryPath}-journal`,
+	]) {
+		if (!(await pathIsAbsent(layout, registryArtifact))) return false;
+	}
+
+	assertContained(layout, layout.sourcesDir);
+	if ((await readdir(layout.sourcesDir)).length > 0) return false;
 
 	assertContained(layout, layout.lanceDbDir);
 	return (await readdir(layout.lanceDbDir)).length === 0;

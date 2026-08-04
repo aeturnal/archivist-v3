@@ -33,10 +33,12 @@ const safeEventTypes = new Set([
 	"evidence_read",
 	"answer_submitted",
 	"answer_validated",
+	"answer_validation_failed",
 	"answer_rejected",
 	"answer_completed",
 	"query_completed",
 	"query_failed",
+	"final_status",
 ]);
 
 const safeDetails = new Set([

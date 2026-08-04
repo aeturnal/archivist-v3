@@ -42,6 +42,7 @@ export interface TrustedIssuedEvidence {
 
 interface RunState {
 	budget: QueryRunBudget;
+	readonly startedAtMs: number;
 	readonly issued: Map<EvidenceId, TrustedIssuedEvidence>;
 }
 
@@ -182,8 +183,17 @@ export class RunEvidenceStore {
 	begin(question: string, nowMs: number): StartedQueryRun {
 		const queryRunId = `run_${randomUUID()}` as QueryRunId;
 		const budget = this.#policy.begin(question, nowMs);
-		this.#runs.set(queryRunId, { budget, issued: new Map() });
+		this.#runs.set(queryRunId, { budget, startedAtMs: nowMs, issued: new Map() });
 		return { queryRunId, budget: copyBudget(budget) };
+	}
+
+	elapsedMs(queryRunId: QueryRunId, nowMs = Date.now()): number {
+		const run = this.#runs.get(queryRunId);
+		if (!run) {
+			throw stableError("ARCHIVIST_QUERY_RUN_UNKNOWN", "The query run is not active.");
+		}
+		assertAmount(nowMs);
+		return Math.max(0, nowMs - run.startedAtMs);
 	}
 
 	assertDeadline(queryRunId: QueryRunId, nowMs = Date.now()): void {

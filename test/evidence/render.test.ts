@@ -1,12 +1,34 @@
 import { expect, it } from "vitest";
 import type { Citation } from "../../src/domain/contracts.js";
-import { resolveCitation } from "../../src/evidence/render.js";
+import type { ValidatedAnswer } from "../../src/evidence/citations.js";
+import { renderAnswer, resolveCitation } from "../../src/evidence/render.js";
 
 function citation(quote: string, occurrence?: number): Citation {
 	return occurrence === undefined
 		? { evidenceId: "ev_a", quote }
 		: { evidenceId: "ev_a", quote, occurrence };
 }
+
+it.each([
+	["grounded", "Answer\n\nLimitations:\n- This answer is limited to claims supported by the cited corpus evidence."],
+	["partial", "Answer\n\nLimitations:\n- Some parts of the question were not supported by the available corpus evidence."],
+	["weak_evidence", "Answer\n\nLimitations:\n- The available corpus evidence is weak; treat this answer with caution."],
+	["no_evidence", "No evidence was found in the corpus."],
+	["retrieval_error", "The corpus retrieval could not be completed."],
+] as const)("never renders submitted heading or limitation prose for %s", (status, expected) => {
+	const answer: ValidatedAnswer = {
+		status,
+		sections: [{
+			heading: `SMUGGLED_${status}_HEADING says a planet is inhabited.`,
+			claims: [],
+		}],
+		limitations: [`SMUGGLED_${status}_LIMITATION says a planet is inhabited.`],
+	};
+
+	const rendered = renderAnswer(answer);
+	expect(rendered).toBe(expected);
+	expect(rendered).not.toMatch(/SMUGGLED|planet is inhabited/);
+});
 
 it("escapes regex metacharacters while resolving the selected occurrence", () => {
 	const quote = ".+? [a-z] (test) $^|\\";

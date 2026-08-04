@@ -17,8 +17,9 @@ import type { RunEvidenceStore } from "./run-store.js";
 import { renderAnswer } from "./render.js";
 
 export interface AnswerPublicationServiceDependencies {
-	readonly evidence: Pick<RunEvidenceStore, "assertDeadline" | "getIssued">;
+	readonly evidence: Pick<RunEvidenceStore, "assertDeadline" | "elapsedMs" | "getIssued">;
 	readonly traces: Pick<ProcessTraceStore, "get" | "append" | "finish">;
+	readonly now?: () => number;
 }
 
 export interface AnswerSubmission {
@@ -47,13 +48,19 @@ function maximumElapsed(trace: ProcessTrace): number {
 	);
 }
 
-function elapsedValues(trace: ProcessTrace): () => number {
-	const base = maximumElapsed(trace);
-	const startedAt = Date.now();
-	let localElapsed = 0;
-	return () => {
-		localElapsed = Math.max(localElapsed, Date.now() - startedAt, 0);
-		return base + localElapsed;
+function elapsedValues(
+	dependencies: AnswerPublicationServiceDependencies,
+	queryRunId: QueryRunId,
+	trace: ProcessTrace,
+	now: () => number,
+): (nowMs?: number) => number {
+	let elapsedMs = maximumElapsed(trace);
+	return (nowMs = now()) => {
+		elapsedMs = Math.max(
+			elapsedMs,
+			dependencies.evidence.elapsedMs(queryRunId, nowMs),
+		);
+		return elapsedMs;
 	};
 }
 
@@ -142,9 +149,10 @@ function issuedEvidence(
 function assertPublicationDeadline(
 	dependencies: AnswerPublicationServiceDependencies,
 	queryRunId: QueryRunId,
+	nowMs: number,
 ): void {
 	try {
-		dependencies.evidence.assertDeadline(queryRunId);
+		dependencies.evidence.assertDeadline(queryRunId, nowMs);
 	} catch (cause) {
 		if (
 			typeof cause !== "object" ||
@@ -158,7 +166,10 @@ function assertPublicationDeadline(
 		if (trace !== undefined && trace.status === undefined) {
 			dependencies.traces.finish(queryRunId, "weak_evidence", {
 				type: "query_failed",
-				elapsedMs: maximumElapsed(trace),
+				elapsedMs: Math.max(
+					maximumElapsed(trace),
+					dependencies.evidence.elapsedMs(queryRunId, nowMs),
+				),
 				code: deadlineFailure.code,
 				details: {},
 			});
@@ -185,6 +196,10 @@ function validationError(
 export class AnswerPublicationService {
 	constructor(private readonly dependencies: AnswerPublicationServiceDependencies) {}
 
+	private now(): number {
+		return this.dependencies.now?.() ?? Date.now();
+	}
+
 	async submit(input: AnswerSubmission): Promise<PublishedAnswer> {
 		const trace = this.dependencies.traces.get(input.queryRunId);
 		if (trace === undefined) {
@@ -199,9 +214,14 @@ export class AnswerPublicationService {
 				"This query run no longer accepts answer submissions.",
 			);
 		}
-		assertPublicationDeadline(this.dependencies, input.queryRunId);
+		assertPublicationDeadline(this.dependencies, input.queryRunId, this.now());
 
-		const nextElapsed = elapsedValues(trace);
+		const nextElapsed = elapsedValues(
+			this.dependencies,
+			input.queryRunId,
+			trace,
+			() => this.now(),
+		);
 		this.dependencies.traces.append(input.queryRunId, {
 			type: "answer_submitted",
 			elapsedMs: nextElapsed(),
@@ -274,15 +294,16 @@ export class AnswerPublicationService {
 			);
 		}
 
-		assertPublicationDeadline(this.dependencies, input.queryRunId);
+		const acceptedAt = this.now();
+		assertPublicationDeadline(this.dependencies, input.queryRunId, acceptedAt);
 		this.dependencies.traces.append(input.queryRunId, {
 			type: "answer_validated",
-			elapsedMs: nextElapsed(),
+			elapsedMs: nextElapsed(acceptedAt),
 			details: {},
 		});
 		this.dependencies.traces.finish(input.queryRunId, validated.value.status, {
 			type: "final_status",
-			elapsedMs: nextElapsed(),
+			elapsedMs: nextElapsed(acceptedAt),
 			details: { status: validated.value.status },
 		});
 		return published(validated.value);

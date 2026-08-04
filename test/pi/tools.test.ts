@@ -22,6 +22,17 @@ function createDeferred<T>() {
 	return { promise, resolve: resolve!, reject: reject! };
 }
 
+class DeferredFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
+	readonly entered = createDeferred<void>();
+	readonly release = createDeferred<void>();
+
+	override async embed(texts: readonly string[]): Promise<Float32Array[]> {
+		this.entered.resolve();
+		await this.release.promise;
+		return super.embed(texts);
+	}
+}
+
 it("exposes exactly seven archivist tools and only validates final submissions", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
@@ -383,6 +394,82 @@ it("returns canceled nonterminal when awaited work resolves after abort for repr
 		});
 		expect(cancelled).not.toHaveProperty("terminate");
 	}
+});
+
+it("terminally closes a real completed search when abort is observed after it returns", async () => {
+	const embeddings = new DeferredFakeEmbeddingProvider();
+	const app = await makeOfflineContainer({ embeddings });
+	const begin = vi.spyOn(app.evidence, "begin");
+	const tools = createArchivistTools(app);
+	const controller = new AbortController();
+
+	const pending = executeTool(
+		tools,
+		"search_corpus",
+		{ question: "private cancelled question" },
+		controller.signal,
+	);
+	await embeddings.entered.promise;
+	const run = begin.mock.results[0]?.value;
+	if (run === undefined) throw new Error("Expected the real search to begin a run.");
+	controller.abort();
+	embeddings.release.resolve();
+	const cancelled = await pending;
+
+	expect(cancelled.details).toEqual({
+		kind: "error",
+		code: "ARCHIVIST_TOOL_CANCELLED",
+	});
+	expect(cancelled).not.toHaveProperty("terminate");
+	expect(JSON.stringify(cancelled)).not.toContain(run.queryRunId);
+	expect(JSON.stringify(cancelled)).not.toContain("private cancelled question");
+	const terminal = app.traces.get(run.queryRunId);
+	expect(terminal?.status).toBe("weak_evidence");
+	expect(terminal?.events.at(-1)).toMatchObject({
+		type: "query_failed",
+		code: "ARCHIVIST_TOOL_CANCELLED",
+		details: {},
+	});
+	expect(() => app.traces.finish(run.queryRunId, "weak_evidence", {
+		type: "query_failed",
+		elapsedMs: 999_999,
+		code: "ARCHIVIST_TOOL_CANCELLED",
+		details: {},
+	})).toThrow(expect.objectContaining({ code: "ARCHIVIST_TRACE_FINISHED" }));
+	expect(app.traces.get(run.queryRunId)).toEqual(terminal);
+});
+
+it("leaves an already-terminal trace unchanged on post-search cancellation", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const run = app.evidence.begin("private terminal question", Date.now());
+	app.traces.start(run.queryRunId, "private terminal question");
+	app.traces.finish(run.queryRunId, "no_evidence", {
+		type: "final_status",
+		elapsedMs: 1,
+		details: { status: "no_evidence" },
+	});
+	const terminal = app.traces.get(run.queryRunId);
+	const controller = new AbortController();
+	app.search.search = async () => {
+		controller.abort();
+		return { kind: "success", queryRunId: run.queryRunId, results: [] };
+	};
+
+	const cancelled = await executeTool(
+		createArchivistTools(app),
+		"search_corpus",
+		{ question: "cancel after return" },
+		controller.signal,
+	);
+
+	expect(cancelled.details).toEqual({
+		kind: "error",
+		code: "ARCHIVIST_TOOL_CANCELLED",
+	});
+	expect(JSON.stringify(cancelled)).not.toContain(run.queryRunId);
+	expect(app.traces.get(run.queryRunId)).toEqual(terminal);
 });
 
 it("rejects pre-aborted calls for all tools without service access", async () => {

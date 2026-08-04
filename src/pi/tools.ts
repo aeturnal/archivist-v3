@@ -8,6 +8,7 @@ import {
 	EvidenceReadRequestSchema,
 	ImportRequestSchema,
 	SearchRequestSchema,
+	type QueryRunId,
 } from "../domain/contracts.js";
 
 export type CustomTool = ToolDefinition;
@@ -121,6 +122,45 @@ function cancelled(signal: AbortSignal | undefined) {
 		: undefined;
 }
 
+function finishCancelledSearch(
+	container: ArchivistContainer,
+	queryRunId: QueryRunId,
+): void {
+	const trace = container.traces.get(queryRunId);
+	if (trace === undefined || trace.status !== undefined) return;
+	let elapsedMs: number;
+	try {
+		elapsedMs = Math.max(
+			container.evidence.elapsedMs(queryRunId),
+			...trace.events.map((event) => event.elapsedMs),
+		);
+	} catch (cause) {
+		if (
+			typeof cause === "object" &&
+			cause !== null &&
+			"code" in cause &&
+			cause.code === "ARCHIVIST_QUERY_RUN_UNKNOWN"
+		) return;
+		throw cause;
+	}
+	try {
+		container.traces.finish(queryRunId, "weak_evidence", {
+			type: "query_failed",
+			elapsedMs,
+			code: "ARCHIVIST_TOOL_CANCELLED",
+			details: {},
+		});
+	} catch (cause) {
+		if (
+			typeof cause === "object" &&
+			cause !== null &&
+			"code" in cause &&
+			cause.code === "ARCHIVIST_TRACE_FINISHED"
+		) return;
+		throw cause;
+	}
+}
+
 export function createArchivistTools(
 	container: ArchivistContainer,
 	searchGate?: SearchTurnGateLike,
@@ -212,7 +252,10 @@ export function createArchivistTools(
 				try {
 					const searched = await container.search.search(params.question);
 					const stoppedAfterCall = cancelled(signal);
-					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
+					if (stoppedAfterCall !== undefined) {
+						finishCancelledSearch(container, searched.queryRunId);
+						return stoppedAfterCall;
+					}
 					if (searched.kind === "retrieval_error") {
 						return result(
 							"Corpus retrieval failed. Submit a claim-free retrieval_error answer now.",

@@ -43,6 +43,26 @@ it("creates, appends, gets, finishes, and renders events in order", () => {
 	expect(rendered).toContain("grounded");
 });
 
+it("renders validation failures and final status as safe event types", () => {
+	const traces = new ProcessTraceStore();
+	traces.append("run_safe_events", {
+		type: "answer_validation_failed",
+		elapsedMs: 3,
+		code: "ARCHIVIST_ANSWER_INVALID",
+		details: {},
+	});
+	traces.finish("run_safe_events", "grounded", {
+		type: "final_status",
+		elapsedMs: 4,
+		details: { status: "private-unrendered-string" },
+	});
+
+	const rendered = traces.render("run_safe_events");
+	expect(rendered).toContain("answer_validation_failed elapsedMs=3");
+	expect(rendered).toContain("final_status elapsedMs=4");
+	expect(rendered).not.toContain("private-unrendered-string");
+});
+
 it("preserves append-first history when start records a private question", () => {
 	const traces = new ProcessTraceStore();
 	traces.append("run_append", {

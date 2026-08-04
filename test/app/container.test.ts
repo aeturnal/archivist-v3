@@ -143,6 +143,49 @@ it("fails closed when a Lance artifact exists without a profile", async () => {
 	expect(await startupFailure(layout.home)).toStrictEqual(FINGERPRINT_MISMATCH);
 });
 
+it("fails closed when any managed source entry exists without a profile", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(join(layout.sourcesDir, "existing-source"), "artifact", {
+		mode: 0o600,
+	});
+
+	expect(await startupFailure(layout.home)).toStrictEqual(FINGERPRINT_MISMATCH);
+});
+
+it.each(["-wal", "-shm", "-journal"])(
+	"fails closed when the registry%s SQLite artifact exists without a profile",
+	async (suffix) => {
+		const layout = await temporaryLayout();
+		await writeFile(`${layout.registryPath}${suffix}`, "artifact", { mode: 0o600 });
+
+		expect(await startupFailure(layout.home)).toStrictEqual(FINGERPRINT_MISMATCH);
+	},
+);
+
+it("atomically converges concurrent fresh container starts on one verified profile", async () => {
+	const layout = await temporaryLayout();
+	const starts = await Promise.allSettled([
+		createArchivistContainer({
+			home: layout.home,
+			embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+		}),
+		createArchivistContainer({
+			home: layout.home,
+			embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+		}),
+	]);
+	const fulfilled = starts.filter(
+		(result): result is PromiseFulfilledResult<Awaited<ReturnType<typeof createArchivistContainer>>> =>
+			result.status === "fulfilled",
+	);
+	try {
+		expect(fulfilled).toHaveLength(2);
+		expect(await readFile(layout.profilePath, "utf8")).toBe(EXPECTED_PROFILE);
+	} finally {
+		await Promise.all(fulfilled.map(({ value }) => value.dispose()));
+	}
+});
+
 it.skipIf(process.platform === "win32")(
 	"rejects a profile symlink without exposing either path",
 	async () => {

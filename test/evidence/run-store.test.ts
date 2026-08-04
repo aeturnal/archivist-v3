@@ -160,19 +160,25 @@ it("rejects deadline before exhausted evidence budgets and leaves rejected reads
 	});
 });
 
-it("authoritatively asserts a run deadline by query run ID", () => {
+it("authoritatively reports elapsed time and asserts a run deadline by query run ID", () => {
 	const store = new RunEvidenceStore();
-	const run = store.begin("one", 10);
+	const run = store.begin("private question", 10);
 
+	expect(store.elapsedMs(run.queryRunId, 9)).toBe(0);
+	expect(store.elapsedMs(run.queryRunId, 110)).toBe(100);
+	expect(store.elapsedMs(run.queryRunId, 10 + QUERY_LIMITS.deadlineMs + 1)).toBe(
+		QUERY_LIMITS.deadlineMs + 1,
+	);
 	expect(() => store.assertDeadline(run.queryRunId, 10 + QUERY_LIMITS.deadlineMs)).not.toThrow();
 	expectCode(
 		() => store.assertDeadline(run.queryRunId, 10 + QUERY_LIMITS.deadlineMs + 1),
 		"ARCHIVIST_QUERY_DEADLINE_EXCEEDED",
 	);
 	expectCode(
-		() => store.assertDeadline("run_unknown", 10),
+		() => store.elapsedMs("run_unknown", 10),
 		"ARCHIVIST_QUERY_RUN_UNKNOWN",
 	);
+	expect(JSON.stringify(store.elapsedMs(run.queryRunId, 110))).not.toContain("private question");
 });
 
 it("rejects unknown runs and evidence IDs without exposing text", async () => {

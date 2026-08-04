@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { QUERY_LIMITS, type GroundedAnswer, type QueryRunId } from "../../src/domain/contracts.js";
+import { AnswerPublicationService } from "../../src/evidence/publication.js";
 import { makeOfflinePublicationServices, importGuide } from "../helpers.js";
 
 function answer(
@@ -19,9 +20,9 @@ it("records accepted submission before returning application-rendered citations"
 	if (evidence === undefined) throw new Error("Expected issued evidence.");
 	const published = await app.answers.submit({
 		queryRunId: search.queryRunId,
-		answer: answer("grounded", [], [
+		answer: answer("grounded", ["SMUGGLED_GROUNDED_LIMITATION says Mars is inhabited."], [
 			{
-				heading: "Answer",
+				heading: "SMUGGLED_GROUNDED_HEADING says Mars is inhabited.",
 				claims: [
 					{
 						text: "Exact source sentence.",
@@ -34,7 +35,12 @@ it("records accepted submission before returning application-rendered citations"
 		]),
 	});
 
+	expect(published.rendered).toContain("Answer\nExact source sentence.");
 	expect(published.rendered).toContain("Source: guide.md, lines 2-2");
+	expect(published.rendered).toContain(
+		"This answer is limited to claims supported by the cited corpus evidence.",
+	);
+	expect(published.rendered).not.toMatch(/SMUGGLED_GROUNDED|Mars is inhabited/);
 	const events = app.traces.get(search.queryRunId)?.events;
 	expect(events?.slice(-3).map((event) => event.type)).toEqual([
 		"answer_submitted",
@@ -64,19 +70,26 @@ it("keeps one invalid submission open for a corrected answer", async () => {
 	await expect(app.answers.submit({ queryRunId: search.queryRunId, answer: invalid })).rejects.toMatchObject({
 		code: "ARCHIVIST_CITATION_QUOTE_INVALID",
 	});
-	await expect(
-		app.answers.submit({
-			queryRunId: search.queryRunId,
-			answer: answer("partial", ["Only one source was found."], [
-				{
-					heading: "Answer",
-					claims: [{ text: "Exact source sentence.", citations: [{ evidenceId: evidence.evidenceId, quote: "Exact source sentence." }] }],
-				},
-			]),
-		}),
-	).resolves.toMatchObject({ status: "partial", rendered: expect.stringContaining("Only one source was found.") });
+	const corrected = await app.answers.submit({
+		queryRunId: search.queryRunId,
+		answer: answer("partial", ["SMUGGLED_PARTIAL_LIMITATION says Venus is inhabited."], [
+			{
+				heading: "SMUGGLED_PARTIAL_HEADING says Venus is inhabited.",
+				claims: [{ text: "Exact source sentence.", citations: [{ evidenceId: evidence.evidenceId, quote: "Exact source sentence." }] }],
+			},
+		]),
+	});
+	expect(corrected).toMatchObject({
+		status: "partial",
+		rendered: expect.stringContaining(
+			"Some parts of the question were not supported by the available corpus evidence.",
+		),
+	});
+	expect(corrected.rendered).not.toMatch(/SMUGGLED_PARTIAL|Venus is inhabited/);
 
 	const trace = app.traces.get(search.queryRunId);
+	const renderedTrace = app.traces.render(search.queryRunId);
+	expect(renderedTrace).not.toMatch(/SMUGGLED_PARTIAL|Venus is inhabited/);
 	expect(trace?.events.map((event) => event.type)).toEqual([
 		"search_completed",
 		"answer_submitted",
@@ -160,10 +173,10 @@ it("allows only no_evidence for a successful search with zero issued evidence", 
 	await expect(
 		emptyApp.answers.submit({
 			queryRunId: empty.queryRunId,
-			answer: answer("no_evidence", ["No matching source was found."], []),
+			answer: answer("no_evidence", ["SMUGGLED_NO_EVIDENCE says Jupiter is inhabited."], []),
 		}),
 	).resolves.toMatchObject({
-		rendered: "No evidence was found in the corpus.\n\nLimitations:\n- No matching source was found.",
+		rendered: "No evidence was found in the corpus.",
 	});
 
 	const populatedApp = await makeOfflinePublicationServices();
@@ -194,11 +207,11 @@ it("publishes a claim-free deterministic retrieval failure from the failed-searc
 	await expect(
 		app.answers.submit({
 			queryRunId: run.queryRunId,
-			answer: answer("retrieval_error", ["Try again later."], []),
+			answer: answer("retrieval_error", ["SMUGGLED_RETRIEVAL says Saturn is inhabited."], []),
 		}),
 	).resolves.toMatchObject({
 		status: "retrieval_error",
-		rendered: "The corpus retrieval could not be completed.\n\nLimitations:\n- Try again later.",
+		rendered: "The corpus retrieval could not be completed.",
 	});
 	expect(app.traces.get(run.queryRunId)?.events.map((event) => event.type)).toEqual([
 		"search_failed",
@@ -234,6 +247,7 @@ it("closes an expired run at publication entry before appending a submission", a
 		"query_failed",
 	]);
 	expect(trace?.events.at(-1)).toMatchObject({
+		elapsedMs: QUERY_LIMITS.deadlineMs + 1,
 		code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED",
 		details: {},
 	});
@@ -248,7 +262,7 @@ it("rechecks the deadline immediately before validated final acceptance", async 
 		elapsedMs: 1,
 		details: { evidenceCount: 0 },
 	});
-	const times = [0, 0, 0, QUERY_LIMITS.deadlineMs + 1];
+	const times = [0, 0, QUERY_LIMITS.deadlineMs + 1];
 	const now = vi.spyOn(Date, "now").mockImplementation(
 		() => times.shift() ?? QUERY_LIMITS.deadlineMs + 1,
 	);
@@ -270,10 +284,44 @@ it("rechecks the deadline immediately before validated final acceptance", async 
 		"query_failed",
 	]);
 	expect(trace?.events.at(-1)).toMatchObject({
+		elapsedMs: QUERY_LIMITS.deadlineMs + 1,
 		code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED",
 		details: {},
 	});
+	expect(trace?.events.every((event, index, events) =>
+		index === 0 || event.elapsedMs >= events[index - 1]!.elapsedMs,
+	)).toBe(true);
 	expect(trace?.events.some((event) => event.type === "answer_validated")).toBe(false);
+});
+
+it("uses one query-relative acceptance time for final events at the 120 second boundary", async () => {
+	const app = await makeOfflinePublicationServices();
+	const run = app.evidence.begin("private question", 0);
+	app.traces.start(run.queryRunId, "private question");
+	app.traces.append(run.queryRunId, {
+		type: "search_completed",
+		elapsedMs: 1,
+		details: { evidenceCount: 0 },
+	});
+	const times = [10, 20, QUERY_LIMITS.deadlineMs];
+	const answers = new AnswerPublicationService({
+		evidence: app.evidence,
+		traces: app.traces,
+		now: () => times.shift() ?? QUERY_LIMITS.deadlineMs + 1,
+	});
+
+	await answers.submit({
+		queryRunId: run.queryRunId,
+		answer: answer("no_evidence", ["SMUGGLED_LIMITATION"], []),
+	});
+
+	expect(times).toEqual([]);
+	expect(app.traces.get(run.queryRunId)?.events.map((event) => event.elapsedMs)).toEqual([
+		1,
+		20,
+		QUERY_LIMITS.deadlineMs,
+		QUERY_LIMITS.deadlineMs,
+	]);
 });
 
 it("renders every validated citation with application line coordinates and visible limitations", async () => {
@@ -286,9 +334,9 @@ it("renders every validated citation with application line coordinates and visib
 	const evidence = search.results[0];
 	const published = await app.answers.submit({
 		queryRunId: search.queryRunId,
-		answer: answer("weak_evidence", ["The corpus may be incomplete."], [
+		answer: answer("weak_evidence", ["SMUGGLED_WEAK_LIMITATION says Mercury is inhabited."], [
 			{
-				heading: "Findings",
+				heading: "SMUGGLED_WEAK_HEADING says Mercury is inhabited.",
 				claims: [
 					{
 						text: "Both source sentences are present.",
@@ -303,14 +351,15 @@ it("renders every validated citation with application line coordinates and visib
 	});
 
 	expect(published.rendered).toBe([
-		"Findings",
+		"Answer",
 		"Both source sentences are present.",
 		"Source: guide.md, lines 2-2",
 		"Source: guide.md, lines 3-3",
 		"",
 		"Limitations:",
-		"- The corpus may be incomplete.",
+		"- The available corpus evidence is weak; treat this answer with caution.",
 	].join("\n"));
+	expect(published.rendered).not.toMatch(/SMUGGLED_WEAK|Mercury is inhabited/);
 	expect(published.rendered).not.toContain(evidence.text);
 	expect(published.rendered).not.toContain("offset");
 });
