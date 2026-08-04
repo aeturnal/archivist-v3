@@ -80,6 +80,7 @@ it("exposes only the exact managed paths", async () => {
 		lanceDbDir: join(home, "data", "corpora", "default", "lancedb"),
 		piAuth: join(home, "pi", "auth.json"),
 		piModels: join(home, "pi", "models.json"),
+		piSettings: join(home, "pi", "settings.json"),
 		sessionsDir: join(home, "pi", "sessions"),
 	});
 	expect(Object.values(layout).join("\n")).not.toContain(".pi/agent");

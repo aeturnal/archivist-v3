@@ -1,4 +1,4 @@
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type {
 	AgentSession,
@@ -247,12 +247,8 @@ it("uses isolated managers, literal resources, explicit model/thinking, and exac
 		sessionCreates.push(args);
 		return originalSessionCreate(...args);
 	});
-	const originalSettingsCreate = SettingsManager.create.bind(SettingsManager);
-	const settingsCreates: unknown[][] = [];
-	vi.spyOn(SettingsManager, "create").mockImplementation((...args) => {
-		settingsCreates.push(args);
-		return originalSettingsCreate(...args);
-	});
+	const settingsCreates = vi.spyOn(SettingsManager, "create");
+	const settingsInMemory = vi.spyOn(SettingsManager, "inMemory");
 	vi.spyOn(ModelRuntime.prototype, "getAvailable").mockRejectedValue(
 		new Error("getAvailable must not be called"),
 	);
@@ -265,11 +261,11 @@ it("uses isolated managers, literal resources, explicit model/thinking, and exac
 			allowModelNetwork: false,
 		}]);
 		expect(sessionCreates).toEqual([[app.layout.home, app.layout.sessionsDir]]);
-		expect(settingsCreates).toEqual([[
-			app.layout.home,
-			dirname(app.layout.piAuth),
-			{ projectTrusted: false },
-		]]);
+		expect(settingsCreates).not.toHaveBeenCalled();
+		expect(settingsInMemory).toHaveBeenCalledWith({}, {
+			projectTrusted: false,
+		});
+		expect(runtime.services.settingsManager.isProjectTrusted()).toBe(false);
 		expect(runtime.cwd).toBe(app.layout.home);
 		expect(runtime.services.agentDir).toBe(dirname(app.layout.piAuth));
 		expect(runtime.services.modelRuntime).toBe(runtime.session.modelRuntime);
@@ -292,12 +288,12 @@ it("uses isolated managers, literal resources, explicit model/thinking, and exac
 
 it("uses only complete isolated global defaults when selection is omitted", async () => {
 	const app = await appWithCredential();
-	const piDir = dirname(app.layout.piAuth);
-	await writeFile(resolve(piDir, "settings.json"), JSON.stringify({
+	await writeFile(app.layout.piSettings, JSON.stringify({
 		defaultProvider: "openai",
 		defaultModel: "gpt-5",
 		defaultThinkingLevel: "medium",
-	}));
+		theme: "dark",
+	}), { mode: 0o600 });
 	await mkdir(resolve(app.layout.home, ".pi"));
 	await writeFile(resolve(app.layout.home, ".pi", "settings.json"), JSON.stringify({
 		defaultProvider: "foreign",
@@ -309,6 +305,13 @@ it("uses only complete isolated global defaults when selection is omitted", asyn
 	try {
 		expect(runtime.session.model).toMatchObject({ provider: "openai", id: "gpt-5" });
 		expect(runtime.session.thinkingLevel).toBe("medium");
+		expect(runtime.services.settingsManager.getGlobalSettings()).toMatchObject({
+			defaultProvider: "openai",
+			defaultModel: "gpt-5",
+			defaultThinkingLevel: "medium",
+			theme: "dark",
+		});
+		expect(runtime.services.settingsManager.getProjectSettings()).toEqual({});
 	} finally {
 		await runtime.dispose();
 	}
@@ -322,6 +325,73 @@ it("rejects incomplete isolated global defaults but retains an explicit selectio
 
 	const runtime = await createArchivistRuntime(app, selection);
 	await runtime.dispose();
+});
+
+async function expectSettingsFailureBeforeRuntime(
+	app: ArchivistContainer,
+	secret: string,
+): Promise<void> {
+	const modelCreate = vi.spyOn(ModelRuntime, "create");
+	const failure = await createArchivistRuntime(app, selection).catch((error) => error);
+	expect(failure).toEqual({
+		code: "ARCHIVIST_PI_SETTINGS_INVALID",
+		message: "The isolated Pi settings are invalid.",
+	});
+	expect(JSON.stringify(failure)).not.toContain(secret);
+	expect(JSON.stringify(failure)).not.toContain(app.layout.home);
+	expect(modelCreate).not.toHaveBeenCalled();
+	expect(createAgentSessionRuntime).not.toHaveBeenCalled();
+}
+
+it.skipIf(process.platform === "win32")(
+	"rejects isolated settings symlinked to a normal ambient .pi settings file",
+	async () => {
+		const app = await appWithCredential();
+		const ambientPi = resolve(app.layout.home, "..", "ambient-home", ".pi");
+		await mkdir(ambientPi, { recursive: true });
+		const target = resolve(ambientPi, "settings.json");
+		await writeFile(target, '{"defaultProvider":"symlink-secret"}', { mode: 0o600 });
+		await symlink(target, app.layout.piSettings);
+
+		await expectSettingsFailureBeforeRuntime(app, "symlink-secret");
+	},
+);
+
+it.skipIf(process.platform === "win32")(
+	"rejects isolated settings whose mode is not exactly 0600",
+	async () => {
+		const app = await appWithCredential();
+		await writeFile(app.layout.piSettings, "{}", { mode: 0o600 });
+		await chmod(app.layout.piSettings, 0o640);
+
+		await expectSettingsFailureBeforeRuntime(app, "mode-secret");
+	},
+);
+
+it("rejects a nonregular isolated settings path", async () => {
+	const app = await appWithCredential();
+	await mkdir(app.layout.piSettings);
+
+	await expectSettingsFailureBeforeRuntime(app, "nonregular-secret");
+});
+
+it.each([
+	["malformed JSON", Buffer.from('{"private":"malformed-secret"', "utf8"), "malformed-secret"],
+	["invalid UTF-8", Buffer.from([0x7b, 0x22, 0x78, 0x22, 0x3a, 0xff, 0x7d]), "invalid-utf8-secret"],
+] as const)("rejects %s in isolated settings", async (_label, bytes, secret) => {
+	const app = await appWithCredential();
+	await writeFile(app.layout.piSettings, bytes, { mode: 0o600 });
+
+	await expectSettingsFailureBeforeRuntime(app, secret);
+});
+
+it("rejects an oversized isolated settings file", async () => {
+	const app = await appWithCredential();
+	await writeFile(app.layout.piSettings, Buffer.alloc(1_048_577, 0x20), {
+		mode: 0o600,
+	});
+
+	await expectSettingsFailureBeforeRuntime(app, "oversized-secret");
 });
 
 it("rejects ambient-only and wrong-provider authentication without exposing selection data", async () => {

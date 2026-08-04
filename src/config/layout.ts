@@ -11,6 +11,7 @@ export interface ArchivistLayout {
 	readonly lanceDbDir: string;
 	readonly piAuth: string;
 	readonly piModels: string;
+	readonly piSettings: string;
 	readonly sessionsDir: string;
 }
 
@@ -195,6 +196,7 @@ export async function createLayout(home: string): Promise<ArchivistLayout> {
 		),
 		piAuth: assertContained(base, join(base.home, "pi", "auth.json")),
 		piModels: assertContained(base, join(base.home, "pi", "models.json")),
+		piSettings: assertContained(base, join(base.home, "pi", "settings.json")),
 		sessionsDir: assertContained(base, join(base.home, "pi", "sessions")),
 	};
 	physicalHomes.set(layout, physicalHome);

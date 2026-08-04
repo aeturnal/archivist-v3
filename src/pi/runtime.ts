@@ -6,7 +6,6 @@ import {
 	ModelRuntime,
 	readStoredCredential,
 	SessionManager,
-	SettingsManager,
 	type AgentSession,
 	type AgentSessionEvent,
 	type AgentSessionRuntime,
@@ -18,6 +17,7 @@ import { assertContained } from "../config/layout.js";
 import type { QueryRunId, StableError } from "../domain/contracts.js";
 import { createArchivistResourceLoader } from "./resources.js";
 import { SearchTurnGate } from "./search-turn-gate.js";
+import { createIsolatedPiSettingsManager } from "./isolated-config.js";
 import { createArchivistTools } from "./tools.js";
 
 export interface RuntimeSelection {
@@ -427,9 +427,7 @@ export async function createArchivistRuntime(
 	selection?: RuntimeSelection,
 ): Promise<AgentSessionRuntime> {
 	const piDir = dirname(container.layout.piAuth);
-	const settingsManager = SettingsManager.create(container.layout.home, piDir, {
-		projectTrusted: false,
-	});
+	const settingsManager = await createIsolatedPiSettingsManager(container.layout);
 	const resolvedSelection: unknown = selection ?? {
 		provider: settingsManager.getDefaultProvider(),
 		modelId: settingsManager.getDefaultModel(),
