@@ -129,11 +129,13 @@ export class IsolatedCredentialStore {
 	}
 
 	async list(): Promise<readonly CredentialInfo[]> {
-		return [...this.credentials]
-			.map(([providerId, credential]) => ({ providerId, type: credential.type }))
-			.sort((left, right) => (
-				left.providerId < right.providerId ? -1 : left.providerId > right.providerId ? 1 : 0
-			));
+		return Object.freeze(
+			[...this.credentials]
+				.map(([providerId, credential]) => Object.freeze({ providerId, type: credential.type }))
+				.sort((left, right) => (
+					left.providerId < right.providerId ? -1 : left.providerId > right.providerId ? 1 : 0
+				)),
+		);
 	}
 
 	async hasUsableCredential(providerId: string): Promise<boolean> {

@@ -72,6 +72,8 @@ it("lists independent providers as sorted metadata without credential values", a
 		{ providerId: "openai", type: "api_key" },
 		{ providerId: "openai-codex", type: "oauth" },
 	]);
+	expect(Object.isFrozen(listed)).toBe(true);
+	expect(Object.isFrozen(listed[0])).toBe(true);
 	const serialized = JSON.stringify(listed);
 	expect(serialized).not.toContain("sk-isolated");
 	expect(serialized).not.toContain("access-token");
