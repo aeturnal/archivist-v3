@@ -17,6 +17,9 @@ import {
 
 type SearchApp = Awaited<ReturnType<typeof makeOfflineSearchService>>;
 type FailureBoundary = "embed" | "fingerprint" | "search" | "registry" | "trace";
+type MutableSearchServiceDependencies = {
+	-readonly [Dependency in keyof SearchServiceDependencies]?: SearchServiceDependencies[Dependency];
+};
 
 function retrievalFailure() {
 	return {
@@ -27,7 +30,7 @@ function retrievalFailure() {
 
 function serviceWith(
 	app: SearchApp,
-	overrides: Partial<SearchServiceDependencies> = {},
+	overrides: MutableSearchServiceDependencies = {},
 ): SearchService {
 	return new SearchService({
 		registry: app.registry,
@@ -213,7 +216,9 @@ it.each(["embed", "fingerprint", "search", "registry", "trace"] as const)(
 		const app = await makeOfflineSearchService();
 		await importGuide(app, "# Guide\nSource sentence.");
 		const issues = issueCounter(app.evidence);
-		const dependencies: Partial<SearchServiceDependencies> = { evidence: issues.evidence };
+		const dependencies: MutableSearchServiceDependencies = {
+			evidence: issues.evidence,
+		};
 		switch (boundary) {
 			case "embed":
 				dependencies.embeddings = failAt(app.embeddings, "embed");
@@ -231,7 +236,12 @@ it.each(["embed", "fingerprint", "search", "registry", "trace"] as const)(
 				let failed = false;
 				dependencies.traces = {
 					start: app.traces.start.bind(app.traces),
-					append(queryRunId, input) {
+					append: (
+						queryRunId: Parameters<
+							SearchServiceDependencies["traces"]["append"]
+					>[0],
+						input: Parameters<SearchServiceDependencies["traces"]["append"]>[1],
+					): void => {
 						if (!failed) {
 							failed = true;
 							throw new Error("private injected trace failure");
@@ -447,7 +457,7 @@ it("makes one embedding, fingerprint, search, and active-registry call with the 
 	const app = await makeOfflineSearchService();
 	await importGuide(app, "# Guide\nSource sentence.");
 	const calls = {
-		embeddings: [] as readonly string[][],
+		embeddings: [] as string[][],
 		fingerprints: 0,
 		searches: [] as number[],
 		registries: 0,
