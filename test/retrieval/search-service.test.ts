@@ -165,11 +165,11 @@ it("filters inactive indexed hits before issuing evidence and preserves raw acti
 	const question = "active source sentence";
 	const [vector] = await app.embeddings.embed([question]);
 	if (vector === undefined) throw new Error("The fake provider returned no query vector.");
-	const [rawHits, activeVersionIds] = await Promise.all([
+	const [rawHits, activeSummaries] = await Promise.all([
 		app.index.search(vector, QUERY_LIMITS.candidates),
-		app.registry.listActiveVersionIds(),
+		app.registry.listActive(),
 	]);
-	const active = new Set(activeVersionIds);
+	const active = new Set(activeSummaries.map((summary) => summary.activeVersionId));
 	const expectedTexts = rawHits
 		.filter((hit) => active.has(hit.versionId))
 		.map((hit) => hit.text);
@@ -178,6 +178,10 @@ it("filters inactive indexed hits before issuing evidence and preserves raw acti
 	expect(rawHits.some((hit) => hit.versionId === "ver_inactive")).toBe(true);
 	expect(found.results.map((result) => result.text)).toEqual(expectedTexts);
 	expect(found.results.some((result) => result.text.length > 500)).toBe(true);
+	expect(found.results.map((result) => result.displayName)).toEqual([
+		"alpha.md",
+		"beta.md",
+	]);
 	expect(found.results).toHaveLength(2);
 	expect(JSON.stringify(found)).not.toContain("ver_inactive");
 });
@@ -230,7 +234,7 @@ it.each(["embed", "fingerprint", "search", "registry", "trace"] as const)(
 				dependencies.index = failAt(app.index, "search");
 				break;
 			case "registry":
-				dependencies.registry = failAt(app.registry, "listActiveVersionIds");
+				dependencies.registry = failAt(app.registry, "listActive");
 				break;
 			case "trace": {
 				let failed = false;
@@ -318,11 +322,13 @@ it.each([
 	]);
 });
 
-it("rejects malformed search hits and active IDs before issuing any evidence", async () => {
+it("rejects malformed search hits and active summaries before issuing any evidence", async () => {
 	const app = await makeOfflineSearchService();
 	const baseHit = await indexedHit(app);
+	const [activeSummary] = await app.registry.listActive();
+	if (activeSummary === undefined) throw new Error("Expected an active document summary.");
 	const registryReturning = (value: unknown): SearchServiceDependencies["registry"] => ({
-		listActiveVersionIds: async () => unsafe<readonly string[]>(value),
+		listActive: async () => unsafe<readonly typeof activeSummary[]>(value),
 	});
 	const cases: readonly {
 		readonly name: string;
@@ -340,10 +346,10 @@ it("rejects malformed search hits and active IDs before issuing any evidence", a
 				]),
 			},
 		},
-		{ name: "non-array active IDs", overrides: { registry: registryReturning({}) } },
+		{ name: "non-array active summaries", overrides: { registry: registryReturning({}) } },
 		{
-			name: "malformed active ID",
-			overrides: { registry: registryReturning([baseHit.versionId, 1]) },
+			name: "malformed active summary",
+			overrides: { registry: registryReturning([{ ...activeSummary, displayName: "" }]) },
 		},
 	];
 
@@ -480,9 +486,9 @@ it("makes one embedding, fingerprint, search, and active-registry call with the 
 		},
 	};
 	const registry: SearchServiceDependencies["registry"] = {
-		listActiveVersionIds: async () => {
+		listActive: async () => {
 			calls.registries += 1;
-			return app.registry.listActiveVersionIds();
+			return app.registry.listActive();
 		},
 	};
 

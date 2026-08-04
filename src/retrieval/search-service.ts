@@ -1,6 +1,7 @@
 import {
 	QUERY_LIMITS,
 	type CorpusRegistry,
+	type DocumentSummary,
 	type EmbeddingProvider,
 	type EvidenceId,
 	type IndexFingerprint,
@@ -9,7 +10,6 @@ import {
 	type StableError,
 	type VectorHit,
 	type VectorIndex,
-	type VersionId,
 } from "../domain/contracts.js";
 import {
 	Layer1QueryQualityPolicy,
@@ -18,7 +18,7 @@ import {
 import type { ProcessTraceStore } from "../trace/trace.js";
 
 export interface SearchServiceDependencies {
-	readonly registry: Pick<CorpusRegistry, "listActiveVersionIds">;
+	readonly registry: Pick<CorpusRegistry, "listActive">;
 	readonly embeddings: EmbeddingProvider;
 	readonly index: Pick<VectorIndex, "assertFingerprint" | "search">;
 	readonly evidence: Pick<RunEvidenceStore, "begin" | "issue">;
@@ -128,11 +128,28 @@ function assertVectorHits(value: unknown): readonly VectorHit[] {
 	return value;
 }
 
-function assertActiveVersionIds(value: unknown): readonly VersionId[] {
-	if (!Array.isArray(value) || !value.every(isNonEmptyString)) {
+function isDocumentSummary(value: unknown): value is DocumentSummary {
+	if (!isRecord(value)) return false;
+	return (
+		isNonEmptyString(value.documentId) &&
+		isNonEmptyString(value.displayName) &&
+		isNonEmptyString(value.normalizedName) &&
+		isNonEmptyString(value.activeVersionId) &&
+		(value.mediaType === "text/markdown" || value.mediaType === "text/plain") &&
+		isSafeIntegerAtLeast(value.chunkCount, 0)
+	);
+}
+
+function activeDisplayNames(value: unknown): ReadonlyMap<string, string> {
+	if (!Array.isArray(value) || !value.every(isDocumentSummary)) {
 		throw retrievalFailure;
 	}
-	return value;
+	const names = new Map<string, string>();
+	for (const summary of value) {
+		if (names.has(summary.activeVersionId)) throw retrievalFailure;
+		names.set(summary.activeVersionId, summary.displayName);
+	}
+	return names;
 }
 
 function publicFailure(error: unknown): StableError {
@@ -181,20 +198,17 @@ export class SearchService {
 			const hits = assertVectorHits(searchResult);
 			assertDeadline(budget, Date.now());
 
-			const activeResult: unknown =
-				await this.dependencies.registry.listActiveVersionIds();
-			const activeVersionIds = assertActiveVersionIds(activeResult);
+			const activeResult: unknown = await this.dependencies.registry.listActive();
+			const active = activeDisplayNames(activeResult);
 			assertDeadline(budget, Date.now());
 
-			const active = new Set(activeVersionIds);
 			selected = hits
 				.slice(0, QUERY_LIMITS.candidates)
-				.filter((hit) => active.has(hit.versionId))
-				.slice(0, QUERY_LIMITS.evidenceReads)
-				.map((hit) => ({
-					hit,
-					displayName: hit.headingPath[0] || "Corpus document",
-				}));
+				.flatMap((hit) => {
+					const displayName = active.get(hit.versionId);
+					return displayName === undefined ? [] : [{ hit, displayName }];
+				})
+				.slice(0, QUERY_LIMITS.evidenceReads);
 
 			assertDeadline(budget, Date.now());
 			this.dependencies.traces.append(run.queryRunId, {

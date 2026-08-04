@@ -1,0 +1,248 @@
+import { expect, it } from "vitest";
+import type { GroundedAnswer, QueryRunId } from "../../src/domain/contracts.js";
+import { makeOfflinePublicationServices, importGuide } from "../helpers.js";
+
+function answer(
+	status: GroundedAnswer["status"],
+	limitations: readonly string[],
+	sections: GroundedAnswer["sections"],
+): GroundedAnswer {
+	return { status, limitations, sections };
+}
+
+it("records accepted submission before returning application-rendered citations", async () => {
+	const app = await makeOfflinePublicationServices();
+	await importGuide(app, "# Guide\nExact source sentence.");
+	const search = await app.search.search("source sentence");
+	if (search.kind !== "success") throw new Error("Expected a successful search.");
+	const evidence = search.results[0];
+	if (evidence === undefined) throw new Error("Expected issued evidence.");
+	const published = await app.answers.submit({
+		queryRunId: search.queryRunId,
+		answer: answer("grounded", [], [
+			{
+				heading: "Answer",
+				claims: [
+					{
+						text: "Exact source sentence.",
+						citations: [
+							{ evidenceId: evidence.evidenceId, quote: "Exact source sentence." },
+						],
+					},
+				],
+			},
+		]),
+	});
+
+	expect(published.rendered).toContain("Source: guide.md, lines 2-2");
+	const events = app.traces.get(search.queryRunId)?.events;
+	expect(events?.slice(-3).map((event) => event.type)).toEqual([
+		"answer_submitted",
+		"answer_validated",
+		"final_status",
+	]);
+	expect(events?.every((event, index, values) =>
+		index === 0 || event.elapsedMs >= values[index - 1]!.elapsedMs,
+	)).toBe(true);
+});
+
+it("keeps one invalid submission open for a corrected answer", async () => {
+	const app = await makeOfflinePublicationServices();
+	await importGuide(app, "# Guide\nExact source sentence.");
+	const search = await app.search.search("source sentence");
+	if (search.kind !== "success" || search.results[0] === undefined) {
+		throw new Error("Expected issued evidence.");
+	}
+	const evidence = search.results[0];
+	const invalid = answer("grounded", [], [
+		{
+			heading: "Answer",
+			claims: [{ text: "Exact source sentence.", citations: [{ evidenceId: evidence.evidenceId, quote: "not issued" }] }],
+		},
+	]);
+
+	await expect(app.answers.submit({ queryRunId: search.queryRunId, answer: invalid })).rejects.toMatchObject({
+		code: "ARCHIVIST_CITATION_QUOTE_INVALID",
+	});
+	await expect(
+		app.answers.submit({
+			queryRunId: search.queryRunId,
+			answer: answer("partial", ["Only one source was found."], [
+				{
+					heading: "Answer",
+					claims: [{ text: "Exact source sentence.", citations: [{ evidenceId: evidence.evidenceId, quote: "Exact source sentence." }] }],
+				},
+			]),
+		}),
+	).resolves.toMatchObject({ status: "partial", rendered: expect.stringContaining("Only one source was found.") });
+
+	const trace = app.traces.get(search.queryRunId);
+	expect(trace?.events.map((event) => event.type)).toEqual([
+		"search_completed",
+		"answer_submitted",
+		"answer_validation_failed",
+		"answer_submitted",
+		"answer_validated",
+		"final_status",
+	]);
+	expect(trace?.status).toBe("partial");
+});
+
+it("rejects duplicate submission after a terminal publication without another trace event", async () => {
+	const app = await makeOfflinePublicationServices();
+	const search = await app.search.search("unrelated words");
+	if (search.kind !== "success") throw new Error("Expected successful empty search.");
+	const input = { queryRunId: search.queryRunId, answer: answer("no_evidence", ["No matching source was found."], []) };
+	await app.answers.submit(input);
+	const eventCount = app.traces.get(search.queryRunId)?.events.length;
+
+	await expect(app.answers.submit(input)).rejects.toMatchObject({ code: "ARCHIVIST_ANSWER_SUBMISSION_CLOSED" });
+	expect(app.traces.get(search.queryRunId)?.events).toHaveLength(eventCount ?? 0);
+});
+
+it("fails closed for unknown-run and cross-run citation evidence", async () => {
+	const app = await makeOfflinePublicationServices();
+	await importGuide(app, "# Guide\nExact source sentence.");
+	const first = await app.search.search("source sentence");
+	const second = await app.search.search("source sentence");
+	if (first.kind !== "success" || second.kind !== "success" || first.results[0] === undefined) {
+		throw new Error("Expected issued evidence.");
+	}
+	const cited = answer("grounded", [], [
+		{ heading: "Answer", claims: [{ text: "Exact source sentence.", citations: [{ evidenceId: first.results[0].evidenceId, quote: "Exact source sentence." }] }] },
+	]);
+
+	await expect(app.answers.submit({ queryRunId: "run_unknown" as QueryRunId, answer: cited })).rejects.toMatchObject({
+		code: "ARCHIVIST_ANSWER_SEARCH_REQUIRED",
+	});
+	await expect(
+		app.answers.submit({
+			queryRunId: second.queryRunId,
+			answer: answer("grounded", [], [
+				{ heading: "Answer", claims: [{ text: "Exact source sentence.", citations: [{ evidenceId: "ev_unknown", quote: "Exact source sentence." }] }] },
+			]),
+		}),
+	).rejects.toMatchObject({ code: "ARCHIVIST_CITATION_EVIDENCE_INVALID" });
+	await expect(app.answers.submit({ queryRunId: second.queryRunId, answer: cited })).rejects.toMatchObject({
+		code: "ARCHIVIST_CITATION_EVIDENCE_INVALID",
+	});
+});
+
+it("allows only no_evidence for a successful search with zero issued evidence", async () => {
+	for (const status of ["grounded", "partial", "weak_evidence"] as const) {
+		const app = await makeOfflinePublicationServices();
+		const search = await app.search.search("unrelated words");
+		if (search.kind !== "success") throw new Error("Expected successful empty search.");
+
+		await expect(
+			app.answers.submit({
+				queryRunId: search.queryRunId,
+				answer: answer(status, [], []),
+			}),
+		).rejects.toMatchObject({ code: "ARCHIVIST_CITATION_NO_EVIDENCE_REQUIRED" });
+		expect(app.traces.get(search.queryRunId)?.events.map((event) => event.type)).toEqual([
+			"search_completed",
+			"answer_submitted",
+			"answer_validation_failed",
+		]);
+		expect(app.traces.get(search.queryRunId)).not.toHaveProperty("status");
+	}
+
+	const emptyApp = await makeOfflinePublicationServices();
+	const empty = await emptyApp.search.search("unrelated words");
+	if (empty.kind !== "success") throw new Error("Expected successful empty search.");
+	await expect(
+		emptyApp.answers.submit({
+			queryRunId: empty.queryRunId,
+			answer: answer("grounded", [], []),
+		}),
+	).rejects.toMatchObject({ code: "ARCHIVIST_CITATION_NO_EVIDENCE_REQUIRED" });
+	await expect(
+		emptyApp.answers.submit({
+			queryRunId: empty.queryRunId,
+			answer: answer("no_evidence", ["No matching source was found."], []),
+		}),
+	).resolves.toMatchObject({
+		rendered: "No evidence was found in the corpus.\n\nLimitations:\n- No matching source was found.",
+	});
+
+	const populatedApp = await makeOfflinePublicationServices();
+	await importGuide(populatedApp, "# Guide\nExact source sentence.");
+	const populated = await populatedApp.search.search("Exact source sentence.");
+	if (populated.kind !== "success" || populated.results.length === 0) {
+		throw new Error("Expected a successful search with issued evidence.");
+	}
+	await expect(
+		populatedApp.answers.submit({
+			queryRunId: populated.queryRunId,
+			answer: answer("no_evidence", [], []),
+		}),
+	).rejects.toMatchObject({ code: "ARCHIVIST_CITATION_NO_EVIDENCE_EMPTY_REQUIRED" });
+});
+
+it("publishes a claim-free deterministic retrieval failure from the failed-search trace", async () => {
+	const app = await makeOfflinePublicationServices();
+	const run = app.evidence.begin("question", Date.now());
+	app.traces.start(run.queryRunId, "question");
+	app.traces.append(run.queryRunId, {
+		type: "search_failed",
+		elapsedMs: 1,
+		code: "ARCHIVIST_RETRIEVAL_FAILED",
+		details: {},
+	});
+
+	await expect(
+		app.answers.submit({
+			queryRunId: run.queryRunId,
+			answer: answer("retrieval_error", ["Try again later."], []),
+		}),
+	).resolves.toMatchObject({
+		status: "retrieval_error",
+		rendered: "The corpus retrieval could not be completed.\n\nLimitations:\n- Try again later.",
+	});
+	expect(app.traces.get(run.queryRunId)?.events.map((event) => event.type)).toEqual([
+		"search_failed",
+		"answer_submitted",
+		"answer_validated",
+		"final_status",
+	]);
+});
+
+it("renders every validated citation with application line coordinates and visible limitations", async () => {
+	const app = await makeOfflinePublicationServices();
+	await importGuide(app, "# Guide\nFirst source sentence.\nSecond source sentence.");
+	const search = await app.search.search("source sentence");
+	if (search.kind !== "success" || search.results[0] === undefined) {
+		throw new Error("Expected issued evidence.");
+	}
+	const evidence = search.results[0];
+	const published = await app.answers.submit({
+		queryRunId: search.queryRunId,
+		answer: answer("weak_evidence", ["The corpus may be incomplete."], [
+			{
+				heading: "Findings",
+				claims: [
+					{
+						text: "Both source sentences are present.",
+						citations: [
+							{ evidenceId: evidence.evidenceId, quote: "First source sentence." },
+							{ evidenceId: evidence.evidenceId, quote: "Second source sentence." },
+						],
+					},
+				],
+			},
+		]),
+	});
+
+	expect(published.rendered).toBe([
+		"Findings",
+		"Both source sentences are present.",
+		"Source: guide.md, lines 2-2",
+		"Source: guide.md, lines 3-3",
+		"",
+		"Limitations:",
+		"- The corpus may be incomplete.",
+	].join("\n"));
+	expect(published.rendered).not.toContain(evidence.text);
+	expect(published.rendered).not.toContain("offset");
+});

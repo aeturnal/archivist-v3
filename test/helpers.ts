@@ -11,6 +11,7 @@ import type {
 import { ImportService } from "../src/documents/import-service.js";
 import { ManagedSourceStore } from "../src/documents/managed-source.js";
 import { DeterministicFakeEmbeddingProvider } from "../src/embeddings/fake.js";
+import { AnswerPublicationService } from "../src/evidence/publication.js";
 import { RunEvidenceStore } from "../src/evidence/run-store.js";
 import { SearchService } from "../src/retrieval/search-service.js";
 import { LanceChunkIndex } from "../src/storage/lance-index.js";
@@ -86,6 +87,19 @@ export async function makeOfflineSearchService(): Promise<OfflineSearchService> 
 		fingerprint: app.layout.fingerprint,
 	});
 	return { ...app, evidence, traces, search };
+}
+
+export interface OfflinePublicationServices extends OfflineSearchService {
+	readonly answers: AnswerPublicationService;
+}
+
+export async function makeOfflinePublicationServices(): Promise<OfflinePublicationServices> {
+	const app = await makeOfflineSearchService();
+	const answers = new AnswerPublicationService({
+		evidence: app.evidence,
+		traces: app.traces,
+	});
+	return { ...app, answers };
 }
 
 export async function importGuide(

@@ -1,4 +1,5 @@
 import type { Citation } from "../domain/contracts.js";
+import type { ValidatedAnswer } from "./citations.js";
 
 export interface CitationEvidence {
 	readonly text: string;
@@ -74,4 +75,39 @@ function lineNumberAt(lineStarts: readonly number[], offset: number): number {
 		else high = middle;
 	}
 	return low + 1;
+}
+
+function appendLimitations(lines: string[], limitations: readonly string[]): void {
+	if (limitations.length === 0) return;
+	if (lines.length > 0) lines.push("");
+	lines.push("Limitations:", ...limitations.map((limitation) => `- ${limitation}`));
+}
+
+/** Renders only the resolved, citation-validated answer structure. */
+export function renderAnswer(answer: ValidatedAnswer): string {
+	const lines: string[] = [];
+	if (answer.status === "no_evidence") {
+		lines.push("No evidence was found in the corpus.");
+		appendLimitations(lines, answer.limitations);
+		return lines.join("\n");
+	}
+	if (answer.status === "retrieval_error") {
+		lines.push("The corpus retrieval could not be completed.");
+		appendLimitations(lines, answer.limitations);
+		return lines.join("\n");
+	}
+
+	for (const section of answer.sections) {
+		lines.push(section.heading);
+		for (const claim of section.claims) {
+			lines.push(claim.text);
+			for (const citation of claim.citations) {
+				lines.push(
+					`Source: ${citation.resolved.displayName}, lines ${citation.resolved.lineStart}-${citation.resolved.lineEnd}`,
+				);
+			}
+		}
+	}
+	appendLimitations(lines, answer.limitations);
+	return lines.join("\n");
 }
