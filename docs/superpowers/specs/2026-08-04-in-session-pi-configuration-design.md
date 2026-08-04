@@ -1,7 +1,7 @@
 # In-Session Pi Configuration Design
 
 **Date:** 2026-08-04  
-**Status:** Approved design, pending written-spec review
+**Status:** Approved
 
 ## 1. Purpose
 
