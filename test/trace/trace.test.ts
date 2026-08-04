@@ -43,24 +43,34 @@ it("creates, appends, gets, finishes, and renders events in order", () => {
 	expect(rendered).toContain("grounded");
 });
 
-it("renders validation failures and final status as safe event types", () => {
+it("renders terminal trace types exactly while filtering their details", () => {
 	const traces = new ProcessTraceStore();
 	traces.append("run_safe_events", {
 		type: "answer_validation_failed",
 		elapsedMs: 3,
 		code: "ARCHIVIST_ANSWER_INVALID",
-		details: {},
+		details: {
+			accepted: false,
+			message: "private validation failure",
+			evidenceText: "private evidence",
+			path: "/private/source.md",
+		},
 	});
 	traces.finish("run_safe_events", "grounded", {
 		type: "final_status",
 		elapsedMs: 4,
-		details: { status: "private-unrendered-string" },
+		details: {
+			evidenceCount: 1,
+			status: "private-unrendered-string",
+			question: "private question",
+		},
 	});
 
-	const rendered = traces.render("run_safe_events");
-	expect(rendered).toContain("answer_validation_failed elapsedMs=3");
-	expect(rendered).toContain("final_status elapsedMs=4");
-	expect(rendered).not.toContain("private-unrendered-string");
+	expect(traces.render("run_safe_events").split("\n")).toEqual([
+		"answer_validation_failed elapsedMs=3 code=ARCHIVIST_ANSWER_INVALID accepted=false",
+		"final_status elapsedMs=4 evidenceCount=1",
+		"status=grounded",
+	]);
 });
 
 it("preserves append-first history when start records a private question", () => {
