@@ -80,6 +80,7 @@ export function replacePrivateJsonObject(
 ): void {
 	const directoryDescriptor = openVerifiedDirectory(file);
 	let temporaryPath: string | undefined;
+	let temporaryCreated = false;
 	let descriptor: number | undefined;
 
 	try {
@@ -98,6 +99,7 @@ export function replacePrivateJsonObject(
 			fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NO_FOLLOW,
 			0o600,
 		);
+		temporaryCreated = true;
 		const contents = Buffer.from(json);
 		let offset = 0;
 		while (offset < contents.length) {
@@ -119,7 +121,7 @@ export function replacePrivateJsonObject(
 				// The stable validation error below intentionally hides cleanup details.
 			}
 		}
-		if (temporaryPath !== undefined) {
+		if (temporaryCreated && temporaryPath !== undefined) {
 			try {
 				fs.unlinkSync(temporaryPath);
 			} catch {
@@ -160,6 +162,7 @@ function tryAcquirePrivateLock(file: PrivateJsonFile): boolean {
 		verifyNamedDirectory(directoryDescriptor, file);
 		fs.mkdirSync(path, 0o700);
 		acquired = true;
+		fs.chmodSync(path, 0o700);
 		verifyPrivateLock(path, file);
 		verifyNamedDirectory(directoryDescriptor, file);
 		return true;

@@ -211,6 +211,30 @@ it("replaces private JSON with a mode-0600 file and no temporary residue", async
 	expect((await readdir(file.directory)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
 });
 
+it("does not remove a pre-existing temporary path when exclusive creation fails", async () => {
+	const layout = await temporaryLayout();
+	const file = privateAuth(layout);
+	let preExistingPath: string | undefined;
+	fsOverrides.beforeOpen = (path) => {
+		const candidate = String(path);
+		if (!candidate.endsWith(".tmp")) return;
+		preExistingPath = candidate;
+		fs.writeFileSync(candidate, "must-remain", { mode: 0o600 });
+	};
+
+	try {
+		expect(() => replacePrivateJsonObject(file, { next: true })).toThrow(
+			expect.objectContaining({ code: file.invalidCode }),
+		);
+	} finally {
+		fsOverrides.beforeOpen = undefined;
+	}
+
+	expect(preExistingPath).toBeDefined();
+	expect(await readFile(preExistingPath!, "utf8")).toBe("must-remain");
+	await unlink(preExistingPath!);
+});
+
 it.each(["write", "rename"] as const)(
 	"preserves the previous private JSON object when %s fails",
 	async (operation) => {
@@ -275,6 +299,23 @@ it("acquires and releases a synchronous private lock", async () => {
 		code: "ENOENT",
 	});
 });
+
+it.skipIf(process.platform === "win32")(
+	"sets the private lock directory to mode 0700 under a restrictive umask",
+	async () => {
+		const layout = await temporaryLayout();
+		const file = privateAuth(layout);
+		const previousUmask = process.umask(0o777);
+
+		try {
+			expect(withPrivateLockSync(file, () => (
+				fs.statSync(`${file.path}.lock`).mode & 0o777
+			))).toBe(0o700);
+		} finally {
+			process.umask(previousUmask);
+		}
+	},
+);
 
 it("bounds private lock acquisition when another owner holds the lock", async () => {
 	const layout = await temporaryLayout();
