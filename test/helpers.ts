@@ -2,6 +2,10 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { onTestFinished } from "vitest";
+import {
+	createArchivistContainer,
+	type ArchivistContainer,
+} from "../src/app/container.js";
 import { createFingerprint } from "../src/config/fingerprint.js";
 import { createLayout, type ArchivistLayout } from "../src/config/layout.js";
 import type {
@@ -32,6 +36,20 @@ export async function temporaryLayout(): Promise<
 > {
 	const layout = await createLayout(await temporaryDirectory());
 	return Object.assign(layout, { fingerprint: createFingerprint() });
+}
+
+export async function makeOfflineContainer(options: {
+	readonly embeddings?: EmbeddingProvider;
+} = {}): Promise<ArchivistContainer> {
+	const layout = await temporaryLayout();
+	const app = await createArchivistContainer({
+		home: layout.home,
+		...(options.embeddings === undefined
+			? {}
+			: { embeddingProvider: options.embeddings }),
+	});
+	onTestFinished(() => app.dispose());
+	return app;
 }
 
 export interface OfflineImportService {
