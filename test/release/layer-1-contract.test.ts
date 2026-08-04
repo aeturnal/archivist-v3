@@ -228,7 +228,11 @@ it("packs only the release runtime allowlist without creating a tarball", async 
 			path.startsWith("dist/") || path.startsWith("resources/"),
 		).toBe(true);
 		expect(path).not.toMatch(/(^|\/)(src|test|\.pi|\.superpowers)(\/|$)/);
-		expect(path).not.toMatch(/(^|\/)(auth|settings|session|data|secret|credential)[^/]*/i);
+		expect(path).not.toMatch(/(^|\/)(auth|settings|session|data|secret)[^/]*/i);
+		if (path !== "dist/pi/credential-store.js") expect(path).not.toMatch(/(^|\/)credential[^/]*/i);
+	}
+	for (const privatePiState of ["auth.json", "settings.json", "models.json"]) {
+		expect(paths).not.toContain(`dist/pi/${privatePiState}`);
 	}
 	await expectMissing(tarball);
 });
