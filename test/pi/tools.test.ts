@@ -60,6 +60,79 @@ it("exposes exactly seven archivist tools and only validates final submissions",
 	});
 });
 
+it.each([
+	["grounded", "This answer is limited to claims supported by the cited corpus evidence."],
+	["partial", "Some parts of the question were not supported by the available corpus evidence."],
+	["weak_evidence", "The available corpus evidence is weak; treat this answer with caution."],
+] as const)("publishes %s through the terminal tool without submitted headings or limitations", async (status, limitation) => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	const fixture = await validSubmissionFixture(app);
+	const submitted = await executeTool(tools, "submit_grounded_answer", {
+		...fixture,
+		answer: {
+			...fixture.answer,
+			status,
+			sections: fixture.answer.sections.map((section) => ({
+				...section,
+				heading: `SMUGGLED_${status}_HEADING says the moon is inhabited.`,
+			})),
+			limitations: [`SMUGGLED_${status}_LIMITATION says the moon is inhabited.`],
+		},
+	});
+
+	expect(submitted).toMatchObject({
+		content: [{
+			type: "text",
+			text: `Answer\nExact fixture evidence.\nSource: submission-fixture.md, lines 2-2\n\nLimitations:\n- ${limitation}`,
+		}],
+		details: { kind: "validated_final", queryRunId: fixture.queryRunId },
+		terminate: true,
+	});
+	expect(JSON.stringify(submitted)).not.toMatch(/SMUGGLED|moon is inhabited/);
+	expect(app.traces.get(fixture.queryRunId)?.status).toBe(status);
+});
+
+it.each([
+	["no_evidence", "No evidence was found in the corpus."],
+	["retrieval_error", "The corpus retrieval could not be completed."],
+] as const)("publishes claim-free %s terminal output without submitted limitations", async (status, expected) => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	const queryRunId = status === "no_evidence"
+		? (await app.search.search("unrelated words")).queryRunId
+		: app.evidence.begin("question", Date.now()).queryRunId;
+	if (status === "retrieval_error") {
+		app.traces.start(queryRunId, "question");
+		app.traces.append(queryRunId, {
+			type: "search_failed",
+			elapsedMs: 1,
+			code: "ARCHIVIST_RETRIEVAL_FAILED",
+			details: {},
+		});
+	}
+	const submitted = await executeTool(tools, "submit_grounded_answer", {
+		queryRunId,
+		answer: {
+			status,
+			sections: [],
+			limitations: [`SMUGGLED_${status}_LIMITATION says the moon is inhabited.`],
+		},
+	});
+
+	expect(submitted).toMatchObject({
+		content: [{ type: "text", text: expected }],
+		details: { kind: "validated_final", queryRunId },
+		terminate: true,
+	});
+	expect(JSON.stringify(submitted)).not.toMatch(/SMUGGLED|moon is inhabited/);
+	expect(app.traces.get(queryRunId)?.status).toBe(status);
+});
+
 it("validates every schema before calling a service", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
