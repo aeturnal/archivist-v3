@@ -121,7 +121,7 @@ The application ships a versioned main-agent policy under `resources/main-agent/
 
 ## 7. Dedicated Pi runtime
 
-Running `archivist` opens Pi's stock interactive terminal experience through the Pi SDK. Archivist constructs its own `ModelRuntime`, settings manager, session manager, and controlled resource loader rooted under `<ARCHIVIST_HOME>/pi`.
+Running `archivist` opens Pi's stock interactive terminal experience through the Pi SDK. Archivist constructs its own `ModelRuntime`, settings manager, session manager, and controlled resource loader rooted under `<ARCHIVIST_HOME>/pi`. By explicit product ruling, Layer 1 preserves the stock Pi TUI's host capabilities, including its built-in commands, shell mode, keybindings and optional logging behavior, sharing/export actions, and live model/thinking controls; Archivist does not add a private-API hardening adapter around them. The isolation rules below govern Archivist's application-loaded resources, tools, managed corpus, and automatic credential/configuration fallback rather than explicit user actions through the stock host interface.
 
 The agent receives only Archivist capabilities. Layer 1 includes:
 
@@ -137,7 +137,7 @@ Later layers add removal, explicit rebuild, trace explanation, history, and admi
 
 The agent does not receive general filesystem, shell, mutation, or coding tools. User-provided import paths are accepted only by `ingest_documents`, validated by application code, and never become general path access.
 
-A free-form assistant message is not accepted as a final corpus answer. A final answer must arrive through `submit_grounded_answer`. The tool uses a terminating result after validation. If the model stops without a valid submission, Archivist replaces the attempted answer with a bounded correction request or an abstaining error response.
+A free-form assistant message is not accepted as a final corpus answer. A final answer must arrive through `submit_grounded_answer`. A valid published submission returns `details.kind = "validated_final"` and the Pi SDK 0.83.0 tool result `terminate: true`; every other tool result is nonterminal. If the model stops without a valid submission, Archivist replaces the attempted answer with a bounded correction request or an abstaining error response. Only explicit public Archivist answer/citation validation codes cross the tool boundary as `invalid_final`; unknown publication errors are generic, and unknown codes are reported as `ARCHIVIST_TOOL_FAILED`.
 
 ## 8. Credential and model isolation
 
@@ -152,7 +152,7 @@ Normal Pi credentials are never an implicit fallback. Process environment variab
 
 OpenAI embeddings require an OpenAI API-key credential from Archivist's isolated credential store. ChatGPT or Codex OAuth is not accepted as embedding authorization. Missing embedding authorization produces a clear setup error.
 
-Conversational and specialist roles use Pi's provider system. Each role identifies a Pi model and thinking level. Missing authentication, an unavailable model, or an incompatible thinking level identifies the affected role and stops that role without selecting a substitute.
+Conversational and specialist roles use Pi's provider system. Each role identifies a Pi model and thinking level. For the Layer 1 conversational role, bare `archivist` resolves the exact default provider, model, and thinking level from Archivist's isolated Pi global settings under `~/.archivist/pi`; it does not require CLI model flags and never reads ambient normal-Pi or project `.pi` settings. Missing authentication, an unavailable model, or an incompatible thinking level identifies the affected role and stops that role without selecting a substitute.
 
 Embedding and reranking models are infrastructure settings, separate from conversational role routes.
 
@@ -336,7 +336,7 @@ Layer 1 keeps active query-run evidence in process memory and emits trace events
 ## 14. Layer 1 query flow
 
 ```text
-question -> successful search -> bounded previews -> evidence reads
+question -> successful search -> complete exact evidence chunks -> evidence reads
          -> structured answer -> deterministic validation -> render
 ```
 
@@ -346,20 +346,22 @@ Detailed behavior:
 2. Require the agent to call `search_corpus`.
 3. Embed the question once through OpenAI.
 4. Search active LanceDB records.
-5. Return bounded previews and run-scoped evidence IDs.
-6. Allow bounded `read_evidence` calls for selected IDs.
+5. Return at most 8 complete exact chunks after active-ready filtering, with run-scoped evidence IDs. Active-version lookup supplies the actual registry `displayName`; do not derive display names from heading text, and use the filename/normalized name only as a fallback when the registry display name is absent.
+6. Allow at most 8 explicit `read_evidence` re-reads for selected IDs.
 7. Require `submit_grounded_answer`.
 8. Validate answer structure, evidence ownership, quotes, and status semantics.
 9. Permit one bounded correction for an invalid submission.
 10. Render the accepted answer with application-generated source and line references.
 11. Otherwise abstain with a stable error explanation.
 
+At every Layer 1 service boundary, the caller checks the cancellation signal immediately before and immediately after each service call. A call that resolves after cancellation cannot be reported as success. The signal is not propagated through Tasks 5–17, and Layer 1 does not promise rollback of work that was already running.
+
 Layer 1 uses these configurable defaults:
 
 - one search per question;
-- at most 12 candidates returned by the search;
-- at most 8 evidence reads;
-- at most 32,000 evidence characters exposed across the run;
+- at most 12 candidates requested from vector search;
+- at most 8 complete exact evidence chunks returned;
+- no aggregate evidence-character limit;
 - at most 24 final claims;
 - at most 4 citations per claim;
 - one answer-correction attempt;
@@ -407,7 +409,7 @@ Status meaning:
 - `grounded`: the corpus supports the complete answer;
 - `partial`: only the supported portion is answered and missing support is listed;
 - `weak_evidence`: only narrow supported observations are allowed, without a broader conclusion;
-- `no_evidence`: search succeeded but the corpus does not answer the question;
+- `no_evidence`: search succeeded but the corpus does not answer the question; a successful empty search permits only this status and no claims;
 - `retrieval_error`: required retrieval did not complete, so no corpus claims are published.
 
 Semantic validators enforce:
@@ -419,7 +421,7 @@ Semantic validators enforce:
 - `occurrence` is one-based and identifies a real occurrence when present;
 - models never supply character offsets or line numbers;
 - Archivist resolves quote offsets and line references itself;
-- `no_evidence` requires at least one completed successful search;
+- `no_evidence` requires at least one completed successful search and no claims;
 - `retrieval_error` contains no factual answer claims;
 - unsupported parts of a partial answer appear in `limitations`, not uncited prose;
 - general-knowledge sections and claims are rejected.
@@ -536,7 +538,7 @@ Optional stages degrade safely:
 
 Logging failure may allow an already validated answer to render, but Archivist warns that history was not saved.
 
-Errors use short stable internal codes and plain user-facing explanations. Credentials, raw hashes, private paths, and provider secrets are excluded from normal output and traces.
+Errors use short stable internal codes and plain user-facing explanations. Credentials, raw hashes, private paths, and provider secrets are excluded from normal output and traces. Only the explicit public Archivist code allowlist is exposed in tool details; unknown publication or tool codes become the generic `ARCHIVIST_TOOL_FAILED` result.
 
 ## 21. Startup recovery
 
