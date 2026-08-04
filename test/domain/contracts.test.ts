@@ -155,6 +155,21 @@ describe("answer claim semantics", () => {
 			});
 		},
 	);
+
+	it.each([
+		["grounded", [], "ARCHIVIST_ANSWER_CITATION_REQUIRED"],
+		["partial", [], "ARCHIVIST_ANSWER_CITATION_REQUIRED"],
+		["weak_evidence", [], "ARCHIVIST_ANSWER_CITATION_REQUIRED"],
+		["no_evidence", [{ heading: "User heading", claims: [] }], "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN"],
+		["retrieval_error", [{ heading: "User heading", claims: [] }], "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN"],
+	] as const)(
+		"rejects sections that violate the answer content policy for %s",
+		(status, sections, expectedCode) => {
+			expect(
+				validateGroundedAnswer({ ...groundedAnswer, status, sections }),
+			).toMatchObject({ ok: false, error: { code: expectedCode } });
+		},
+	);
 });
 
 describe("import bounds", () => {

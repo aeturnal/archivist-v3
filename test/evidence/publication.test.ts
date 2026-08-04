@@ -139,7 +139,7 @@ it("allows only no_evidence for a successful search with zero issued evidence", 
 				queryRunId: search.queryRunId,
 				answer: answer(status, [], []),
 			}),
-		).rejects.toMatchObject({ code: "ARCHIVIST_CITATION_NO_EVIDENCE_REQUIRED" });
+		).rejects.toMatchObject({ code: "ARCHIVIST_ANSWER_CITATION_REQUIRED" });
 		expect(app.traces.get(search.queryRunId)?.events.map((event) => event.type)).toEqual([
 			"search_completed",
 			"answer_submitted",
@@ -156,7 +156,7 @@ it("allows only no_evidence for a successful search with zero issued evidence", 
 			queryRunId: empty.queryRunId,
 			answer: answer("grounded", [], []),
 		}),
-	).rejects.toMatchObject({ code: "ARCHIVIST_CITATION_NO_EVIDENCE_REQUIRED" });
+	).rejects.toMatchObject({ code: "ARCHIVIST_ANSWER_CITATION_REQUIRED" });
 	await expect(
 		emptyApp.answers.submit({
 			queryRunId: empty.queryRunId,

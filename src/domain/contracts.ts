@@ -345,6 +345,18 @@ export function validateGroundedAnswer(
 		};
 	}
 
+	const claimFreeStatus =
+		input.status === "no_evidence" || input.status === "retrieval_error";
+	if (claimFreeStatus && input.sections.length > 0) {
+		return {
+			ok: false,
+			error: {
+				code: "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN",
+				message: `Answers with status ${input.status} cannot contain claims.`,
+			},
+		};
+	}
+
 	const claims = input.sections.flatMap((section) => section.claims);
 	if (claims.length > QUERY_LIMITS.claims) {
 		return {
@@ -356,25 +368,18 @@ export function validateGroundedAnswer(
 		};
 	}
 
-	if (claims.some((claim) => claim.citations.length === 0)) {
+	const requiresEvidence = !claimFreeStatus;
+	if (
+		(requiresEvidence &&
+			(input.sections.length === 0 ||
+				input.sections.some((section) => section.claims.length === 0))) ||
+		claims.some((claim) => claim.citations.length === 0)
+	) {
 		return {
 			ok: false,
 			error: {
 				code: "ARCHIVIST_ANSWER_CITATION_REQUIRED",
 				message: "Every factual claim must include a citation.",
-			},
-		};
-	}
-
-	if (
-		(input.status === "no_evidence" || input.status === "retrieval_error") &&
-		claims.length > 0
-	) {
-		return {
-			ok: false,
-			error: {
-				code: "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN",
-				message: `Answers with status ${input.status} cannot contain claims.`,
 			},
 		};
 	}
