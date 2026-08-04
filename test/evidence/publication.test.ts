@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { QUERY_LIMITS, type GroundedAnswer, type QueryRunId } from "../../src/domain/contracts.js";
 import { AnswerPublicationService } from "../../src/evidence/publication.js";
 import { makeOfflinePublicationServices, importGuide } from "../helpers.js";
@@ -221,24 +221,27 @@ it("publishes a claim-free deterministic retrieval failure from the failed-searc
 	]);
 });
 
-it("closes an expired run at publication entry before appending a submission", async () => {
+it("records deadline-relative elapsed time for expiry at publication entry", async () => {
 	const app = await makeOfflinePublicationServices();
-	const run = app.evidence.begin("question", 0);
-	app.traces.start(run.queryRunId, "question");
+	const startedAt = 50_000;
+	const privateQuestion = "PRIVATE_ENTRY_QUESTION";
+	const run = app.evidence.begin(privateQuestion, startedAt);
+	app.traces.start(run.queryRunId, privateQuestion);
 	app.traces.append(run.queryRunId, {
 		type: "search_completed",
-		elapsedMs: 1,
+		elapsedMs: 50,
 		details: { evidenceCount: 0 },
 	});
-	const now = vi.spyOn(Date, "now").mockReturnValue(QUERY_LIMITS.deadlineMs + 1);
-	try {
-		await expect(app.answers.submit({
-			queryRunId: run.queryRunId,
-			answer: answer("no_evidence", ["No evidence."], []),
-		})).rejects.toMatchObject({ code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED" });
-	} finally {
-		now.mockRestore();
-	}
+	const answers = new AnswerPublicationService({
+		evidence: app.evidence,
+		traces: app.traces,
+		now: () => startedAt + QUERY_LIMITS.deadlineMs + 1,
+	});
+
+	await expect(answers.submit({
+		queryRunId: run.queryRunId,
+		answer: answer("no_evidence", ["No evidence."], []),
+	})).rejects.toMatchObject({ code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED" });
 
 	const trace = app.traces.get(run.queryRunId);
 	expect(trace?.status).toBe("weak_evidence");
@@ -246,34 +249,39 @@ it("closes an expired run at publication entry before appending a submission", a
 		"search_completed",
 		"query_failed",
 	]);
+	expect(trace?.events.map((event) => event.elapsedMs)).toEqual([
+		50,
+		QUERY_LIMITS.deadlineMs + 1,
+	]);
 	expect(trace?.events.at(-1)).toMatchObject({
-		elapsedMs: QUERY_LIMITS.deadlineMs + 1,
 		code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED",
 		details: {},
 	});
+	expect(app.traces.render(run.queryRunId)).not.toContain(privateQuestion);
 });
 
-it("rechecks the deadline immediately before validated final acceptance", async () => {
+it("records deadline-relative elapsed time when expiry occurs before terminal acceptance", async () => {
 	const app = await makeOfflinePublicationServices();
-	const run = app.evidence.begin("question", 0);
-	app.traces.start(run.queryRunId, "question");
+	const startedAt = 90_000;
+	const privateQuestion = "PRIVATE_PRETERMINAL_QUESTION";
+	const run = app.evidence.begin(privateQuestion, startedAt);
+	app.traces.start(run.queryRunId, privateQuestion);
 	app.traces.append(run.queryRunId, {
 		type: "search_completed",
 		elapsedMs: 1,
 		details: { evidenceCount: 0 },
 	});
-	const times = [0, 0, QUERY_LIMITS.deadlineMs + 1];
-	const now = vi.spyOn(Date, "now").mockImplementation(
-		() => times.shift() ?? QUERY_LIMITS.deadlineMs + 1,
-	);
-	try {
-		await expect(app.answers.submit({
-			queryRunId: run.queryRunId,
-			answer: answer("no_evidence", ["No evidence."], []),
-		})).rejects.toMatchObject({ code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED" });
-	} finally {
-		now.mockRestore();
-	}
+	const times = [startedAt + 10, startedAt + 20, startedAt + QUERY_LIMITS.deadlineMs + 1];
+	const answers = new AnswerPublicationService({
+		evidence: app.evidence,
+		traces: app.traces,
+		now: () => times.shift() ?? startedAt + QUERY_LIMITS.deadlineMs + 1,
+	});
+
+	await expect(answers.submit({
+		queryRunId: run.queryRunId,
+		answer: answer("no_evidence", ["No evidence."], []),
+	})).rejects.toMatchObject({ code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED" });
 
 	const trace = app.traces.get(run.queryRunId);
 	expect(times).toEqual([]);
@@ -283,15 +291,50 @@ it("rechecks the deadline immediately before validated final acceptance", async 
 		"answer_submitted",
 		"query_failed",
 	]);
+	expect(trace?.events.map((event) => event.elapsedMs)).toEqual([
+		1,
+		20,
+		QUERY_LIMITS.deadlineMs + 1,
+	]);
 	expect(trace?.events.at(-1)).toMatchObject({
-		elapsedMs: QUERY_LIMITS.deadlineMs + 1,
 		code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED",
 		details: {},
 	});
-	expect(trace?.events.every((event, index, events) =>
-		index === 0 || event.elapsedMs >= events[index - 1]!.elapsedMs,
-	)).toBe(true);
 	expect(trace?.events.some((event) => event.type === "answer_validated")).toBe(false);
+	expect(app.traces.render(run.queryRunId)).not.toContain(privateQuestion);
+});
+
+it("keeps validation elapsed nondecreasing when the injected clock moves backwards", async () => {
+	const app = await makeOfflinePublicationServices();
+	const startedAt = 10_000;
+	const run = app.evidence.begin("PRIVATE_VALIDATION_QUESTION", startedAt);
+	app.traces.start(run.queryRunId, "PRIVATE_VALIDATION_QUESTION");
+	app.traces.append(run.queryRunId, {
+		type: "search_completed",
+		elapsedMs: 400,
+		details: { evidenceCount: 0 },
+	});
+	const times = [startedAt + 300, startedAt + 200];
+	const answers = new AnswerPublicationService({
+		evidence: app.evidence,
+		traces: app.traces,
+		now: () => times.shift() ?? startedAt + 100,
+	});
+
+	await expect(answers.submit({
+		queryRunId: run.queryRunId,
+		answer: {},
+	})).rejects.toMatchObject({ code: "ARCHIVIST_ANSWER_INVALID" });
+
+	const trace = app.traces.get(run.queryRunId);
+	expect(times).toEqual([]);
+	expect(trace?.events.map((event) => event.elapsedMs)).toEqual([400, 400, 400]);
+	expect(trace?.events.map((event) => event.type)).toEqual([
+		"search_completed",
+		"answer_submitted",
+		"answer_validation_failed",
+	]);
+	expect(app.traces.render(run.queryRunId)).not.toContain("PRIVATE_VALIDATION_QUESTION");
 });
 
 it("uses one query-relative acceptance time for final events at the 120 second boundary", async () => {
