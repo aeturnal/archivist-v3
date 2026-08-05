@@ -860,6 +860,107 @@ it.each([
 	expect(traceStart).not.toHaveBeenCalled();
 });
 
+it("activates the same session's prompt guard after login through the live credential store", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const originalModelCreate = ModelRuntime.create.bind(ModelRuntime);
+	let credentials: CreateModelRuntimeOptions["credentials"] | undefined;
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
+		credentials = options?.credentials;
+		return originalModelCreate(options);
+	});
+	const fixture = await createWithFakeRuntime(app);
+	if (credentials === undefined) throw new Error("Expected live isolated credentials.");
+
+	await expect((fixture.session as unknown as AgentSession).prompt("before login")).rejects
+		.toMatchObject({ code: "ARCHIVIST_PI_AUTH_REQUIRED" });
+	await credentials.modify(selection.provider, async () => ({
+		type: "api_key",
+		key: "sk-live-login",
+	}));
+	await (fixture.session as unknown as AgentSession).prompt("after login");
+
+	expect(fixture.session.originalPrompt).toHaveBeenCalledExactlyOnceWith("after login", undefined);
+	expect(fixture.session.subscribeCount).toBe(1);
+});
+
+it("blocks the same session's next prompt after logout through the live credential store", async () => {
+	const app = await appWithCredential();
+	const originalModelCreate = ModelRuntime.create.bind(ModelRuntime);
+	let credentials: CreateModelRuntimeOptions["credentials"] | undefined;
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
+		credentials = options?.credentials;
+		return originalModelCreate(options);
+	});
+	const fixture = await createWithFakeRuntime(app);
+	if (credentials === undefined) throw new Error("Expected live isolated credentials.");
+
+	await (fixture.session as unknown as AgentSession).prompt("before logout");
+	await credentials.delete(selection.provider);
+	await expect((fixture.session as unknown as AgentSession).prompt("after logout")).rejects
+		.toMatchObject({ code: "ARCHIVIST_PI_AUTH_REQUIRED" });
+
+	expect(fixture.session.originalPrompt).toHaveBeenCalledExactlyOnceWith("before logout", undefined);
+	expect(fixture.session.subscribeCount).toBe(1);
+});
+
+it("binds one live replacement prompt guard for new, resumed, and forked sessions", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const originalModelCreate = ModelRuntime.create.bind(ModelRuntime);
+	let credentials: CreateModelRuntimeOptions["credentials"] | undefined;
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
+		credentials = options?.credentials;
+		return originalModelCreate(options);
+	});
+	const fixture = fakeRuntimeFixture();
+	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
+	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
+		capturedFactory = factory;
+		return fixture.runtime;
+	});
+	await createArchivistRuntime(app, selection);
+	if (capturedFactory === undefined || credentials === undefined) {
+		throw new Error("Expected runtime factory and live isolated credentials.");
+	}
+	const fresh = new FakeSession();
+	const resumed = new FakeSession();
+	const forked = new FakeSession();
+	vi.mocked(createAgentSessionFromServices)
+		.mockResolvedValueOnce({ session: fresh as unknown as AgentSession, extensionsResult: {} as never })
+		.mockResolvedValueOnce({ session: resumed as unknown as AgentSession, extensionsResult: {} as never })
+		.mockResolvedValueOnce({ session: forked as unknown as AgentSession, extensionsResult: {} as never })
+		.mockResolvedValueOnce({ session: forked as unknown as AgentSession, extensionsResult: {} as never });
+	const factoryOptions = {
+		cwd: app.layout.home,
+		agentDir: dirname(app.layout.piAuth),
+		sessionManager: SessionManager.create(app.layout.home, app.layout.sessionsDir),
+	};
+
+	await capturedFactory({ ...factoryOptions, sessionStartEvent: { reason: "new" } as never });
+	await capturedFactory({ ...factoryOptions, sessionStartEvent: { reason: "resume" } as never });
+	await capturedFactory({ ...factoryOptions, sessionStartEvent: { reason: "fork" } as never });
+	await capturedFactory({ ...factoryOptions, sessionStartEvent: { reason: "fork" } as never }); // rebind fork
+	await credentials.modify(selection.provider, async () => ({ type: "api_key", key: "sk-live-login" }));
+	const usable = vi.spyOn(credentials, "hasUsableCredential");
+	await (fresh as unknown as AgentSession).prompt("new prompt");
+	await (resumed as unknown as AgentSession).prompt("resumed prompt");
+	await (forked as unknown as AgentSession).prompt("forked prompt");
+	await credentials.delete(selection.provider);
+	await expect((forked as unknown as AgentSession).prompt("replacement logout")).rejects
+		.toMatchObject({ code: "ARCHIVIST_PI_AUTH_REQUIRED" });
+
+	expect(fresh.originalPrompt).toHaveBeenCalledExactlyOnceWith("new prompt", undefined);
+	expect(resumed.originalPrompt).toHaveBeenCalledExactlyOnceWith("resumed prompt", undefined);
+	expect(forked.originalPrompt).toHaveBeenCalledExactlyOnceWith("forked prompt", undefined);
+	expect(usable).toHaveBeenCalledTimes(4);
+	expect(fixture.session.unsubscribeCount).toBe(1);
+	expect(fresh.unsubscribeCount).toBe(1);
+	expect(resumed.unsubscribeCount).toBe(1);
+});
+
 it("prompt guard delegates slash commands unchanged without isolated credentials", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),

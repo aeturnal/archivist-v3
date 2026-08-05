@@ -442,6 +442,7 @@ class ArchivistCoordinator {
 	constructor(
 		private readonly container: ArchivistContainer,
 		private readonly searchGate: SearchTurnGate,
+		private readonly credentials: IsolatedCredentialStore,
 	) {}
 
 	bind(session: AgentSession): void {
@@ -457,6 +458,7 @@ class ArchivistCoordinator {
 		this.pending = new Set<Promise<void>>();
 		this.searchGate.reset();
 		this.session = session;
+		installPromptGuard(session, this.credentials);
 		this.unsubscribe = session.subscribe((event) => this.observe(event));
 	}
 
@@ -612,9 +614,7 @@ const promptGuards = new WeakSet<AgentSession>();
 function installPromptGuard(
 	session: AgentSession,
 	credentials: IsolatedCredentialStore,
-	settingsManager: SettingsManager,
 ): void {
-	void settingsManager;
 	if (promptGuards.has(session)) return;
 	promptGuards.add(session);
 	const prompt = session.prompt.bind(session);
@@ -679,7 +679,7 @@ export async function createArchivistRuntime(
 	const resourceLoader = await createArchivistResourceLoader(BUNDLED_POLICY_ID);
 	const searchGate = new SearchTurnGate();
 	const customTools = [...createArchivistTools(container, searchGate)];
-	const coordinator = new ArchivistCoordinator(container, searchGate);
+	const coordinator = new ArchivistCoordinator(container, searchGate, credentials);
 	const services: AgentSessionServices = {
 		cwd: container.layout.home,
 		agentDir: piDir,
@@ -721,7 +721,6 @@ export async function createArchivistRuntime(
 			tools: [...TOOL_NAMES],
 			customTools,
 		});
-		installPromptGuard(created.session, credentials, settingsManager);
 		coordinator.bind(created.session);
 		return { ...created, services, diagnostics: [] };
 	};
@@ -734,7 +733,6 @@ export async function createArchivistRuntime(
 		agentDir: piDir,
 		sessionManager,
 	});
-	installPromptGuard(runtime.session, credentials, settingsManager);
 	coordinator.bind(runtime.session);
 	installSessionBoundary(runtime, container.layout);
 		installModelSnapshotCleanup(runtime, snapshot);
