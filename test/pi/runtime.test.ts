@@ -428,6 +428,24 @@ it("persists model selection before disposal and changes the current session imm
 	}
 });
 
+it("uses the latest live model and thinking settings for a new blank session", async () => {
+	const app = await appWithCredential();
+	const runtime = await createArchivistRuntime(app, selection);
+	const selected = runtime.services.modelRuntime.getModel("openai", "gpt-5.5");
+	if (selected === undefined) throw new Error("Expected a second authenticated model.");
+	try {
+		await runtime.session.setModel(selected);
+		runtime.session.setThinkingLevel("low");
+
+		await runtime.newSession();
+
+		expect(runtime.session.model).toMatchObject({ provider: "openai", id: "gpt-5.5" });
+		expect(runtime.session.thinkingLevel).toBe("low");
+	} finally {
+		await runtime.dispose();
+	}
+});
+
 it("persists thinking selection before disposal and changes the current session immediately", async () => {
 	const app = await appWithCredential();
 	const runtime = await createArchivistRuntime(app, selection);
@@ -1099,6 +1117,11 @@ it("binds one live replacement prompt guard for new, resumed, and forked session
 	await capturedFactory({ ...factoryOptions, sessionStartEvent: { reason: "resume" } as never });
 	await capturedFactory({ ...factoryOptions, sessionStartEvent: { reason: "fork" } as never });
 	await capturedFactory({ ...factoryOptions, sessionStartEvent: { reason: "fork" } as never }); // rebind fork
+	const replacementOptions = vi.mocked(createAgentSessionFromServices).mock.calls.slice(-4);
+	for (const [options] of replacementOptions) {
+		expect(options).not.toHaveProperty("model");
+		expect(options).not.toHaveProperty("thinkingLevel");
+	}
 	await credentials.modify(selection.provider, async () => ({ type: "api_key", key: "sk-live-login" }));
 	const usable = vi.spyOn(credentials, "hasUsableCredential");
 	await (fresh as unknown as AgentSession).prompt("new prompt");

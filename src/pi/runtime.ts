@@ -697,13 +697,13 @@ export async function createArchivistRuntime(
 			...(snapshot === undefined ? {} : { modelsStorePath: snapshot.storePath }),
 			allowModelNetwork: false,
 		});
-	const model = resolvedSelection === undefined
+	const startupModel = resolvedSelection === undefined
 		? undefined
 		: modelRuntime.getModel(
 			resolvedSelection.provider,
 			resolvedSelection.modelId,
 		);
-	if (selection !== undefined && model === undefined) {
+	if (selection !== undefined && startupModel === undefined) {
 		throw stableError(
 			"ARCHIVIST_PI_MODEL_UNAVAILABLE",
 			"The selected Archivist model is unavailable.",
@@ -748,14 +748,36 @@ export async function createArchivistRuntime(
 				"The Archivist session location is invalid.",
 			);
 		}
+		const blankSessionSelection = sessionStartEvent?.reason === "new"
+			? {
+					provider: settingsManager.getDefaultProvider(),
+					modelId: settingsManager.getDefaultModel(),
+					thinking: settingsManager.getDefaultThinkingLevel(),
+				}
+			: undefined;
+		const sessionModel = sessionStartEvent === undefined
+			? startupModel
+			: blankSessionSelection === undefined ||
+				typeof blankSessionSelection.provider !== "string" ||
+				typeof blankSessionSelection.modelId !== "string"
+				? undefined
+				: modelRuntime.getModel(
+						blankSessionSelection.provider,
+						blankSessionSelection.modelId,
+					);
+		const thinkingLevel = sessionStartEvent === undefined
+			? resolvedSelection?.thinking
+			: validThinkingLevel(blankSessionSelection?.thinking)
+				? blankSessionSelection.thinking
+				: undefined;
 		const created = await createAgentSessionFromServices({
 			services,
 			sessionManager,
 			...(sessionStartEvent === undefined ? {} : { sessionStartEvent }),
-			...(model === undefined ? {} : { model }),
-			...(model === undefined || resolvedSelection?.thinking === undefined
+			...(sessionModel === undefined ? {} : { model: sessionModel }),
+			...(sessionModel === undefined || thinkingLevel === undefined
 				? {}
-				: { thinkingLevel: resolvedSelection.thinking }),
+				: { thinkingLevel }),
 			tools: [...TOOL_NAMES],
 			customTools,
 		});
@@ -764,7 +786,7 @@ export async function createArchivistRuntime(
 			...created,
 			services,
 			diagnostics: [],
-			...(model === undefined
+			...(sessionModel === undefined
 				? { modelFallbackMessage: FIRST_RUN_MODEL_FALLBACK_MESSAGE }
 				: {}),
 		};

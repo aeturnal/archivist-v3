@@ -183,30 +183,10 @@ export class DeferredOpenAiEmbeddingProvider implements EmbeddingProvider {
 	readonly provider = "openai" as const;
 	readonly model = MODEL;
 	readonly dimensions: 1536 = EMBEDDING_DIMENSIONS;
-	private initialized: OpenAiEmbeddingProvider | undefined;
-	private initialization: Promise<OpenAiEmbeddingProvider> | undefined;
-
 	constructor(private readonly authPath: string) {}
 
-	private getProvider(): Promise<OpenAiEmbeddingProvider> {
-		if (this.initialization === undefined) {
-			const initialization = OpenAiEmbeddingProvider.fromIsolatedAuth(
-				this.authPath,
-			);
-			this.initialization = initialization;
-			void initialization.catch(() => {
-				if (this.initialization === initialization) {
-					this.initialization = undefined;
-				}
-			});
-		}
-		return this.initialization;
-	}
-
 	async embed(texts: readonly string[]): Promise<Float32Array[]> {
-		if (this.initialized === undefined) {
-			this.initialized = await this.getProvider();
-		}
-		return this.initialized.embed(texts);
+		const provider = await OpenAiEmbeddingProvider.fromIsolatedAuth(this.authPath);
+		return provider.embed(texts);
 	}
 }

@@ -262,34 +262,28 @@ it("does no auth, client, or network work in the deferred constructor", async ()
 	expect(sdk.createEmbedding).not.toHaveBeenCalled();
 });
 
-it("caches the successfully initialized provider after the first embed", async () => {
-	const authPath = await writeAuth({
-		openai: { type: "api_key", key: "isolated-secret" },
-	});
+it("refreshes the isolated API key for each embedding operation", async () => {
+	const layout = await temporaryLayout();
+	const store = IsolatedCredentialStore.load(layout);
+	await store.modify("openai", async () => ({
+		type: "api_key",
+		key: "sk-first-operation",
+	}));
 	sdk.createEmbedding.mockResolvedValue(
 		embeddingResponse([embedding(0, Array(1536).fill(1))]),
 	);
-	const provider = new DeferredOpenAiEmbeddingProvider(authPath);
+	const provider = new DeferredOpenAiEmbeddingProvider(layout.piAuth);
 
 	await provider.embed(["first"]);
+	await store.modify("openai", async () => ({
+		type: "api_key",
+		key: "sk-second-operation",
+	}));
 	await provider.embed(["second"]);
 
-	expect(sdk.construct).toHaveBeenCalledTimes(1);
-	expect(sdk.createEmbedding).toHaveBeenCalledTimes(2);
-});
-
-it("shares one provider initialization across concurrent first embeds", async () => {
-	const authPath = await writeAuth({
-		openai: { type: "api_key", key: "isolated-secret" },
-	});
-	sdk.createEmbedding.mockResolvedValue(
-		embeddingResponse([embedding(0, Array(1536).fill(1))]),
-	);
-	const provider = new DeferredOpenAiEmbeddingProvider(authPath);
-
-	await Promise.all([provider.embed(["first"]), provider.embed(["second"])]);
-
-	expect(sdk.construct).toHaveBeenCalledTimes(1);
+	expect(sdk.construct).toHaveBeenNthCalledWith(1, { apiKey: "sk-first-operation" });
+	expect(sdk.construct).toHaveBeenNthCalledWith(2, { apiKey: "sk-second-operation" });
+	expect(sdk.construct).toHaveBeenCalledTimes(2);
 	expect(sdk.createEmbedding).toHaveBeenCalledTimes(2);
 });
 
