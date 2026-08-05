@@ -4,9 +4,9 @@
 
 **Goal:** Let Archivist answer corpus questions once in normal assistant prose, with up to three transparent searches and no mandatory answer-submission workflow.
 
-**Architecture:** Keep each retrieval call bounded by the existing query-run policy, but replace the Pi-facing boolean search gate with a three-use counter reset by user messages and session replacement. Remove `submit_grounded_answer` only from the active Pi surface and simplify the runtime coordinator to budget reset and prompt protection; retain dormant publication modules. Close live Pi search traces at the search-tool boundary with retrieval statuses so direct publication-service tests remain isolated and usable.
+**Architecture:** Keep each retrieval call bounded by the existing query-run policy, but replace the Pi-facing boolean gate with a three-use counter reset by user messages and session replacement. Remove the synthetic correction before deactivating `submit_grounded_answer`, then close live Pi search traces at the tool boundary with explicit success, failure, and cancellation events. Keep publication and citation-validation modules dormant for a future redesign.
 
-**Tech Stack:** TypeScript, TypeBox, Vitest, `@earendil-works/pi-coding-agent`, existing Archivist retrieval/evidence/trace services.
+**Tech Stack:** TypeScript, TypeBox, Vitest, `@earendil-works/pi-coding-agent`, and existing Archivist retrieval, evidence, and trace services.
 
 ## Global Constraints
 
@@ -18,6 +18,7 @@
 - Keep every existing per-search candidate, evidence, read, deadline, fingerprint, active-version, and redaction limit.
 - Visible search output may expose only safe counts, query-run IDs, evidence IDs, logical document metadata, headings, complete issued text, and public stable codes.
 - Do not expose vectors, scores, database row IDs, internal document/version/chunk IDs, paths, hashes, credentials, or private exception text.
+- Use `query_completed` only for successful retrieval, `query_failed` only for retrieval failure, and `query_cancelled` only for cancellation.
 - Preserve import terminal behavior and historical session readability.
 - Follow TDD and commit each task separately.
 
@@ -38,11 +39,10 @@
 - Produces: `SearchTurnDecision = { allowed: boolean; used: number; limit: number }`
 - Changes: `SearchTurnGateLike.consume(): SearchTurnDecision`
 - Preserves: `SearchTurnGateLike.reset(): void`
-- Consumes later: Task 2 keeps the same gate instance across runtime session creation and resets it on user messages/session replacement.
 
-- [ ] **Step 1: Replace the one-use gate test with failing three-use decision tests**
+- [ ] **Step 1: Replace the one-use gate test with a failing three-use test**
 
-In `test/pi/search-turn-gate.test.ts`, replace the current test with:
+Replace `test/pi/search-turn-gate.test.ts` with:
 
 ```ts
 import { expect, it } from "vitest";
@@ -67,13 +67,11 @@ it("allows three searches, reports exhaustion, and resets", () => {
 
 - [ ] **Step 2: Run the gate test and verify RED**
 
-Run:
-
 ```bash
 npm test -- test/pi/search-turn-gate.test.ts
 ```
 
-Expected: FAIL because the constant is absent and `consume()` still returns booleans.
+Expected: FAIL because the constant is absent and `consume()` returns booleans.
 
 - [ ] **Step 3: Implement the three-use gate**
 
@@ -98,18 +96,10 @@ export class SearchTurnGate implements SearchTurnGateLike {
 
  consume(): SearchTurnDecision {
   if (this.#used >= SEARCHES_PER_USER_MESSAGE) {
-   return {
-    allowed: false,
-    used: this.#used,
-    limit: SEARCHES_PER_USER_MESSAGE,
-   };
+   return { allowed: false, used: this.#used, limit: SEARCHES_PER_USER_MESSAGE };
   }
   this.#used += 1;
-  return {
-   allowed: true,
-   used: this.#used,
-   limit: SEARCHES_PER_USER_MESSAGE,
-  };
+  return { allowed: true, used: this.#used, limit: SEARCHES_PER_USER_MESSAGE };
  }
 
  reset(): void {
@@ -120,20 +110,15 @@ export class SearchTurnGate implements SearchTurnGateLike {
 
 - [ ] **Step 4: Run the gate test and verify GREEN**
 
-Run:
-
 ```bash
 npm test -- test/pi/search-turn-gate.test.ts
 ```
 
 Expected: PASS.
 
-- [ ] **Step 5: Add failing search-tool contract tests**
+- [ ] **Step 5: Add failing search-output and atomic-budget tests**
 
-In `test/pi/tools.test.ts`:
-
-1. Import `SearchTurnGate`.
-2. Update the existing logical-metadata test to create tools with `new SearchTurnGate()` and assert the text contains all three safe identifiers:
+In `test/pi/tools.test.ts`, import `SearchTurnGate` and make the logical-metadata search use it. Assert:
 
 ```ts
 expect(searched.content).toEqual([{
@@ -146,7 +131,7 @@ expect(searched.content).toEqual([{
 }]);
 ```
 
-1. Replace `atomically limits parallel search calls when a shared turn gate is injected` with a four-call test using the production gate:
+Replace the one-call parallel-limit test with:
 
 ```ts
 it("atomically permits three parallel searches and visibly rejects the fourth", async () => {
@@ -157,11 +142,7 @@ it("atomically permits three parallel searches and visibly rejects the fourth", 
  let serviceCalls = 0;
  app.search.search = async () => {
   serviceCalls += 1;
-  return {
-   kind: "success",
-   queryRunId: `run_${serviceCalls}`,
-   results: [],
-  };
+  return { kind: "success", queryRunId: `run_${serviceCalls}`, results: [] };
  };
 
  const results = await Promise.all(
@@ -191,7 +172,7 @@ it("atomically permits three parallel searches and visibly rejects the fourth", 
 });
 ```
 
-1. Add this invalid-input budget test:
+Add an invalid-input test proving schema rejection occurs before budget consumption:
 
 ```ts
 it("does not spend search budget on invalid input", async () => {
@@ -199,10 +180,7 @@ it("does not spend search budget on invalid input", async () => {
   embeddings: new DeterministicFakeEmbeddingProvider(),
  });
  const consume = vi.fn(() => ({ allowed: true, used: 1, limit: 3 }));
- const tools = createArchivistTools(app, {
-  consume,
-  reset: vi.fn(),
- });
+ const tools = createArchivistTools(app, { consume, reset: vi.fn() });
 
  const invalid = await executeTool(tools, "search_corpus", {
   question: "",
@@ -217,7 +195,7 @@ it("does not spend search budget on invalid input", async () => {
 });
 ```
 
-1. Update the retrieval-error test to expect:
+Update the retrieval-error test to expect:
 
 ```text
 Search 1 of 3
@@ -225,24 +203,19 @@ Query Run ID: run_failed
 Corpus retrieval failed: ARCHIVIST_RETRIEVAL_FAILED.
 ```
 
-and safe `searchCount: 1`, `searchLimit: 3` structured details.
+and structured `searchCount: 1`, `searchLimit: 3` fields.
 
-- [ ] **Step 6: Run focused tool tests and verify RED**
-
-Run:
+- [ ] **Step 6: Run tool tests and verify RED**
 
 ```bash
 npm test -- test/pi/tools.test.ts
 ```
 
-Expected: FAIL because search output has no budget header or visible query-run ID, the gate still uses boolean checks in the tool, and retrieval errors still instruct submission.
+Expected: FAIL because search output lacks budget metadata and still contains a submission instruction on retrieval failure.
 
-- [ ] **Step 7: Implement transparent search-budget rendering**
+- [ ] **Step 7: Implement transparent search rendering**
 
-In `src/pi/tools.ts`:
-
-1. Import `SEARCHES_PER_USER_MESSAGE` with `SearchTurnGateLike`.
-2. After schema validation, obtain one decision before starting retrieval:
+In `src/pi/tools.ts`, import `SEARCHES_PER_USER_MESSAGE`, then replace the boolean gate branch with:
 
 ```ts
 const allowance = searchGate?.consume() ?? {
@@ -263,26 +236,18 @@ if (!allowance.allowed) {
 }
 ```
 
-1. Add a local header helper:
+Add:
 
 ```ts
-function searchHeader(
- used: number,
- limit: number,
- queryRunId: string,
-): string {
+function searchHeader(used: number, limit: number, queryRunId: string): string {
  return `Search ${used} of ${limit}\nQuery Run ID: ${queryRunId}`;
 }
 ```
 
-1. Render successful search content with:
+Render success with:
 
 ```ts
-const header = searchHeader(
- allowance.used,
- allowance.limit,
- searched.queryRunId,
-);
+const header = searchHeader(allowance.used, allowance.limit, searched.queryRunId);
 const body = evidence.map(renderEvidence).join("\n\n");
 return result(body.length === 0 ? header : `${header}\n\n${body}`, {
  kind: "search" as const,
@@ -294,7 +259,7 @@ return result(body.length === 0 ? header : `${header}\n\n${body}`, {
 });
 ```
 
-1. Render retrieval errors with the same header, public code, counts, and no submission instruction:
+Render retrieval failure with:
 
 ```ts
 const code = publicCode(searched.error.code);
@@ -312,18 +277,16 @@ return result(
 );
 ```
 
-Do not change generic rendering for unrelated private tool failures.
+Do not alter generic rendering for unrelated private failures.
 
-- [ ] **Step 8: Run focused tests and type diagnostics**
-
-Run:
+- [ ] **Step 8: Run focused verification**
 
 ```bash
 npm test -- test/pi/search-turn-gate.test.ts test/pi/tools.test.ts
 npm run typecheck
 ```
 
-Expected: all focused tests and typecheck PASS.
+Expected: PASS.
 
 - [ ] **Step 9: Commit Task 1**
 
@@ -334,19 +297,141 @@ git commit -m "feat: allow bounded query refinement"
 
 ---
 
-### Task 2: Shelf final submission and complete live retrieval traces
+### Task 2: Remove the synthetic correction and simplify runtime coordination
+
+**Files:**
+
+- Modify: `src/pi/runtime.ts`
+- Test: `test/pi/runtime.test.ts`
+
+**Interfaces:**
+
+- Preserves: one shared `SearchTurnGate` per runtime.
+- Changes: `ArchivistCoordinator` only binds sessions, resets the gate, installs prompt protection, and waits for idle.
+- Removes: active answer-run state, correction queueing, final-submission enforcement, and synthetic user messages.
+- Temporarily preserves: the still-active optional `submit_grounded_answer` tool until Task 4.
+
+- [ ] **Step 1: Replace correction tests with failing natural-completion tests**
+
+In `test/pi/runtime.test.ts`, remove tests dedicated to correction queueing, correction retries, active validated finals, and `ARCHIVIST_FINAL_SUBMISSION_REQUIRED`. Keep unrelated credential, session-boundary, model, settings, and runtime tests.
+
+Add:
+
+```ts
+it("accepts searched assistant prose without a synthetic follow-up", async () => {
+ const app = await appWithCredential();
+ const fixture = await createWithFakeRuntime(app);
+ const searched = await app.search.search("What does the corpus say?");
+ if (searched.kind !== "success") {
+  throw new Error("Expected an offline successful search.");
+ }
+ fixture.session.emit(userMessageEvent("What does the corpus say?"));
+ fixture.session.emit(searchEvent(searched.queryRunId));
+ fixture.session.emit(agentEndEvent());
+
+ await runArchivistSession(fixture.runtime);
+
+ expect(fixture.session.followUps).toEqual([]);
+});
+```
+
+Replace the old shared-gate reset test with a production-tools test that:
+
+1. executes three searches in one bound session;
+2. verifies the fourth returns `ARCHIVIST_SEARCH_LIMIT` without another service call;
+3. emits `userMessageEvent("next question")` and verifies the next search begins with `Search 1 of 3`; and
+4. binds a replacement `FakeSession` and verifies its first search also begins with `Search 1 of 3`.
+
+Update the settlement test to expect one `waitForIdle` call per `runArchivistSession` call and no pending follow-up work.
+
+- [ ] **Step 2: Run runtime tests and verify RED**
+
+```bash
+npm test -- test/pi/runtime.test.ts
+```
+
+Expected: FAIL because the coordinator still injects the correction and tracks mandatory final submission.
+
+- [ ] **Step 3: Simplify the coordinator**
+
+In `src/pi/runtime.ts`, remove:
+
+- `CORRECTION`;
+- `ActiveRun`;
+- `resultDetails` and `terminatingResult`;
+- tool-call and agent-end deduplication used only by answer enforcement;
+- correction state, pending follow-up promises, and `finishRun`;
+- `QueryRunId` imports that become unused.
+
+Replace content inspection with a role-only check:
+
+```ts
+function isUserMessage(event: AgentSessionEvent): boolean {
+ return event.type === "message_start" && event.message.role === "user";
+}
+```
+
+Reduce the coordinator to:
+
+```ts
+class ArchivistCoordinator {
+ private session: AgentSession | undefined;
+ private unsubscribe: (() => void) | undefined;
+ private generation = 0;
+
+ constructor(
+  private readonly searchGate: SearchTurnGate,
+  private readonly credentials: IsolatedCredentialStore,
+  private readonly settingsManager: SettingsManager,
+ ) {}
+
+ bind(session: AgentSession): void {
+  if (this.session === session) return;
+  this.unsubscribe?.();
+  this.generation += 1;
+  this.searchGate.reset();
+  this.session = session;
+  installPromptGuard(session, this.credentials, this.settingsManager);
+  this.unsubscribe = session.subscribe((event) => {
+   if (isUserMessage(event)) this.searchGate.reset();
+  });
+ }
+
+ async settle(session: AgentSession): Promise<void> {
+  const generation = this.generation;
+  await session.waitForIdle();
+  if (generation !== this.generation || this.session !== session) return;
+ }
+}
+```
+
+Construct it without `container`. Keep runtime disposal, prompt credential protection, session containment, and weak-map lifecycle unchanged.
+
+- [ ] **Step 4: Run focused runtime verification**
+
+```bash
+npm test -- test/pi/runtime.test.ts
+npm run typecheck
+```
+
+Expected: PASS, and no test observes a synthetic follow-up.
+
+- [ ] **Step 5: Commit Task 2**
+
+```bash
+git add src/pi/runtime.ts test/pi/runtime.test.ts
+git commit -m "fix: stop forcing answer submission"
+```
+
+---
+
+### Task 3: Add retrieval trace-status types
 
 **Files:**
 
 - Modify: `src/domain/contracts.ts`
 - Modify: `src/trace/trace.ts`
-- Modify: `src/pi/tools.ts`
-- Modify: `src/pi/runtime.ts`
-- Modify: `resources/main-agent/AGENTS.md`
 - Test: `test/trace/trace.test.ts`
-- Test: `test/pi/tools.test.ts`
-- Test: `test/pi/runtime.test.ts`
-- Test: `test/pi/resources.test.ts`
 
 **Interfaces:**
 
@@ -354,53 +439,47 @@ git commit -m "feat: allow bounded query refinement"
 - Produces: `ProcessTraceStatus = AnswerStatus | QueryTraceStatus`
 - Changes: `ProcessTrace.status?: ProcessTraceStatus`
 - Changes: `ProcessTraceStore.finish(queryRunId, status: ProcessTraceStatus, event)`
-- Removes from active tools: `submit_grounded_answer`
-- Preserves as dormant modules: `AnswerSchema`, `AnswerPublicationService`, citation validation, and answer rendering.
-- Simplifies: `ArchivistCoordinator` only binds sessions, resets the search budget, installs the prompt guard, and waits for idle.
+- Preserves: dormant publication continues to finish traces with `AnswerStatus`.
 
-- [ ] **Step 1: Add failing process-trace status tests**
+- [ ] **Step 1: Add failing trace-status tests**
 
 In `test/trace/trace.test.ts`, add:
 
 ```ts
 it.each([
- "retrieval_complete",
- "retrieval_error",
- "retrieval_cancelled",
-] as const)("accepts the %s query trace status", (status) => {
+ ["retrieval_complete", "query_completed", undefined],
+ ["retrieval_error", "query_failed", "ARCHIVIST_RETRIEVAL_FAILED"],
+ ["retrieval_cancelled", "query_cancelled", "ARCHIVIST_TOOL_CANCELLED"],
+] as const)("accepts the %s query trace status", (status, eventType, code) => {
  const traces = new ProcessTraceStore();
- traces.start(`run_${status}`, "private question");
- traces.finish(`run_${status}`, status, {
-  type: status === "retrieval_cancelled" ? "query_cancelled" : "query_completed",
+ const queryRunId = `run_${status}`;
+ traces.start(queryRunId, "private question");
+ traces.finish(queryRunId, status, {
+  type: eventType,
   elapsedMs: 2,
-  ...(status === "retrieval_complete"
-   ? {}
-   : { code: status === "retrieval_cancelled"
-    ? "ARCHIVIST_TOOL_CANCELLED"
-    : "ARCHIVIST_RETRIEVAL_FAILED" }),
+  ...(code === undefined ? {} : { code }),
   details: { success: status === "retrieval_complete" },
  });
 
- expect(traces.get(`run_${status}`)?.status).toBe(status);
- expect(traces.render(`run_${status}`)).toContain(`status=${status}`);
+ expect(traces.get(queryRunId)?.status).toBe(status);
+ expect(traces.render(queryRunId)).toContain(eventType);
+ expect(traces.render(queryRunId)).toContain(`status=${status}`);
 });
 ```
 
-Extend the malformed-status test coverage to assert an unknown trace status still throws `ARCHIVIST_TRACE_STATUS_INVALID`.
+Add an assertion that an unknown status still throws `ARCHIVIST_TRACE_STATUS_INVALID`.
 
 - [ ] **Step 2: Run trace tests and verify RED**
-
-Run:
 
 ```bash
 npm test -- test/trace/trace.test.ts
 ```
 
-Expected: FAIL because only `AnswerStatus` is accepted and `query_cancelled` is not a safe rendered event.
+Expected: FAIL because traces accept only `AnswerStatus` and `query_cancelled` is not a safe rendered event.
 
-- [ ] **Step 3: Add query trace status types**
+- [ ] **Step 3: Add separate query and process trace schemas**
 
-In `src/domain/contracts.ts`, immediately after `AnswerStatus` add:
+After `AnswerStatus` in `src/domain/contracts.ts`, add:
 
 ```ts
 export const QueryTraceStatusSchema = Type.Union([
@@ -419,28 +498,57 @@ export type ProcessTraceStatus = Static<typeof ProcessTraceStatusSchema>;
 
 In `src/trace/trace.ts`:
 
-- Replace `AnswerStatusSchema`/`AnswerStatus` imports with `ProcessTraceStatusSchema`/`ProcessTraceStatus`.
-- Change `ProcessTrace.status`, internal `TraceState.status`, and `finish` to `ProcessTraceStatus`.
-- Validate with `ProcessTraceStatusSchema`.
-- Add `query_cancelled` to `safeEventTypes`.
+- import `ProcessTraceStatusSchema` and `ProcessTraceStatus` instead of the answer-only equivalents;
+- use `ProcessTraceStatus` for public and internal trace status fields;
+- validate `finish` with `ProcessTraceStatusSchema`; and
+- add `query_cancelled` to `safeEventTypes`.
 
-Do not change `AnswerSchema` or the publication service’s `AnswerStatus` use.
+Do not modify `AnswerSchema`, citation validation, publication, or rendering.
 
-- [ ] **Step 4: Run trace tests and verify GREEN**
-
-Run:
+- [ ] **Step 4: Run trace and dormant-publication tests**
 
 ```bash
 npm test -- test/trace/trace.test.ts test/evidence/publication.test.ts
+npm run typecheck
 ```
 
-Expected: PASS, including dormant direct publication tests.
+Expected: PASS.
 
-- [ ] **Step 5: Write failing tool tests for six active tools and terminal live-search traces**
+- [ ] **Step 5: Commit Task 3**
+
+```bash
+git add src/domain/contracts.ts src/trace/trace.ts test/trace/trace.test.ts
+git commit -m "feat: record retrieval trace outcomes"
+```
+
+---
+
+### Task 4: Deactivate final submission and close live search traces
+
+**Files:**
+
+- Modify: `src/pi/tools.ts`
+- Modify: `resources/main-agent/AGENTS.md`
+- Test: `test/pi/tools.test.ts`
+- Test: `test/pi/runtime.test.ts`
+- Test: `test/pi/resources.test.ts`
+- Create: `test/pi/session-compat.test.ts`
+
+**Interfaces:**
+
+- Removes from active tools: `submit_grounded_answer`
+- Preserves as dormant modules: `AnswerSchema`, publication, citation validation, and deterministic rendering.
+- Produces live trace mapping:
+  - successful delivered search → `retrieval_complete` + `query_completed`;
+  - delivered retrieval failure → `retrieval_error` + `query_failed`;
+  - post-search cancellation → `retrieval_cancelled` + `query_cancelled`.
+- Changes the bundled policy from eleven tools to ten.
+
+- [ ] **Step 1: Add failing six-tool and live-trace tests**
 
 In `test/pi/tools.test.ts`:
 
-1. Change the tool-list test to expect exactly:
+1. Change the active tool list expectation to exactly:
 
 ```ts
 expect(tools.map((tool) => tool.name)).toEqual([
@@ -453,9 +561,9 @@ expect(tools.map((tool) => tool.name)).toEqual([
 ]);
 ```
 
-1. Remove tests that execute `submit_grounded_answer` through `createArchivistTools`. Keep all direct tests under `test/evidence/publication.test.ts`.
-2. Remove submit counters and invalid submit fixtures from schema/cancellation table tests.
-3. After a real successful `search_corpus` call, assert:
+1. Remove tests that execute submission through `createArchivistTools`; keep `test/evidence/publication.test.ts` unchanged.
+2. Remove submission counters and fixtures from schema and cancellation table tests.
+3. After a real successful search, assert:
 
 ```ts
 expect(app.traces.get(search.queryRunId)).toMatchObject({
@@ -469,7 +577,7 @@ expect(app.traces.get(search.queryRunId)).toMatchObject({
 });
 ```
 
-1. Convert the existing real cancellation test from `weak_evidence/query_failed` to:
+1. Update the real post-search cancellation test to expect:
 
 ```ts
 expect(finish).toHaveBeenCalledWith(
@@ -483,69 +591,51 @@ expect(finish).toHaveBeenCalledWith(
 );
 ```
 
-1. Add a retrieval-failure trace test whose mock preserves the real service boundary state:
+1. Add a retrieval-failure trace test that creates a run and `search_failed` event in the mocked search boundary, returns a private failure message, then asserts:
 
 ```ts
-it("closes a delivered retrieval failure without exposing its private cause", async () => {
- const app = await makeOfflineContainer({
-  embeddings: new DeterministicFakeEmbeddingProvider(),
- });
- app.search.search = async (question) => {
-  const run = app.evidence.begin(question, Date.now());
-  app.traces.start(run.queryRunId, question);
-  app.traces.append(run.queryRunId, {
-   type: "search_failed",
-   elapsedMs: 1,
+expect(app.traces.get(queryRunId)).toMatchObject({
+ status: "retrieval_error",
+ events: expect.arrayContaining([
+  expect.objectContaining({
+   type: "query_failed",
    code: "ARCHIVIST_RETRIEVAL_FAILED",
-   details: {},
-  });
-  return {
-   kind: "retrieval_error",
-   queryRunId: run.queryRunId,
-   results: [],
-   error: {
-    code: "ARCHIVIST_RETRIEVAL_FAILED",
-    message: "private retrieval cause and /private/path",
-   },
-  };
- };
-
- const failed = await executeTool(
-  createArchivistTools(app, new SearchTurnGate()),
-  "search_corpus",
-  { question: "private question" },
- );
- const queryRunId = (failed.details as { queryRunId: string }).queryRunId;
-
- expect(app.traces.get(queryRunId)).toMatchObject({
-  status: "retrieval_error",
-  events: expect.arrayContaining([
-   expect.objectContaining({
-    type: "query_completed",
-    code: "ARCHIVIST_RETRIEVAL_FAILED",
-    details: { evidenceCount: 0, success: false },
-   }),
-  ]),
- });
- expect(JSON.stringify(failed)).not.toMatch(/private retrieval|private\/path|private question/);
+   details: { evidenceCount: 0, success: false },
+  }),
+ ]),
 });
+expect(JSON.stringify(failed)).not.toMatch(
+ /private retrieval|private\/path|private question/,
+);
 ```
 
-1. Keep the existing already-terminal cancellation test and assert the helper does not finish a trace twice.
+Keep the existing already-terminal cancellation test to prove no duplicate finish occurs.
 
-- [ ] **Step 6: Run tool tests and verify RED**
+- [ ] **Step 2: Add failing policy and active-runtime-tool assertions**
 
-Run:
+In `test/pi/resources.test.ts`:
+
+- remove `submit_grounded_answer` from `toolNames`;
+- rename the policy test to “contains the ten-tool closed-world policy”; and
+- assert the policy does not contain `` `submit_grounded_answer` ``.
+
+In `test/pi/runtime.test.ts`:
+
+- remove `submit_grounded_answer` from `toolNames`;
+- change active-tool counts from 11 to 10; and
+- rename test titles from “eleven tools” to “ten tools”.
+
+- [ ] **Step 3: Run focused tests and verify RED**
 
 ```bash
-npm test -- test/pi/tools.test.ts
+npm test -- test/pi/tools.test.ts test/pi/resources.test.ts test/pi/runtime.test.ts
 ```
 
-Expected: FAIL because the submission tool is still active and successful searches do not finish retrieval traces.
+Expected: FAIL because submission remains active, live search traces remain unfinished, and the policy still lists eleven tools.
 
-- [ ] **Step 7: Replace cancellation-only trace closure with bounded search-trace closure**
+- [ ] **Step 4: Generalize search-trace completion**
 
-In `src/pi/tools.ts`, replace `finishCancelledSearch` with one helper that preserves its existing elapsed-time and duplicate-finish guards:
+In `src/pi/tools.ts`, replace `finishCancelledSearch` with:
 
 ```ts
 function finishSearchTrace(
@@ -553,7 +643,7 @@ function finishSearchTrace(
  queryRunId: QueryRunId,
  status: QueryTraceStatus,
  terminal: {
-  readonly type: "query_completed" | "query_cancelled";
+  readonly type: "query_completed" | "query_failed" | "query_cancelled";
   readonly code?: string;
   readonly details: Readonly<Record<string, number | boolean>>;
  },
@@ -590,173 +680,37 @@ function finishSearchTrace(
 }
 ```
 
-Import `QueryTraceStatus` from domain contracts.
+Import `QueryTraceStatus` from domain contracts. Call the helper:
 
-Call it:
-
-- after successful evidence rendering with `retrieval_complete`, `query_completed`, and `{ evidenceCount: evidence.length, success: true }`;
-- before returning a retrieval error with `retrieval_error`, `query_completed`, the public retrieval code, and `{ evidenceCount: 0, success: false }`;
+- after successful evidence preparation with `retrieval_complete`, `query_completed`, and `{ evidenceCount: evidence.length, success: true }`;
+- before returning a retrieval failure with `retrieval_error`, `query_failed`, the public retrieval code, and `{ evidenceCount: 0, success: false }`; and
 - after post-search cancellation with `retrieval_cancelled`, `query_cancelled`, `ARCHIVIST_TOOL_CANCELLED`, and `{ success: false }`.
 
-- [ ] **Step 8: Remove the active submission tool without deleting publication modules**
+- [ ] **Step 5: Remove only the active submission tool surface**
 
 In `src/pi/tools.ts`:
 
-- Remove `SubmitAnswerSchema`.
-- Remove the `submit_grounded_answer` tool definition.
-- Remove tool-local submission validation helpers and public validation-code sets that become unused.
-- Keep `AnswerSchema`, publication, citation, and rendering source files untouched.
-- Keep public retrieval/evidence error codes.
-
-Run:
-
-```bash
-npm test -- test/pi/tools.test.ts test/evidence/publication.test.ts
-```
-
-Expected: PASS.
-
-- [ ] **Step 9: Replace runtime correction tests with failing natural-completion tests**
-
-In `test/pi/runtime.test.ts`:
-
-1. Remove `submit_grounded_answer` from `toolNames`; change all active-tool counts from 11 to 10 and test names from “eleven” to “ten”.
-2. Remove `finalEvent` and tests specific to active-run acceptance, correction queuing, `ARCHIVIST_FINAL_SUBMISSION_REQUIRED`, and correction-pending work.
-3. Add:
-
-```ts
-it("accepts searched assistant prose without a synthetic follow-up", async () => {
- const app = await appWithCredential();
- const fixture = await createWithFakeRuntime(app);
- const searched = await app.search.search("What does the corpus say?");
- if (searched.kind !== "success") {
-  throw new Error("Expected an offline successful search.");
- }
- fixture.session.emit(userMessageEvent("What does the corpus say?"));
- fixture.session.emit(searchEvent(searched.queryRunId));
- fixture.session.emit(agentEndEvent());
-
- await runArchivistSession(fixture.runtime);
-
- expect(fixture.session.followUps).toEqual([]);
-});
-```
-
-1. Replace the shared-gate session test with one that captures production tools, executes three searches and one rejected fourth search, emits `userMessageEvent("next question")`, and asserts the next search succeeds. Rebind to a replacement `FakeSession` and assert that session also starts at `Search 1 of 3`.
-2. Update the coordinator settlement test to expect one `waitForIdle` call per `runArchivistSession` call and no pending follow-up work.
-
-- [ ] **Step 10: Run runtime tests and verify RED**
-
-Run:
-
-```bash
-npm test -- test/pi/runtime.test.ts
-```
-
-Expected: FAIL because the coordinator still injects corrections, tracks submissions, and preserves the old one-search state.
-
-- [ ] **Step 11: Simplify the runtime coordinator**
-
-In `src/pi/runtime.ts`:
-
-- Remove `CORRECTION`, `ActiveRun`, `resultDetails`, `terminatingResult`, tool-call tracking, accepted/final state, correction pending/queues, terminal failure inspection, and `finishRun`.
-- Replace `userMessageText` with a role check because message contents are no longer classified:
-
-```ts
-function isUserMessage(event: AgentSessionEvent): boolean {
- return event.type === "message_start" && event.message.role === "user";
-}
-```
-
-- Keep `ArchivistCoordinator` as a small session-bound budget resetter:
-
-```ts
-class ArchivistCoordinator {
- private session: AgentSession | undefined;
- private unsubscribe: (() => void) | undefined;
- private generation = 0;
-
- constructor(
-  private readonly searchGate: SearchTurnGate,
-  private readonly credentials: IsolatedCredentialStore,
-  private readonly settingsManager: SettingsManager,
- ) {}
-
- bind(session: AgentSession): void {
-  if (this.session === session) return;
-  this.unsubscribe?.();
-  this.generation += 1;
-  this.searchGate.reset();
-  this.session = session;
-  installPromptGuard(session, this.credentials, this.settingsManager);
-  this.unsubscribe = session.subscribe((event) => {
-   if (isUserMessage(event)) this.searchGate.reset();
-  });
- }
-
- async settle(session: AgentSession): Promise<void> {
-  const generation = this.generation;
-  await session.waitForIdle();
-  if (generation !== this.generation || this.session !== session) return;
- }
-}
-```
-
-- Construct it without `container`.
-- Keep runtime disposal, session-boundary checks, prompt credential protection, and weak-map lifecycle unchanged.
-
-- [ ] **Step 12: Remove submission from the bundled closed-world policy**
+- remove `SubmitAnswerSchema`;
+- remove the `submit_grounded_answer` tool definition;
+- remove tool-local submission validation helpers and validation-code sets that become unused; and
+- leave domain answer schemas and every file under `src/evidence/` intact.
 
 In `resources/main-agent/AGENTS.md`:
 
-- Change “eleven tools” to “ten tools”.
-- Remove only the `submit_grounded_answer` bullet.
-- Keep all four standard tools and all closed-world/security text.
-- Add no answer procedure or replacement tool guidance.
+- change “eleven tools” to “ten tools”;
+- remove only the `submit_grounded_answer` bullet; and
+- keep all standard tools and closed-world/security text without replacement workflow language.
 
-In `test/pi/resources.test.ts`:
-
-- Remove `submit_grounded_answer` from `toolNames`.
-- Rename the policy test to “contains the ten-tool closed-world policy”.
-- Assert `policy` does not contain `` `submit_grounded_answer` ``.
-- Preserve all ambient-resource and security assertions.
-
-- [ ] **Step 13: Run Task 2 focused suites and typecheck**
-
-Run:
+- [ ] **Step 6: Run focused behavior tests**
 
 ```bash
-npm test -- test/trace/trace.test.ts test/evidence/publication.test.ts test/pi/tools.test.ts test/pi/runtime.test.ts test/pi/resources.test.ts
+npm test -- test/pi/tools.test.ts test/pi/resources.test.ts test/pi/runtime.test.ts test/evidence/publication.test.ts
 npm run typecheck
 ```
 
-Expected: all focused tests and typecheck PASS.
+Expected: PASS. Direct publication tests remain green even though the Pi tool is inactive.
 
-- [ ] **Step 14: Commit Task 2**
-
-```bash
-git add src/domain/contracts.ts src/trace/trace.ts src/pi/tools.ts src/pi/runtime.ts resources/main-agent/AGENTS.md test/trace/trace.test.ts test/pi/tools.test.ts test/pi/runtime.test.ts test/pi/resources.test.ts
-git commit -m "feat: accept natural corpus answers"
-```
-
----
-
-### Task 3: Historical-session compatibility and current documentation
-
-**Files:**
-
-- Create: `test/pi/session-compat.test.ts`
-- Modify: `README.md`
-- Modify: `docs/layer-1.md`
-- Modify: `test/release/layer-1-contract.test.ts`
-
-**Interfaces:**
-
-- Consumes: Task 2’s ten active tools and retrieval trace statuses.
-- Produces: a regression fixture proving old stored submission entries remain parseable even though the tool is inactive.
-- Produces: current user documentation for three searches and one normal assistant response.
-
-- [ ] **Step 1: Add a failing/characterization compatibility test for historical submission entries**
+- [ ] **Step 7: Add historical-session compatibility coverage**
 
 Create `test/pi/session-compat.test.ts`:
 
@@ -776,7 +730,7 @@ const zeroUsage = {
  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-it("loads historical submit_grounded_answer messages without an active tool", async () => {
+it("loads historical submission messages without an active submission tool", async () => {
  const root = await mkdtemp(join(tmpdir(), "archivist-legacy-session-"));
  const sessions = join(root, "sessions");
  const manager = SessionManager.create(root, sessions);
@@ -792,8 +746,8 @@ it("loads historical submit_grounded_answer messages without an active tool", as
    },
   }],
   api: "openai-codex-responses",
-  provider: "openai",
-  model: "gpt-5",
+  provider: "openai-codex",
+  model: "gpt-5.6-sol",
   usage: zeroUsage,
   stopReason: "toolUse",
   timestamp: 1,
@@ -827,65 +781,96 @@ it("loads historical submit_grounded_answer messages without an active tool", as
 });
 ```
 
-- [ ] **Step 2: Run the compatibility test**
-
 Run:
 
 ```bash
 npm test -- test/pi/session-compat.test.ts
 ```
 
-Expected: PASS as a characterization of Pi’s session format using the installed `openai-codex-responses` API identifier.
+Expected: PASS as a characterization of Pi’s session format.
 
-- [ ] **Step 3: Update README and Layer 1 operating documentation**
+- [ ] **Step 8: Commit Task 4**
 
-In `README.md`:
+```bash
+git add src/pi/tools.ts resources/main-agent/AGENTS.md test/pi/tools.test.ts test/pi/runtime.test.ts test/pi/resources.test.ts test/pi/session-compat.test.ts
+git commit -m "feat: shelf grounded answer submission"
+```
 
-- Replace “private, citation-grounded terminal interface” with “private terminal interface”.
-- Replace the claim that Layer 1 “publishes only citation-grounded answers” with text that it returns bounded corpus evidence for normal assistant responses.
-- Change “seven corpus tools” to “six corpus tools”.
-- Keep the closed-world/no-general-knowledge statement and standard-tool disclosure.
+---
 
-In `docs/layer-1.md`:
+### Task 5: Update current documentation and run complete verification
 
-- Rename “Query and publication limits” to “Query and retrieval limits”.
-- Document exactly three `search_corpus` calls per user message and one bounded service search per query run.
-- Keep max candidates, max complete chunks, max rereads, deadline, and evidence exposure limits.
-- Remove active-workflow claims for 24 answer claims, four citations per claim, one correction, exact-quote validation, and application-rendered line citations.
-- State that search output visibly includes query-run and evidence IDs, and final prose is a normal model response rather than application-validated publication.
-- List the six corpus tools without `submit_grounded_answer`.
-- Document `retrieval_complete`, `retrieval_error`, and `retrieval_cancelled` as process-local live query trace outcomes.
+**Files:**
 
-Do not rewrite historical specs under `docs/superpowers/specs/`.
+- Modify: `README.md`
+- Modify: `docs/layer-1.md`
+- Modify: `test/release/layer-1-contract.test.ts`
 
-- [ ] **Step 4: Update release-contract assertions and verify RED/GREEN**
+**Interfaces:**
+
+- Consumes: ten active tools, three searches per user message, visible run/evidence IDs, and retrieval trace statuses.
+- Produces: current user documentation without mandatory publication claims.
+
+- [ ] **Step 1: Update release-contract assertions first**
 
 In `test/release/layer-1-contract.test.ts`:
 
-- Replace `citation-grounded` README expectations with the new bounded-evidence wording.
-- Replace `one search/run` as the public-flow assertion with both:
+- replace the `citation-grounded` README expectation with bounded-evidence wording;
+- replace the public `one search/run` assertion with:
 
 ```ts
 expect(layerOne).toContain("three `search_corpus` calls per user message");
 expect(layerOne).toContain("one bounded service search per query run");
 ```
 
-- Remove current-operation assertions for answer claim/citation/correction limits and `submit_grounded_answer`.
-- Add assertions for all three retrieval trace statuses, visible query-run/evidence IDs, “six corpus tools”, and normal assistant response wording.
-- Assert current README and Layer 1 docs do not list `submit_grounded_answer` as active.
-- Keep installation, credential isolation, recovery, privacy, standard-tool, offline-test, and real-provider-test assertions unchanged.
+- remove active-workflow assertions for 24 answer claims, four citations per claim, one correction, application line citations, and `submit_grounded_answer`;
+- add assertions for `retrieval_complete`, `retrieval_error`, `retrieval_cancelled`, visible query-run/evidence IDs, “six corpus tools”, and normal assistant responses;
+- assert README and `docs/layer-1.md` do not list `submit_grounded_answer` as active; and
+- retain install, credential isolation, recovery, privacy, standard-tool, offline-test, and real-provider-test assertions.
 
-Run:
+- [ ] **Step 2: Run the release test and verify RED**
 
 ```bash
-npm test -- test/pi/session-compat.test.ts test/release/layer-1-contract.test.ts
+npm test -- test/release/layer-1-contract.test.ts
 ```
 
-Expected: PASS after documentation and assertions agree.
+Expected: FAIL because current documentation still describes mandatory validated publication and seven corpus tools.
 
-- [ ] **Step 5: Run proactive diagnostics on all changed TypeScript files**
+- [ ] **Step 3: Update README**
 
-Run LSP diagnostics for:
+In `README.md`:
+
+- replace “private, citation-grounded terminal interface” with “private terminal interface”;
+- replace “publishes only citation-grounded answers” with wording that Archivist returns bounded corpus evidence for normal assistant responses;
+- change “seven corpus tools” to “six corpus tools”; and
+- keep closed-world, no-general-knowledge, standard-tool, privacy, and credential disclosures.
+
+- [ ] **Step 4: Update the Layer 1 operating contract**
+
+In `docs/layer-1.md`:
+
+- rename “Query and publication limits” to “Query and retrieval limits”;
+- document exactly three `search_corpus` calls per user message and one bounded service search per query run;
+- retain candidate, complete-chunk, reread, deadline, and evidence-exposure limits;
+- remove active workflow claims for answer claim/citation/correction limits, exact-quote validation, and application-rendered line citations;
+- state that search output visibly contains query-run and evidence IDs;
+- state that final prose is a normal assistant response rather than application-validated publication;
+- list the six corpus tools without `submit_grounded_answer`; and
+- document the three process-local retrieval trace outcomes.
+
+Do not rewrite historical design documents.
+
+- [ ] **Step 5: Run documentation contract tests**
+
+```bash
+npm test -- test/release/layer-1-contract.test.ts test/pi/session-compat.test.ts
+```
+
+Expected: PASS.
+
+- [ ] **Step 6: Run proactive diagnostics**
+
+Run LSP diagnostics on:
 
 ```text
 src/domain/contracts.ts
@@ -904,9 +889,7 @@ test/release/layer-1-contract.test.ts
 
 Expected: zero TypeScript errors.
 
-- [ ] **Step 6: Run complete verification**
-
-Run:
+- [ ] **Step 7: Run complete verification**
 
 ```bash
 npm test
@@ -917,18 +900,18 @@ git diff --check
 
 Expected: all tests pass, typecheck and build succeed, and `git diff --check` prints no output.
 
-Also verify:
+Verify removed active behavior:
 
 ```bash
 rg -n "Use submit_grounded_answer now|ARCHIVIST_FINAL_SUBMISSION_REQUIRED" src resources test/pi
 rg -n "submit_grounded_answer" resources/main-agent/AGENTS.md README.md docs/layer-1.md
 ```
 
-Expected: both commands print no output. References remain only in dormant publication/history compatibility tests and historical design documents where appropriate.
+Expected: both commands print no output. References remain only in dormant publication/history tests and historical design documents where appropriate.
 
-- [ ] **Step 7: Commit Task 3**
+- [ ] **Step 8: Commit Task 5**
 
 ```bash
-git add README.md docs/layer-1.md test/pi/session-compat.test.ts test/release/layer-1-contract.test.ts
+git add README.md docs/layer-1.md test/release/layer-1-contract.test.ts
 git commit -m "docs: document natural query completion"
 ```
