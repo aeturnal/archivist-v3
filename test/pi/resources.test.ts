@@ -6,7 +6,9 @@ import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
+import { createIsolatedPiSettingsManager } from "../../src/pi/isolated-config.js";
 import { createArchivistResourceLoader } from "../../src/pi/resources.js";
+import { temporaryLayout } from "../helpers.js";
 
 const execFileAsync = promisify(execFile);
 const projectRoot = resolve(import.meta.dirname, "../..");
@@ -61,6 +63,39 @@ it("loads only the bundled Archivist policy", async () => {
 	expect(loader.getAppendSystemPrompt()).toEqual([]);
 	expect(loader.getAppendSystemPromptSources()).toEqual([]);
 	expect(loader).toSatisfy((value): value is ResourceLoader => value satisfies ResourceLoader);
+});
+
+it("does not load resources configured in isolated global settings", async () => {
+	const layout = await temporaryLayout();
+	const settings = await createIsolatedPiSettingsManager(layout);
+	settings.setPackages([{
+		source: "ambient-package",
+		extensions: ["extension"],
+		skills: ["skill"],
+		prompts: ["prompt"],
+		themes: ["theme"],
+	}]);
+	settings.setExtensionPaths(["extension"]);
+	settings.setSkillPaths(["skill"]);
+	settings.setPromptTemplatePaths(["prompt"]);
+	settings.setThemePaths(["theme"]);
+	settings.setEnableSkillCommands(true);
+	await settings.flush();
+
+	const restored = await createIsolatedPiSettingsManager(layout);
+	expect(restored.getPackages()).toEqual([expect.objectContaining({ source: "ambient-package" })]);
+	expect(restored.getExtensionPaths()).toEqual(["extension"]);
+	expect(restored.getSkillPaths()).toEqual(["skill"]);
+	expect(restored.getPromptTemplatePaths()).toEqual(["prompt"]);
+	expect(restored.getThemePaths()).toEqual(["theme"]);
+	expect(restored.getEnableSkillCommands()).toBe(true);
+	expect(restored.getProjectSettings()).toEqual({});
+
+	const loader = await createArchivistResourceLoader(policyPath);
+	expect(loader.getExtensions().extensions).toEqual([]);
+	expect(loader.getSkills().skills).toEqual([]);
+	expect(loader.getPrompts().prompts).toEqual([]);
+	expect(loader.getThemes().themes).toEqual([]);
 });
 
 it("contains the seven-tool closed-world policy", async () => {

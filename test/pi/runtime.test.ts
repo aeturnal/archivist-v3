@@ -278,9 +278,7 @@ it("uses isolated managers, literal resources, explicit model/thinking, and exac
 		expect(modelCreates[0]).not.toHaveProperty("authPath");
 		expect(sessionCreates).toEqual([[app.layout.home, app.layout.sessionsDir]]);
 		expect(settingsCreates).not.toHaveBeenCalled();
-		expect(settingsInMemory).toHaveBeenCalledWith({}, {
-			projectTrusted: false,
-		});
+		expect(settingsInMemory).not.toHaveBeenCalled();
 		expect(runtime.services.settingsManager.isProjectTrusted()).toBe(false);
 		expect(runtime.cwd).toBe(app.layout.home);
 		expect(runtime.services.agentDir).toBe(dirname(app.layout.piAuth));
@@ -437,12 +435,12 @@ it.skipIf(process.platform === "win32")(
 	},
 );
 
-it("rejects models when their Pi parent is no longer private", async () => {
+it("rejects settings before models when their shared Pi parent is no longer private", async () => {
 	const app = await appWithCredential();
 	await writeFile(app.layout.piModels, '{"providers":{}}', { mode: 0o600 });
 	await chmod(dirname(app.layout.piModels), 0o755);
 
-	await expectModelsFailureBeforeRuntime(app, "models-parent-secret");
+	await expectSettingsFailureBeforeRuntime(app, "models-parent-secret");
 });
 
 it.each([
