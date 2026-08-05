@@ -250,6 +250,57 @@ it("advances cleanup with compare-and-set progress and finishes absent cleanup",
 	await expect(app.registry.finishCleanup(cleanupId)).resolves.toBeUndefined();
 });
 
+it.each([
+	["pending", "pending"],
+	["pending", "source_deleted"],
+	["vectors_deleted", "pending"],
+	["vectors_deleted", "vectors_deleted"],
+	["source_deleted", "pending"],
+	["source_deleted", "vectors_deleted"],
+	["source_deleted", "source_deleted"],
+] as const)("rejects cleanup transition %s -> %s without changing progress", async (from, to) => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const ready = await seedReadyVersion(app, {
+		documentId: `doc_cleanup_${from}_${to}`,
+		versionId: `ver_cleanup_${from}_${to}`,
+	});
+	const cleanupId = (await app.registry.deactivateDocuments([ready.documentId])).cleanupIds[0]!;
+
+	if (from === "vectors_deleted" || from === "source_deleted") {
+		await app.registry.advanceCleanup(cleanupId, "pending", "vectors_deleted");
+	}
+	if (from === "source_deleted") {
+		await app.registry.advanceCleanup(cleanupId, "vectors_deleted", "source_deleted");
+	}
+
+	await expect(app.registry.advanceCleanup(cleanupId, from, to)).rejects.toMatchObject({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+	});
+	expect(await app.registry.getCleanup(cleanupId)).toMatchObject({ step: from });
+});
+
+it("does not finish cleanup before source deletion", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const ready = await seedReadyVersion(app, {
+		documentId: "doc_cleanup_finish",
+		versionId: "ver_cleanup_finish",
+	});
+	const cleanupId = (await app.registry.deactivateDocuments([ready.documentId])).cleanupIds[0]!;
+
+	await expect(app.registry.finishCleanup(cleanupId)).rejects.toMatchObject({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+	});
+	await app.registry.advanceCleanup(cleanupId, "pending", "vectors_deleted");
+	await expect(app.registry.finishCleanup(cleanupId)).rejects.toMatchObject({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+	});
+	expect(await app.registry.getCleanup(cleanupId)).toMatchObject({
+		step: "vectors_deleted",
+	});
+});
+
 it("never deletes metadata for an active cleanup target", async () => {
 	const app = await makeRegistryFixture(createLayer2Fingerprint());
 	registries.add(app.registry);
@@ -348,6 +399,41 @@ it("rejects rebuild with incomplete work and overwrites only a failed singleton"
 	await app.registry.markInterruptedRebuildFailed();
 	const second = await app.registry.beginRebuild(createLayer2Fingerprint());
 	expect(second.operationId).not.toBe(first.operationId);
+});
+
+const invalidV2Fingerprints: readonly [string, unknown][] = [
+	["a malformed value", { ...createLayer2Fingerprint(), chunkingVersion: "not-v2" }],
+	["an extra property", { ...createLayer2Fingerprint(), untrusted: true }],
+];
+
+it.each(invalidV2Fingerprints)("rejects %s when beginning a rebuild without mutation", async (_name, fingerprint) => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+
+	await expect(app.registry.beginRebuild(fingerprint as never)).rejects.toMatchObject({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+	});
+	await expect(app.registry.readRebuildOperation()).resolves.toBeUndefined();
+});
+
+it.each(invalidV2Fingerprints)("rejects %s when completing a rebuild without mutation", async (_name, fingerprint) => {
+	const app = await makeRegistryFixture(createLayer1Fingerprint());
+	registries.add(app.registry);
+	const ready = await seedReadyVersion(app, {
+		documentId: "doc_rebuild_invalid_fingerprint",
+		versionId: "ver_rebuild_invalid_fingerprint",
+	});
+	const operation = await app.registry.beginRebuild(createLayer2Fingerprint());
+
+	await expect(
+		app.registry.completeRebuild(
+			operation.operationId,
+			[{ versionId: ready.versionId, expected: [{ chunkId: "chunk_invalid", rowId: "row_invalid" }], actualChunkCount: 1 }],
+			fingerprint as never,
+		),
+	).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
+	await expect(app.registry.readRebuildOperation()).resolves.toEqual(operation);
+	await expect(app.registry.readFingerprint()).resolves.toEqual(createLayer1Fingerprint());
 });
 
 it("completes a rebuild atomically and retains no operation history", async () => {

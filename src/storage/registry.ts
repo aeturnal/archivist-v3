@@ -9,6 +9,7 @@ import {
 } from "../config/fingerprint.js";
 import {
 	IndexFingerprintSchema,
+	IndexFingerprintV2Schema,
 	type ActivationResult,
 	type CleanupRecord,
 	type CleanupStep,
@@ -114,6 +115,24 @@ function parseFingerprint(value: string | null): IndexFingerprint {
 		return Value.Clone(parsed) as IndexFingerprint;
 	} catch (error) { throw isStableError(error) ? error : integrityError(); }
 }
+function validateV2Fingerprint(value: unknown): IndexFingerprintV2 {
+	if (!Value.Check(IndexFingerprintV2Schema, value)) throw registryError();
+	return Value.Clone(value) as IndexFingerprintV2;
+}
+function parseV2Fingerprint(value: string): IndexFingerprintV2 {
+	return validateV2Fingerprint(parseFingerprint(value));
+}
+function sameV2Fingerprint(first: IndexFingerprintV2, second: IndexFingerprintV2): boolean {
+	return [
+		"value", "provider", "model", "dimensions", "normalization", "metric",
+		"embeddingImplementation", "chunkingVersion", "targetChunkCharacters",
+		"overlapCharacters", "schemaVersion",
+	].every((field) => first[field as keyof IndexFingerprintV2] === second[field as keyof IndexFingerprintV2]);
+}
+function canAdvanceCleanup(from: CleanupStep, to: CleanupStep): boolean {
+	return (from === "pending" && to === "vectors_deleted") ||
+		(from === "vectors_deleted" && to === "source_deleted");
+}
 function fingerprintForValue(value: string): IndexFingerprint | undefined {
 	const v1 = createLayer1Fingerprint();
 	if (value === v1.value) return v1;
@@ -129,8 +148,8 @@ function readCleanup(row: SqlRow): CleanupRecord {
 }
 function readOperation(row: SqlRow): RebuildOperation {
 	const state = requiredString(row, "state");
-	const fingerprint = parseFingerprint(requiredString(row, "target_fingerprint_json"));
-	if (state !== "running" && state !== "failed" || fingerprint.schemaVersion !== 2) throw registryError();
+	const fingerprint = parseV2Fingerprint(requiredString(row, "target_fingerprint_json"));
+	if (state !== "running" && state !== "failed") throw registryError();
 	const stableErrorCode = row.stable_error_code;
 	if (stableErrorCode !== null && typeof stableErrorCode !== "string") throw registryError();
 	return stableErrorCode === null
@@ -354,7 +373,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	async expectedChunks(versionId: VersionId): Promise<readonly ExpectedChunkIdentity[]> { try { return this.expectedFor(versionId); } catch (error) { throw publicError(error); } }
 	async getCleanup(cleanupId: string): Promise<CleanupRecord | undefined> { try { const row = this.database.prepare("SELECT cleanup_id, kind, document_id, version_id, step FROM cleanup_records WHERE cleanup_id = ?").get(cleanupId) as SqlRow | undefined; return row === undefined ? undefined : readCleanup(row); } catch (error) { throw publicError(error); } }
 	async listPendingCleanup(limit: number): Promise<readonly CleanupRecord[]> { try { if (!Number.isInteger(limit) || limit < 0) throw registryError(); return this.database.prepare("SELECT cleanup_id, kind, document_id, version_id, step FROM cleanup_records ORDER BY created_at, cleanup_id LIMIT ?").all(limit).map((row) => readCleanup(row as SqlRow)); } catch (error) { throw publicError(error); } }
-	async advanceCleanup(cleanupId: string, from: CleanupStep, to: CleanupStep): Promise<void> { try { this.transaction(() => { if (this.database.prepare("UPDATE cleanup_records SET step = ?, updated_at = ? WHERE cleanup_id = ? AND step = ?").run(to, Date.now(), cleanupId, from).changes !== 1) throw registryError(); }); } catch (error) { throw publicError(error); } }
+	async advanceCleanup(cleanupId: string, from: CleanupStep, to: CleanupStep): Promise<void> { try { if (!canAdvanceCleanup(from, to)) throw registryError(); this.transaction(() => { if (this.database.prepare("UPDATE cleanup_records SET step = ?, updated_at = ? WHERE cleanup_id = ? AND step = ?").run(to, Date.now(), cleanupId, from).changes !== 1) throw registryError(); }); } catch (error) { throw publicError(error); } }
 	async finishCleanup(cleanupId: string): Promise<void> { try { this.transaction(() => {
 		const row = this.database.prepare("SELECT cleanup_id, document_id, version_id, step FROM cleanup_records WHERE cleanup_id = ?").get(cleanupId) as SqlRow | undefined;
 		if (row === undefined) return;
@@ -415,33 +434,39 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		return { displayNames, cleanupIds };
 	}); } catch (error) { throw publicError(error); } }
 
-	async beginRebuild(target: IndexFingerprintV2): Promise<RebuildOperation> { try { return this.transaction(() => {
-		if (this.database.prepare("SELECT 1 FROM document_versions WHERE state NOT IN ('ready', 'failed') LIMIT 1").get() !== undefined) throw registryError();
-		const existing = this.database.prepare("SELECT state FROM rebuild_operation WHERE id = 1").get() as SqlRow | undefined;
-		if (existing !== undefined && requiredString(existing, "state") === "running") throw rebuildInProgress();
-		const operation: RebuildOperation = { operationId: randomUUID(), state: "running", targetFingerprint: target };
-		this.database.prepare("INSERT INTO rebuild_operation (id, operation_id, state, target_fingerprint_json, stable_error_code, updated_at) VALUES (1, ?, 'running', ?, NULL, ?) ON CONFLICT(id) DO UPDATE SET operation_id = excluded.operation_id, state = excluded.state, target_fingerprint_json = excluded.target_fingerprint_json, stable_error_code = NULL, updated_at = excluded.updated_at").run(operation.operationId, JSON.stringify(target), Date.now());
-		return operation;
-	}); } catch (error) { throw publicError(error); } }
+	async beginRebuild(target: IndexFingerprintV2): Promise<RebuildOperation> { try {
+		const fingerprint = validateV2Fingerprint(target);
+		return this.transaction(() => {
+			if (this.database.prepare("SELECT 1 FROM document_versions WHERE state NOT IN ('ready', 'failed') LIMIT 1").get() !== undefined) throw registryError();
+			const existing = this.database.prepare("SELECT state FROM rebuild_operation WHERE id = 1").get() as SqlRow | undefined;
+			if (existing !== undefined && requiredString(existing, "state") === "running") throw rebuildInProgress();
+			const operation: RebuildOperation = { operationId: randomUUID(), state: "running", targetFingerprint: fingerprint };
+			this.database.prepare("INSERT INTO rebuild_operation (id, operation_id, state, target_fingerprint_json, stable_error_code, updated_at) VALUES (1, ?, 'running', ?, NULL, ?) ON CONFLICT(id) DO UPDATE SET operation_id = excluded.operation_id, state = excluded.state, target_fingerprint_json = excluded.target_fingerprint_json, stable_error_code = NULL, updated_at = excluded.updated_at").run(operation.operationId, JSON.stringify(fingerprint), Date.now());
+			return operation;
+		});
+	} catch (error) { throw publicError(error); } }
 	async readRebuildOperation(): Promise<RebuildOperation | undefined> { try { const row = this.database.prepare("SELECT operation_id, state, target_fingerprint_json, stable_error_code FROM rebuild_operation WHERE id = 1").get() as SqlRow | undefined; return row === undefined ? undefined : readOperation(row); } catch (error) { throw publicError(error); } }
 	async markInterruptedRebuildFailed(): Promise<boolean> { try { return this.transaction(() => this.database.prepare("UPDATE rebuild_operation SET state = 'failed', stable_error_code = 'ARCHIVIST_REBUILD_INTERRUPTED', updated_at = ? WHERE id = 1 AND state = 'running'").run(Date.now()).changes === 1); } catch (error) { throw publicError(error); } }
 	async failRebuild(operationId: string, error: StableError): Promise<void> { try { this.transaction(() => { if (this.database.prepare("UPDATE rebuild_operation SET state = 'failed', stable_error_code = ?, updated_at = ? WHERE id = 1 AND operation_id = ? AND state = 'running'").run(error.code, Date.now(), operationId).changes !== 1) throw registryError(); }); } catch (error) { throw publicError(error); } }
-	async completeRebuild(operationId: string, input: readonly { readonly versionId: VersionId; readonly expected: readonly ExpectedChunkIdentity[]; readonly actualChunkCount: number; }[], fingerprint: IndexFingerprintV2): Promise<void> { try { this.transaction(() => {
+	async completeRebuild(operationId: string, input: readonly { readonly versionId: VersionId; readonly expected: readonly ExpectedChunkIdentity[]; readonly actualChunkCount: number; }[], fingerprint: IndexFingerprintV2): Promise<void> { try {
+		const validatedFingerprint = validateV2Fingerprint(fingerprint);
+		this.transaction(() => {
 		const operation = this.database.prepare("SELECT operation_id, state, target_fingerprint_json FROM rebuild_operation WHERE id = 1").get() as SqlRow | undefined;
 		if (operation === undefined || requiredString(operation, "operation_id") !== operationId || requiredString(operation, "state") !== "running") throw registryError();
-		const target = parseFingerprint(requiredString(operation, "target_fingerprint_json"));
-		if (target.schemaVersion !== 2 || target.value !== fingerprint.value) throw registryError();
+		const target = parseV2Fingerprint(requiredString(operation, "target_fingerprint_json"));
+		if (!sameV2Fingerprint(target, validatedFingerprint)) throw registryError();
 		const active = this.database.prepare("SELECT active_version_id FROM documents WHERE active_version_id IS NOT NULL ORDER BY active_version_id").all().map((row) => requiredString(row as SqlRow, "active_version_id"));
 		if (active.length !== input.length || new Set(input.map((item) => item.versionId)).size !== input.length || !input.every((item) => active.includes(item.versionId))) throw registryError();
 		for (const item of input) {
 			this.assertExpected(item.expected); if (!Number.isInteger(item.actualChunkCount) || item.actualChunkCount <= 0 || item.actualChunkCount !== item.expected.length) throw registryError();
 			this.database.prepare("DELETE FROM expected_chunk_identities WHERE version_id = ?").run(item.versionId);
 			const insert = this.database.prepare("INSERT INTO expected_chunk_identities (version_id, ordinal, chunk_id, row_id) VALUES (?, ?, ?, ?)"); item.expected.forEach((identity, ordinal) => insert.run(item.versionId, ordinal, identity.chunkId, identity.rowId));
-			if (this.database.prepare("UPDATE document_versions SET expected_chunk_count = ?, actual_chunk_count = ?, index_fingerprint = ?, verification_completed_at = ?, updated_at = ? WHERE version_id = ? AND state = 'ready'").run(item.expected.length, item.actualChunkCount, fingerprint.value, Date.now(), Date.now(), item.versionId).changes !== 1) throw registryError();
+			if (this.database.prepare("UPDATE document_versions SET expected_chunk_count = ?, actual_chunk_count = ?, index_fingerprint = ?, verification_completed_at = ?, updated_at = ? WHERE version_id = ? AND state = 'ready'").run(item.expected.length, item.actualChunkCount, validatedFingerprint.value, Date.now(), Date.now(), item.versionId).changes !== 1) throw registryError();
 		}
-		this.database.prepare("UPDATE profile_fingerprint SET value = ?, fingerprint_json = ? WHERE id = 1").run(fingerprint.value, JSON.stringify(fingerprint));
+		this.database.prepare("UPDATE profile_fingerprint SET value = ?, fingerprint_json = ? WHERE id = 1").run(validatedFingerprint.value, JSON.stringify(validatedFingerprint));
 		this.database.prepare("DELETE FROM rebuild_operation WHERE id = 1").run();
-	}); } catch (error) { throw publicError(error); } }
+		});
+	} catch (error) { throw publicError(error); } }
 
 	async recover(): Promise<RecoveryReport> { return { resumed: [], failed: [], cleanupRequired: [] }; }
 
