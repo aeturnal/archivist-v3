@@ -1,60 +1,74 @@
 # Pi-Native Archivist Design
 
-**Date:** 2026-08-02  
-**Status:** Approved  
-**Target:** A new TypeScript application with fresh storage and no compatibility requirement for existing Archivist databases
+**Origin date:** 2026-08-02
+
+**Current revision:** 2026-08-05
+
+**Status:** Approved and authoritative as revised
+
+**History:** This document originated as the 2026-08-02 whole-system design. The 2026-08-05 revision incorporates the approved natural-query-completion design and defines the baseline for future Layer 2 durable ingestion.
+
+**Target:** The current TypeScript Archivist application, its completed Layer 1 contract, and the approved direction for later layers
 
 ## 1. Summary
 
-Archivist will be a dedicated application for asking grounded questions about a private document corpus through Pi's terminal interface. It will embed Pi through the TypeScript SDK and install an `archivist` command. It will not run as a normal project-local Pi extension.
+Archivist is a dedicated application for asking closed-world questions about a private Markdown and text corpus through Pi's terminal interface. It embeds Pi through the TypeScript SDK and installs an `archivist` command. It is not a normal project-local Pi extension.
 
-The first working version will import Markdown and text files into managed storage, create embeddings through OpenAI, store vectors and chunks in embedded LanceDB, and require every corpus answer to pass deterministic citation checks. The product will grow in independent layers until it supports query distillation, expansion, reranking, evidence selection, structured synthesis, citation repair, independent grounding review, regeneration, document cards, durable traces, and evaluation.
+Layer 1 is implemented. It imports files into Archivist-managed storage, creates OpenAI embeddings, stores vectors and chunks in embedded LanceDB, tracks documents in SQLite, and returns bounded, run-scoped evidence. A corpus query completes as normal assistant prose. The live Pi path does not require a final-answer tool, does not validate or rewrite the assistant's prose, and does not inject a follow-up message.
 
-TypeScript owns the application, document lifecycle, schemas, retrieval policy, validation, rendering, configuration, and traces. There is no Python worker in the initial design. Original files are copied into an Archivist-managed corpus during one-time import. Archivist does not depend on the original path afterward.
+TypeScript owns application configuration, managed-corpus lifecycle, schemas, retrieval policy, evidence authorization, redaction, and traces. Pi owns conversation, model execution, standard tools, sessions, and the terminal interface. Original files are copied into managed storage during import; successful import does not leave the corpus dependent on the original path.
 
-Grounded behavior fails closed. Retrieval failure, invalid citations, or unavailable required review cannot become an answer from model memory. General-knowledge answers are disabled.
+Archivist is closed-world for corpus claims. User assertions and model memory are not corpus evidence, and there is no general-knowledge fallback when corpus evidence is absent or retrieval fails. Retrieval and storage boundaries fail closed. Normal assistant prose is governed by the bundled policy rather than by an active application-level final-answer validator.
+
+Layer 2 is future work. It is limited to durable storage, ingestion, integrity, recovery, and corpus administration. It preserves the current query contract.
 
 ## 2. Goals
 
-1. Provide a dedicated Pi user interface through an `archivist` command.
-2. Keep Pi credentials, models, settings, keybindings, sessions, instructions, and tools isolated from normal Pi.
+1. Provide a dedicated Pi terminal application through the `archivist` command.
+2. Keep Archivist's Pi credentials, model configuration, sessions, instructions, and private application state isolated from normal Pi discovery.
 3. Import and own managed copies of Markdown and text documents.
-4. Use OpenAI as the embedding provider while keeping vectors and corpus state local.
-5. Use embedded LanceDB for local vector storage and search.
-6. Build the complete system in working layers, starting with the smallest useful vertical slice.
-7. Require structured final answers with deterministic evidence and citation validation.
-8. Preserve strict separation between retrieval failure, weak evidence, and genuine absence of evidence.
-9. Make each module independently understandable, testable, and replaceable.
-10. Produce structured traces suitable for debugging, history, and evaluation.
-11. Eventually reproduce the valuable query-quality and grounding behavior of Archivist v2 without porting its Python implementation line by line.
+4. Use OpenAI as the embedding provider while keeping registry, vectors, managed sources, and traces local unless a later design says otherwise.
+5. Use SQLite for authoritative document state and embedded LanceDB for local vector storage and search.
+6. Preserve a strict closed-world evidence policy with no general-knowledge fallback.
+7. Keep retrieval failure distinct from a successful search with no evidence.
+8. Return bounded evidence with opaque query-run and evidence identifiers.
+9. Keep important boundaries structured, redacted, testable, and replaceable.
+10. Deliver later capabilities in layers without silently changing the current public query flow.
+11. Make Layer 2 ingestion and administration durable without expanding into query intelligence or answer synthesis.
+12. Eventually recover useful query-quality and grounding behavior from Archivist v2 without porting its Python implementation line by line.
 
 ## 3. Non-goals
 
-1. Running as a normal Pi extension.
-2. Reusing `~/.pi/agent` credentials, models, settings, extensions, skills, prompts, sessions, or context files.
-3. Giving the agent general `bash`, `read`, `write`, or `edit` tools.
-4. Migrating existing Chroma, LanceDB, registry, or query-history data.
-5. Preserving the existing Archivist CLI or Python APIs.
-6. Using Chroma or a Python worker in the initial architecture.
-7. Keeping source files linked to their original import paths.
-8. Supporting PDF extraction or Docling in the first release.
-9. Supporting multiple corpus profiles in the first release.
-10. Providing general model knowledge when corpus evidence is insufficient.
-11. Shipping document cards, reranking, query expansion, repair, regeneration, or durable history in Layer 1.
-12. Claiming complete Archivist v2 replacement or quality parity after the first working layer.
+1. Running Archivist as a normal Pi extension.
+2. Reusing normal Pi credentials, settings, models, sessions, extensions, skills, prompts, or project context through implicit discovery.
+3. Treating the four standard Pi tools as corpus storage APIs or allowing corpus APIs to reveal managed private paths.
+4. Preserving the old Python CLI or APIs.
+5. Using Chroma or a Python worker in the current architecture.
+6. Keeping managed documents linked to their original import paths.
+7. Supporting PDF extraction or richer formats in Layer 1 or Layer 2.
+8. Supporting multiple corpus profiles in Layer 1 or Layer 2.
+9. Providing general model knowledge when corpus evidence is insufficient.
+10. Claiming that current normal assistant prose receives deterministic claim or citation validation.
+11. Adding query expansion, reranking, specialist synthesis, grounding review, document cards, or durable query history in Layer 2.
+12. Providing rollback or retained document-version history in Layer 2.
+13. Reading an existing `heading-v1` corpus through a compatibility mode or migrating it implicitly.
+14. Claiming complete Archivist v2 replacement or quality parity from the early layers.
 
 ## 4. System principles
 
-- **Pi is the interface and model runtime.** It provides conversation, streaming, provider access, model selection, and sessions.
-- **TypeScript owns product policy.** Schemas, state transitions, retrieval rules, validation, rendering, and traces live in TypeScript.
-- **Capabilities enforce policy.** Corpus access and grounded publication do not depend only on prompts.
+- **Pi is the interface and model runtime.** It provides conversation, streaming, providers, model selection, standard tools, and sessions.
+- **TypeScript owns product policy.** Configuration, corpus state transitions, retrieval rules, evidence authorization, redaction, and traces live in TypeScript.
 - **Managed sources are authoritative.** After import, the managed copy is the source of truth.
-- **Grounded answers fail closed.** A required failed check prevents grounded publication.
-- **Every important boundary is structured.** TypeBox schemas validate tools, role inputs, role outputs, stored records, traces, and final answers.
-- **Retrieval policy is deterministic code.** Prompts do not define score fusion, evidence strength, publication thresholds, or budgets.
-- **Every layer remains usable.** Later layers add capabilities through stable interfaces rather than replacing the earlier system.
-- **No silent fallback.** Archivist never silently changes models, providers, credentials, evidence sources, or answer policy.
-- **Original paths and secrets are private.** Normal output and traces exclude private paths, credentials, and raw hashes.
+- **Closed-world answers use corpus evidence.** User text and model memory never become corpus evidence, and there is no general-knowledge fallback.
+- **Retrieval fails closed.** A fingerprint mismatch, integrity uncertainty, embedding failure, registry failure, or vector-search failure cannot be presented as successful absence of evidence.
+- **Public completion is normal prose.** The live Pi path neither requires a public final-answer tool nor rewrites the final assistant message.
+- **Capabilities enforce corpus boundaries.** Corpus tools use validated requests, opaque identifiers, active-ready filtering, bounded reads, and redacted output.
+- **Standard tools are acknowledged.** `read`, `bash`, `edit`, and `write` provide broader local-machine access from the launch working directory; they are not described as unavailable or as a hard privacy sandbox.
+- **Every important application boundary is structured.** TypeBox schemas validate corpus tools, stored records, trace events, and future isolated role inputs and outputs.
+- **Retrieval policy is deterministic code.** Prompts do not define vector limits, active-version filtering, evidence-read limits, deadlines, or search-budget accounting.
+- **Every layer remains usable.** Later work preserves established interfaces unless an explicit later design approves a public behavior change.
+- **No silent fallback.** Archivist never silently changes credentials, providers, models, evidence sources, fingerprints, or answer policy.
+- **Private values stay out of normal output.** Credentials, vectors, raw hashes, private exceptions, and original or managed paths are redacted from corpus-tool output and traces.
 
 ## 5. Top-level architecture
 
@@ -63,31 +77,33 @@ User
   |
   v
 Dedicated Archivist application (TypeScript + Pi SDK)
-  |- isolated Pi runtime
-  |- versioned Archivist instructions
-  |- Archivist-only tools
+  |- isolated Archivist Pi configuration and sessions
+  |- bundled versioned operating policy
+  |- four standard Pi tools
+  |- six current corpus tools
   |- TypeBox schemas and semantic validators
-  |- document lifecycle and registry
-  |- query-quality policy
-  |- role routing and RoleRunner
-  |- trace events
-  `- structured answer renderer
+  |- document import and registry
+  |- search service and evidence authorization
+  |- process-local retrieval traces
+  `- normal Pi assistant-message completion
   |
+  +--> conversational provider selected in isolated Pi settings
   +--> OpenAI embeddings API
   |
   v
 Managed local corpus
   |- managed source copies
-  |- LanceDB chunk and document-card tables
-  |- SQLite document registry
-  `- SQLite history and traces (later layer)
+  |- LanceDB chunk table
+  `- SQLite document registry
 ```
 
-The first corpus is named `default`. Profile-management commands are deferred, but the on-disk layout leaves room for future isolated profiles.
+The current corpus is named `default`. Profile-management commands are deferred, but the state layout leaves room for future isolated profiles.
+
+Dormant direct-application modules for answer schema validation, citation validation, answer publication, and deterministic rendering remain in the repository. They are not connected to the live Pi completion path. Later layers may reuse or redesign them only under an explicit later synthesis and grounding design.
 
 ## 6. Application and state layout
 
-The default application home is `~/.archivist`. Tests and development may override it with `ARCHIVIST_HOME`.
+The default application home is `~/.archivist`. Tests and development may override it with an absolute `ARCHIVIST_HOME`.
 
 ```text
 ~/.archivist/
@@ -105,25 +121,36 @@ The default application home is `~/.archivist`. Tests and development may overri
          |- sources/
          |- lancedb/
          |- registry.sqlite3
-         `- history.sqlite3
+         `- history.sqlite3        # reserved for a later durable-history layer
 ```
 
-Sensitive directories and files are created with restrictive permissions where the platform supports them.
+Sensitive files and directories use restrictive permissions where the platform supports them.
 
-Archivist does not discover resources from:
+Archivist does not automatically discover resources from:
 
 - `~/.pi/agent`;
 - project-local `.pi` directories;
 - ambient `AGENTS.md` files;
 - normal Pi extensions, skills, prompts, or themes.
 
-The application ships a versioned main-agent policy under `resources/main-agent/AGENTS.md` and loads it explicitly.
+The application loads its versioned main-agent policy directly from `resources/main-agent/AGENTS.md`.
 
-## 7. Dedicated Pi runtime
+## 7. Dedicated Pi runtime and active tools
 
-Running `archivist` opens Pi's stock interactive terminal experience through the Pi SDK. Archivist constructs its own `ModelRuntime`, settings manager, session manager, and controlled resource loader rooted under `<ARCHIVIST_HOME>/pi`. By explicit product ruling, Layer 1 preserves the stock Pi TUI's host capabilities, including its built-in commands, shell mode, keybindings and optional logging behavior, sharing/export actions, and live model/thinking controls; Archivist does not add a private-API hardening adapter around them. The isolation rules below govern Archivist's application-loaded resources, tools, managed corpus, and automatic credential/configuration fallback rather than explicit user actions through the stock host interface.
+Running `archivist` opens Pi's interactive terminal experience through the Pi SDK. Archivist constructs isolated model, settings, credential, resource, and session boundaries rooted under `<ARCHIVIST_HOME>/pi`. Bare `archivist` uses the exact provider, model, and thinking defaults from the isolated settings file. It has no model-selection CLI flags and no ambient normal-Pi fallback.
 
-The agent receives only Archivist capabilities. Layer 1 includes:
+Layer 1 intentionally retains stock Pi host behavior, including built-in commands, shell mode, keybindings, optional logging, sharing or export actions, and live model or thinking controls. The isolation claims apply to application-loaded resources, managed corpus APIs, automatic configuration discovery, and credential fallback. They do not claim that the stock host or its standard tools form an operating-system sandbox.
+
+There are ten active tools:
+
+**Four standard Pi tools**
+
+- `read`
+- `bash`
+- `edit`
+- `write`
+
+**Six corpus tools**
 
 - `ingest_documents`
 - `list_documents`
@@ -131,100 +158,86 @@ The agent receives only Archivist capabilities. Layer 1 includes:
 - `search_corpus`
 - `read_evidence`
 - `corpus_status`
-- `submit_grounded_answer`
 
-Later layers add removal, explicit rebuild, trace explanation, history, and administration capabilities.
+The standard tools operate from the directory where Archivist was launched and can access local files according to the host process's permissions. Corpus tools remain the only supported interface to managed corpus records, opaque document identities, vector search, and run-scoped evidence. Their output never intentionally reveals internal managed paths.
 
-The agent does not receive general filesystem, shell, mutation, or coding tools. User-provided import paths are accepted only by `ingest_documents`, validated by application code, and never become general path access.
+`submit_grounded_answer` is a historical tool name and is not active. Old sessions containing calls or results for it remain readable, but a resumed session cannot make a new call because no active tool definition exists.
 
-A free-form assistant message is not accepted as a final corpus answer. A final answer must arrive through `submit_grounded_answer`. A valid published submission returns `details.kind = "validated_final"` and the Pi SDK 0.83.0 tool result `terminate: true`; every other tool result is nonterminal. If the model stops without a valid submission, Archivist replaces the attempted answer with a bounded correction request or an abstaining error response. Only explicit public Archivist answer/citation validation codes cross the tool boundary as `invalid_final`; unknown publication errors are generic, and unknown codes are reported as `ARCHIVIST_TOOL_FAILED`.
+A normal assistant message is a valid completion. Archivist does not require a tool result to publish the response, does not queue a synthetic user message, and does not replace the response with a generated correction. Browser, print, JSON, and RPC views retain Pi's normal representation of assistant messages.
+
+A valid `ingest_documents` execution is terminal at the Pi tool boundary: its completed report, including a handled service failure report, ends that agent turn. This prevents an import operation from flowing directly into unrelated follow-up tool use. Input rejected before execution and cancellation retain their normal error behavior.
 
 ## 8. Credential and model isolation
 
-Archivist uses only its own Pi credential and model files:
+Archivist uses only its own Pi files:
 
 ```text
 <ARCHIVIST_HOME>/pi/auth.json
 <ARCHIVIST_HOME>/pi/models.json
+<ARCHIVIST_HOME>/pi/settings.json
 ```
 
-Normal Pi credentials are never an implicit fallback. Process environment variables are not treated as implicit Archivist credentials. Setup occurs through Archivist's isolated login or credential flow.
+Normal Pi credentials and project configuration are never implicit fallbacks. Process environment variables are not implicit Archivist credentials. Setup occurs through Archivist's isolated login and model flow.
 
-OpenAI embeddings require an OpenAI API-key credential from Archivist's isolated credential store. ChatGPT or Codex OAuth is not accepted as embedding authorization. Missing embedding authorization produces a clear setup error.
+OpenAI embeddings require a literal OpenAI API-key credential in Archivist's isolated credential store. ChatGPT or Codex OAuth does not authorize embeddings. Missing embedding authorization produces `ARCHIVIST_EMBEDDING_AUTH_REQUIRED` and does not trigger another credential source.
 
-Conversational and specialist roles use Pi's provider system. Each role identifies a Pi model and thinking level. For the Layer 1 conversational role, bare `archivist` resolves the exact default provider, model, and thinking level from Archivist's isolated Pi global settings under `~/.archivist/pi`; it does not require CLI model flags and never reads ambient normal-Pi or project `.pi` settings. Missing authentication, an unavailable model, or an incompatible thinking level identifies the affected role and stops that role without selecting a substitute.
+Conversation uses Pi's provider system. Missing authentication, an unavailable configured model, or an incompatible thinking level stops the affected operation without selecting a substitute. Embedding settings are infrastructure settings and are separate from conversational model settings.
 
-Embedding and reranking models are infrastructure settings, separate from conversational role routes.
+## 9. Current Layer 1 managed import
 
-## 9. Managed document import
-
-Import is a one-time operation. Archivist does not watch or rescan the original source path after a successful import.
+Layer 1 supports one-time import of UTF-8 Markdown and plain text. Archivist does not watch or rescan an original path after successful import.
 
 ### 9.1 Import flow
 
 ```text
-request -> validate -> copy -> register -> normalize -> chunk
-        -> embed -> index -> verify -> activate -> report
+request -> validate -> stage managed copy -> register pending version
+        -> normalize -> heading-v1 chunk -> embed -> index -> verify
+        -> finalize managed source -> activate ready -> terminal report
 ```
 
-Detailed flow:
+The service:
 
-1. The user asks Archivist to import a file or bounded directory selection.
-2. `ingest_documents` validates path scope, supported type, file count, size limits, and request shape.
-3. Large or ambiguous batches require confirmation.
-4. Archivist copies each source into a temporary managed location.
-5. It calculates the content hash and creates a pending version record.
-6. It normalizes canonical newlines from the managed copy.
-7. It creates stable section-aware chunks with source coordinates.
-8. It sends chunk text to OpenAI's embeddings API in bounded batches.
-9. It writes versioned chunk rows to LanceDB.
-10. It verifies the expected chunk IDs, count, vector dimensions, and index fingerprint.
-11. It moves the managed source to its final opaque location.
-12. It activates the version in the registry and marks it ready.
-13. It reports imported, skipped, replaced, or failed outcomes without exposing private internal paths.
+1. validates request shape, path containment, supported file type, file count, and size limits;
+2. requires confirmation for a large or ambiguous batch;
+3. creates opaque document and version identities;
+4. copies input into a temporary managed location;
+5. computes a content hash and writes a pending registry version;
+6. normalizes canonical newlines from the managed copy;
+7. creates section-aware `heading-v1` chunks with source coordinates;
+8. embeds chunk text through OpenAI in bounded batches;
+9. writes versioned chunk rows to LanceDB;
+10. verifies expected chunk IDs and the current fingerprint;
+11. finalizes the managed source;
+12. marks the version ready and active; and
+13. returns a redacted imported, skipped, confirmation-required, or failed result.
 
-Only active ready versions are searchable.
+Only active ready versions are searchable. Zero chunks is an explicit `ARCHIVIST_ZERO_CHUNKS` failure.
 
-### 9.2 Supported files
+Layer 1 best-effort compensation marks a failed pending version, deletes its index rows and managed source, and discards never-active metadata. Layer 1 does not claim durable restart recovery for an interrupted import or cleanup.
 
-Layer 1 supports UTF-8 Markdown and plain text. Invalid byte sequences use a deterministic documented replacement policy. PDF and richer formats require a later extraction-layer design.
+### 9.2 Current chunking
 
-Markdown chunking uses headings as preferred boundaries. The initial defaults are:
+Layer 1 uses `heading-v1`:
 
-- target size: 1,800 characters;
-- minimum size before splitting: 400 characters;
-- stable canonical newline normalization;
-- source character and line coordinates retained for every chunk.
+- Markdown headings are preferred boundaries;
+- target size is 1,800 characters;
+- overlap is 0 characters;
+- canonical newline normalization is stable;
+- character and line coordinates are retained for every chunk.
 
-Layer 2 strengthens parsing so fenced code blocks and Markdown tables remain atomic unless a versioned future chunker explicitly changes that rule.
+Fenced code and Markdown tables are not yet guaranteed atomic. That guarantee belongs to Layer 2's `markdown-atomic-v2` format.
 
-### 9.3 Stable identity
+### 9.3 Current identity and replacement behavior
 
-Each logical document has an opaque stable document ID. Each import attempt creates an opaque version ID. Each chunk ID is deterministic within a version.
+A logical document has an opaque document ID. An import attempt has an opaque version ID. Chunk IDs are deterministic within a version. The replacement key is the Unicode-normalized, case-folded source basename, so equal normalized basenames refer to the same logical document even when original directories differ.
 
-The normalized replacement key is the Unicode-normalized, case-folded source basename. Importing identical content skips it after registry and LanceDB integrity verification.
+Importing identical content skips only after the active managed copy and index pass verification. Importing changed content under the same replacement key can request confirmation, but Layer 1 then returns `ARCHIVIST_REPLACEMENT_NOT_AVAILABLE`. Safe replacement is Layer 2 work.
 
-Importing changed content with the same normalized filename is a replacement and requires explicit confirmation. Files from different original directories with the same normalized basename therefore identify the same logical document.
+## 10. Current Layer 1 registry and vector storage
 
-### 9.4 Replacement
+SQLite is authoritative for logical document identity, versions, active-version selection, and lifecycle state. A repository interface hides the concrete SQLite driver.
 
-Replacement is non-destructive until the new version is complete:
-
-1. confirm replacement;
-2. retain the active version as searchable;
-3. create and index a separate version;
-4. verify the managed source, rows, vectors, and fingerprint;
-5. atomically update the registry's active-version pointer;
-6. delete the previous managed source and vector rows;
-7. record cleanup completion.
-
-A failed replacement leaves the previous version untouched. After successful activation, the previous version is deleted immediately rather than retained for rollback. Interrupted post-activation cleanup is detected and completed during startup recovery.
-
-## 10. Document lifecycle and registry
-
-SQLite is authoritative for logical document and lifecycle state. A small repository interface isolates the concrete SQLite driver.
-
-### 10.1 Logical documents
+Logical document records include:
 
 ```text
 documents
@@ -236,7 +249,7 @@ documents
 - updated_at
 ```
 
-### 10.2 Versions
+Version records include:
 
 ```text
 document_versions
@@ -253,125 +266,148 @@ document_versions
 - updated_at
 ```
 
-States are:
+Current states follow the implemented ingestion sequence:
 
 ```text
 pending -> copied -> chunking -> embedding -> indexed -> ready
-                                                 `-> failed
+     \-----------------------------------------------> failed
 ```
 
-Only a version referenced as active and marked ready is searchable.
+The LanceDB chunk table stores row, document, version, and chunk IDs; complete chunk text; embedding vector; heading path; source character and line coordinates; content hash; chunking version; and index fingerprint.
 
-Zero-chunk extraction is an explicit failure in Layer 1. It cannot appear as a ready searchable document.
+Rows for a pending version do not overwrite active rows. Search obtains the registry's active versions and filters vector hits to those versions before issuing evidence. The registry display name is authoritative; heading text is not used as a document name.
 
-## 11. LanceDB storage
+SQLite and LanceDB do not share a transaction. Layer 1 uses versioned rows, state checks, verification, and compensation, but it does not claim cross-store atomicity or complete crash recovery.
 
-The primary chunk table contains:
+## 11. Current fingerprint contract
 
-- row ID;
-- document ID;
-- version ID;
-- chunk ID;
-- chunk text;
-- embedding vector;
-- heading path;
-- source character start and end;
-- source line start and end;
-- content hash;
-- chunking version;
-- index fingerprint.
+`profile.json`, registry records, and LanceDB metadata carry a versioned fingerprint covering:
 
-Rows for a new version never overwrite active rows during ingestion. Search filters or post-validates candidates against the registry's active ready versions.
-
-SQLite and LanceDB cannot provide one shared transaction. Correctness therefore comes from versioned state, idempotent operations, verification across both stores, and bounded startup recovery. The design does not claim cross-store transactional atomicity.
-
-A storage adapter hides LanceDB-specific APIs from document, retrieval, and evidence modules.
-
-## 12. Index fingerprint
-
-`profile.json`, registry records, and LanceDB metadata carry the same versioned fingerprint:
-
-- embedding provider;
-- exact embedding model;
+- embedding provider and exact model;
 - vector dimensions;
 - normalization policy;
 - distance metric;
 - embedding implementation version;
 - chunking algorithm and version;
 - target chunk size;
-- overlap policy;
+- overlap policy; and
 - application schema version.
 
-Layer 1 uses OpenAI `text-embedding-3-small` with its default 1,536 dimensions, float vectors, explicit L2 normalization, and cosine similarity.
+Layer 1 uses OpenAI `text-embedding-3-small`, 1,536 float dimensions, explicit L2 normalization, cosine similarity, `heading-v1`, target 1,800 characters, overlap 0, and schema version 1.
 
-A fingerprint mismatch blocks search and new indexing. Archivist does not silently mix vectors or rebuild the corpus. Inspection, deletion, export, and explicit rebuild remain available for recovery.
+A mismatch blocks search and indexing. Archivist does not mix incompatible vectors or silently rebuild. Layer 1 offers inspection and redacted status but no supported destructive repair.
 
-## 13. Query-run and evidence authorization
+## 12. Current public query contract
 
-Every corpus question creates a unique query-run ID. Search results receive opaque evidence IDs scoped to that run.
+### 12.1 Normal completion
 
-An evidence record contains:
+A corpus request may use search and evidence tools, then ends with one normal assistant response. The model may refine its query while allowance remains. No component asks for a second answer or injects another user message.
 
-- evidence ID;
-- query-run ID;
-- document ID;
-- version and chunk identity;
-- selected source span;
-- bounded preview;
-- full authorized text;
-- retrieval and later rerank scores;
-- heading and display metadata.
+The assistant is responsible for its prose. The bundled closed-world policy requires corpus claims to rely on issued evidence and forbids model memory or user assertions as corpus evidence. Archivist does not currently inspect every final claim, validate every final quote, or transform the assistant message. A response without retrieval is appropriate only when it makes no corpus factual claim, for example to request clarification or explain that no supported answer was obtained.
 
-`read_evidence` and `submit_grounded_answer` reject:
+### 12.2 Three-valid-search public ceiling
 
-- unknown evidence IDs;
-- IDs belonging to another run;
-- evidence from an inactive document version;
-- arbitrary file paths;
-- reads beyond configured budgets;
-- evidence that was not exposed to the current answer workflow.
+Each real user-role message starts an allowance of three valid `search_corpus` calls. Session replacement also resets the allowance. This is a ceiling, not a target: no component encourages use of all three calls.
 
-Layer 1 keeps active query-run evidence in process memory and emits trace events. A later layer persists completed traces and evidence references in history SQLite.
+The gate follows these rules:
 
-## 14. Layer 1 query flow
+- a request rejected before valid tool input does not consume the allowance;
+- each valid invocation consumes a slot atomically before asynchronous retrieval starts;
+- a retrieval failure consumes its slot;
+- concurrent calls cannot exceed the same three-call ceiling;
+- an allowed call creates a new query run and invokes one bounded service-level retrieval attempt;
+- a fourth valid call does not invoke retrieval and returns `ARCHIVIST_SEARCH_LIMIT` with safe used and limit counts;
+- a limit result does not inject advice, a correction, or a follow-up message.
+
+No separate hidden cap exists in this design.
+
+Each successful or retrieval-error result begins with safe public control data:
 
 ```text
-question -> successful search -> complete exact evidence chunks -> evidence reads
-         -> structured answer -> deterministic validation -> render
+Search N of 3
+Query Run ID: run_...
 ```
 
-Detailed behavior:
+Successful evidence entries include:
 
-1. Create a query-run ID.
-2. Require the agent to call `search_corpus`.
-3. Embed the question once through OpenAI.
-4. Search active LanceDB records.
-5. Return at most 8 complete exact chunks after active-ready filtering, with run-scoped evidence IDs. Active-version lookup supplies the actual registry `displayName`; do not derive display names from heading text, and use the filename/normalized name only as a fallback when the registry display name is absent.
-6. Allow at most 8 explicit `read_evidence` re-reads for selected IDs.
-7. Require `submit_grounded_answer`.
-8. Validate answer structure, evidence ownership, quotes, and status semantics.
-9. Permit one bounded correction for an invalid submission.
-10. Render the accepted answer with application-generated source and line references.
-11. Otherwise abstain with a stable error explanation.
+```text
+Evidence ID: ev_...
+<display name>
+<heading>
+<complete chunk text>
+```
 
-At every Layer 1 service boundary, the caller checks the cancellation signal immediately before and immediately after each service call. A call that resolves after cancellation cannot be reported as success. The signal is not propagated through Tasks 5–17, and Layer 1 does not promise rollback of work that was already running.
+The same search ordinal, query-run ID, and evidence IDs are available in structured tool details. Query-run and evidence IDs are opaque and safe to show. A retrieval failure reports only its allowlisted public code and budget position, not private exception data.
 
-Layer 1 uses these configurable defaults:
+### 12.3 Per-search limits
 
-- one search per question;
-- at most 12 candidates requested from vector search;
-- at most 8 complete exact evidence chunks returned;
-- no aggregate evidence-character limit;
-- at most 24 final claims;
-- at most 4 citations per claim;
-- one answer-correction attempt;
-- a 120-second total query deadline, excluding time spent waiting for explicit user interaction.
+Every allowed public call creates a separate bounded query run with the current limits:
 
-Later layers may change versioned defaults when evaluation supports the change. The schemas always require finite positive upper bounds; no unbounded adaptive loop is permitted.
+- at most 12 vector candidates requested;
+- at most 8 complete exact evidence chunks returned after active-ready filtering;
+- at most 8 explicit `read_evidence` operations for that run;
+- a 120-second query deadline, excluding explicit user interaction; and
+- no aggregate evidence-character limit.
 
-## 15. Structured final answers
+The 1,800-character target is not a hard chunk maximum in future formats, and the search limit is a result-count bound rather than a character budget. Layer 1's service policy permits a single bounded vector-search operation inside each query run. The three-call public allowance therefore creates up to three independent query runs; it does not make one run perform repeated vector searches.
 
-TypeBox is canonical for the JSON shape and generated TypeScript type.
+### 12.4 Search response discriminant
+
+The current search service returns exactly this discriminated result family:
+
+```typescript
+type SearchResponse =
+  | {
+      kind: "success";
+      queryRunId: QueryRunId;
+      results: readonly SearchResult[];
+    }
+  | {
+      kind: "retrieval_error";
+      queryRunId: QueryRunId;
+      results: readonly [];
+      error: StableError;
+    };
+```
+
+A successful empty result is `kind: "success"` with `results: []`. It means search completed but found no usable active evidence. It is not a retrieval error and must not be converted into one.
+
+### 12.5 Run-scoped evidence
+
+Every service search creates a query-run ID. Every returned evidence ID is scoped to that run. Evidence records retain document, version, chunk and source-span identity; bounded text; display metadata; and retrieval score data used internally.
+
+`read_evidence` requires both `queryRunId` and `evidenceId` and rejects:
+
+- an unknown run;
+- an unknown evidence ID;
+- an evidence ID from another run;
+- arbitrary paths;
+- reads beyond the run's limit; and
+- evidence that was not issued by that query run.
+
+Only active-ready vector hits are issued. Managed and original paths, hashes, vectors, and scores are not included in the model-facing evidence rendering.
+
+## 13. Current trace lifecycle
+
+Layer 1 traces are process-local. The search service starts a trace when it creates a query run and records retrieval events. The live Pi search-tool boundary finishes that trace once the final tool result is known; it does not wait for an assistant answer.
+
+The required live mappings are:
+
+| Search-tool outcome | Trace status | Terminal event |
+| --- | --- | --- |
+| successful result delivered | `retrieval_complete` | `query_completed` |
+| retrieval failure delivered | `retrieval_error` | `query_failed` |
+| cancellation prevents delivery after run creation | `retrieval_cancelled` | `query_cancelled` |
+
+Cancellation before query-run creation has no query trace. Cancellation checked after the search service returns cannot be reported as success; it closes an unfinished created run as cancelled.
+
+`ProcessTraceStatus` accepts both `QueryTraceStatus` and the dormant `AnswerStatus` values. Live Pi retrieval uses only the three query statuses above. Answer-oriented statuses and events remain for historical records, direct-application tests, and future redesign work; they do not mean that answer publication is active.
+
+Trace rendering allowlists safe event names, stable public codes, counts, booleans, and elapsed times. It excludes question text, evidence text, credentials, vectors, raw hashes, paths, and private exceptions from normal diagnostics.
+
+## 14. Dormant grounded-answer application modules
+
+The repository retains the TypeBox `GroundedAnswer` schema and direct-application validation modules:
 
 ```typescript
 type AnswerStatus =
@@ -404,51 +440,268 @@ interface Citation {
 }
 ```
 
-Status meaning:
+These modules can validate structure, evidence ownership, exact quote occurrence, claim-free error states, and application-generated line references. The citation validator, publication service, and deterministic renderer are dormant direct-application modules. Their focused unit tests remain useful.
 
-- `grounded`: the corpus supports the complete answer;
-- `partial`: only the supported portion is answered and missing support is listed;
-- `weak_evidence`: only narrow supported observations are allowed, without a broader conclusion;
-- `no_evidence`: search succeeded but the corpus does not answer the question; a successful empty search permits only this status and no claims;
-- `retrieval_error`: required retrieval did not complete, so no corpus claims are published.
+They are not on the live Pi completion path. In particular:
 
-Semantic validators enforce:
+- the public agent does not submit this shape;
+- normal assistant prose is not accepted or rejected by these validators;
+- no renderer replaces the assistant's prose;
+- no failed validation generates a synthetic correction; and
+- no answer status closes a live search trace.
 
-- every factual corpus claim has at least one citation;
-- every evidence ID belongs to the active query run;
-- every quote is a non-empty exact substring of the cited evidence;
-- when `occurrence` is absent, the quote occurs exactly once;
-- `occurrence` is one-based and identifies a real occurrence when present;
-- models never supply character offsets or line numbers;
-- Archivist resolves quote offsets and line references itself;
-- `no_evidence` requires at least one completed successful search and no claims;
-- `retrieval_error` contains no factual answer claims;
-- unsupported parts of a partial answer appear in `limitations`, not uncited prose;
-- general-knowledge sections and claims are rejected.
+The schema is retained as an implementation asset, not as the current user-facing answer contract. Any future use for public synthesis, grounding, repair, or rendering needs an explicit later design. Historical sessions and traces that contain the former final-answer tool or answer-oriented events remain readable.
 
-Rendered citations show a friendly document name and managed-source line range. Internal managed paths remain hidden.
+## 15. Layer 1 failure policy
 
-## 16. Query-quality policy
+Required retrieval and corpus-integrity stages fail closed:
 
-A TypeScript `QueryQualityPolicy` module gradually gains responsibility across Layers 3 and 4. Its stable interface and tests enforce:
+- embedding failure returns `kind: "retrieval_error"`;
+- registry or LanceDB search failure returns `kind: "retrieval_error"`;
+- a deadline failure returns a public deadline code inside `kind: "retrieval_error"`;
+- fingerprint mismatch blocks search and indexing;
+- active-version or row-integrity uncertainty prevents the affected evidence from being issued;
+- missing isolated embedding authorization stops embedding work;
+- zero-chunk import fails rather than creating a ready document.
 
-- each distinct query is embedded once per attempt and its vector is reused;
-- base-query results survive failed or unhelpful expansion;
-- candidates merge by full document, version, chunk, and source-span identity;
-- the best attributable score is retained;
-- score normalization and fusion use one documented versioned algorithm;
-- near-duplicate text is removed deterministically;
-- candidate, rerank, per-document, evidence, time, and retry budgets are finite;
-- evidence diversity uses a deterministic per-document cap and MMR policy;
-- evidence is classified as strong, partial, weak, or absent with traceable reasons;
-- infrastructure failure remains distinct from genuine absence of evidence;
-- optional document-card or reranker failure preserves valid raw retrieval.
+A successful empty search remains a successful retrieval with no evidence. It is distinct from all infrastructure failures.
 
-Layer 3 adds structured query distillation and exactly five alternate queries when initial evidence is weak. Expanded searches run concurrently within configured limits. Layer 4 adds a cross-encoder reranker, candidate diversification, post-rerank evidence assessment, and MMR selection. The exact reranker implementation and model are selected and evaluated in the Layer 4 design rather than fixed by this architecture specification.
+The public tool boundary exposes only allowlisted stable codes and safe counts. Unknown internal errors become `ARCHIVIST_TOOL_FAILED`. It never prints private exception text, database row IDs, vectors, scores, credentials, hashes, original paths, or managed paths.
 
-## 17. RoleRunner and model routing
+The live runtime does not generate an abstaining replacement message when the assistant's prose is weak or unsupported. The closed-world instruction still prohibits fallback to model memory; enforcement of standard-tool and model behavior is a policy boundary, while corpus retrieval, evidence authorization, and redaction remain code boundaries.
 
-Every semantic specialist eventually runs through a shared TypeScript `RoleRunner`:
+## 16. Privacy and trust boundaries
+
+- Archivist-managed corpus state and sessions live under `ARCHIVIST_HOME`.
+- Corpus tools use opaque document, version, query-run, and evidence identities.
+- Corpus-tool output and traces do not intentionally reveal original paths, managed paths, credentials, raw hashes, vectors, scores, or private exceptions.
+- `ingest_documents` is the corpus boundary that accepts user filesystem paths and validates them before copying.
+- OpenAI receives imported chunks for embedding.
+- The conversational provider receives evidence returned into the active Pi session and any local data the model or user accesses through standard Pi tools.
+- The four standard tools provide broad local-file and shell capabilities under the host process's permissions. This is an accepted Layer 1 capability, not a managed-corpus privacy guarantee.
+- Archivist does not automatically expose internal corpus paths through those tools, does not load ambient Pi resources, and does not fall back to ambient credentials.
+- A user can explicitly direct standard tools to local paths. Users must therefore treat the selected model and stock Pi host as trusted for the local files available to the process.
+- Hosted specialist roles, when later introduced, receive only their validated role input and selected evidence; they do not inherit public-session tools.
+- General model knowledge remains unavailable as a substitute for corpus evidence.
+- Infrastructure failure never relaxes the closed-world policy.
+
+## 17. Current module boundaries
+
+```text
+src/
+|- app/          application assembly and health checks
+|- bin/          archivist command entry point
+|- config/       isolated layout, settings, profile, and fingerprints
+|- domain/       canonical TypeBox schemas, identifiers, and interfaces
+|- documents/    import requests, managed sources, normalization, and chunking
+|- embeddings/   OpenAI and deterministic fake embedding adapters
+|- storage/      SQLite registry and LanceDB adapters
+|- retrieval/    bounded search service and active-ready filtering
+|- evidence/     run authorization plus dormant citation/publication/render modules
+|- trace/        process-local trace store and safe rendering
+`- pi/           isolated runtime, active corpus tools, search gate, and resources
+```
+
+Domain code does not import Pi or LanceDB directly. Provider and storage details remain behind interfaces. The live path is:
+
+```text
+Pi search tool -> SearchService -> embeddings/index/registry
+               -> run evidence store -> redacted tool result
+               -> trace completion at the Pi tool boundary
+```
+
+The dormant path is direct application code under `evidence/`; it is not registered as a Pi tool or coordinator completion flow.
+
+## 18. Layer 2 scope: durable ingestion and administration
+
+Layer 2 is future work. It changes storage and ingestion behavior only. It preserves the current public query contract, normal assistant prose completion, `SearchResponse` discriminant, active-ready filtering, per-search limits, evidence authorization, redaction, and live trace mappings.
+
+Layer 2 includes:
+
+- a complete durable document-version lifecycle;
+- safe confirmed replacement;
+- `markdown-atomic-v2` chunking;
+- exact cross-store fingerprint enforcement;
+- exact chunk identity and vector verification;
+- bounded startup recovery;
+- durable idempotent cleanup;
+- expanded `corpus_status` health reporting;
+- a redacted `archivist --status` operation;
+- confirmed `remove_documents`; and
+- confirmed `rebuild_corpus`.
+
+Layer 2 excludes query expansion, ranking changes, answer synthesis, citation repair, grounding review, durable query history, and changes to how a public assistant response completes.
+
+## 19. Layer 2 durable lifecycle
+
+SQLite remains authoritative. LanceDB and managed source storage remain separate stores, so Layer 2 does not claim a cross-store transaction. It obtains correctness from immutable version identities, durable intent records, exact manifests, atomic SQLite pointer changes, idempotent operations, and bounded recovery.
+
+A document version advances through durable stages:
+
+```text
+pending -> copied -> chunking -> embedding -> indexed -> verified -> ready
+     \-----------------------------------------------------------> failed
+```
+
+Each transition is persisted only after its stage output is durable. A stage can be retried only when its inputs and prior output identity are sufficient to prove that retry is safe. Otherwise recovery marks the version failed and schedules safe cleanup.
+
+A version manifest records at least:
+
+- document and version identity;
+- normalized and display names;
+- media type and content hash;
+- exact fingerprint;
+- expected chunk count;
+- the exact ordered chunk and row identities;
+- source coordinates and chunk-content identity;
+- vector dimensions and a deterministic digest for each stored vector; and
+- activation and cleanup state.
+
+Only a ready version selected by the document's active-version pointer is searchable.
+
+## 20. Layer 2 `markdown-atomic-v2`
+
+Layer 2 introduces one required chunking fingerprint:
+
+```text
+chunking version: markdown-atomic-v2
+target characters: 1800
+overlap characters: 0
+```
+
+Its rules are:
+
+1. canonical newline normalization remains deterministic;
+2. headings remain preferred semantic boundaries;
+3. fenced code blocks are indivisible;
+4. Markdown tables are indivisible;
+5. ordinary prose can be split deterministically near the 1,800-character target;
+6. adjacent chunks do not overlap; and
+7. an indivisible fenced block or table may exceed 1,800 characters rather than being split.
+
+The target is not a maximum. Oversized indivisible blocks are allowed and remain one complete evidence chunk. Character and line coordinates continue to refer to the normalized managed source.
+
+The chunker name and all parameters are part of the corpus fingerprint. `heading-v1` and `markdown-atomic-v2` rows can never be searched together.
+
+## 21. Layer 2 exact integrity verification
+
+Before activation, Layer 2 verifies all stores against the durable manifest.
+
+### 21.1 Fingerprint verification
+
+The profile, registry, version manifest, and LanceDB metadata must contain the same exact fingerprint value and fields. Provider, model, dimensions, normalization, metric, embedding implementation, chunker name, target, overlap, and schema version must all match. A partial or semantically similar match is not accepted.
+
+### 21.2 Identity verification
+
+For the pending version, verification compares exact sets and associations:
+
+- expected and actual chunk counts are equal;
+- every expected row ID and chunk ID exists exactly once;
+- no unexpected row for the version exists;
+- every row has the expected document ID, version ID, chunk ID, source coordinates, text identity, content hash, chunking version, and fingerprint; and
+- the managed source has the expected content identity.
+
+### 21.3 Vector verification
+
+Every expected chunk has exactly one vector attached to the correct row. Its dimensions are exact, every component is finite, normalization requirements hold, and its deterministic digest matches the manifest created from the embedding output before indexing. Missing, duplicate, swapped, malformed, or changed vectors fail verification.
+
+Verification failure cannot activate the version. It records a stable failure and leaves the prior active version unchanged.
+
+## 22. Layer 2 safe replacement
+
+Replacement requires explicit confirmation. It follows this order:
+
+1. identify the active logical document by normalized replacement key;
+2. keep the old active-ready version searchable;
+3. create a new immutable version and managed source;
+4. chunk, embed, index, and verify the new version completely;
+5. finalize the new managed source;
+6. in one SQLite transaction, mark the new version ready, change the active-version pointer, and create a durable cleanup task for the superseded version;
+7. after commit, make the cleanup worker delete superseded LanceDB rows and managed source data idempotently; and
+8. remove superseded version metadata only after cleanup is verified complete.
+
+A crash before the activation transaction leaves the old version active. A crash after it leaves the new version active and a durable cleanup task that startup recovery can finish. Search never intentionally sees a half-built version.
+
+The superseded version exists only as temporary cleanup state. Layer 2 provides no rollback command and retains no version history after cleanup succeeds.
+
+## 23. Layer 2 durable removal and cleanup
+
+`remove_documents` is a new confirmed corpus tool. It accepts opaque logical document identities, shows only safe confirmation information, and performs no deletion without explicit confirmation.
+
+Confirmed removal atomically makes the selected document inactive and records durable cleanup intent before external deletion begins. Search stops issuing its rows after the transaction. Cleanup then removes vector rows and managed sources, verifies absence, and finally removes eligible registry metadata.
+
+Cleanup operations are idempotent:
+
+- an already absent row or source is treated as completed work;
+- partial progress is stored durably;
+- retries never reactivate a document;
+- cleanup is bounded per startup and per command; and
+- unrelated active-ready documents remain available unless corpus-wide integrity is uncertain.
+
+Failed cleanup is visible through redacted health state and can be retried. It does not expose private paths or silently discard the cleanup record.
+
+## 24. Layer 2 existing-corpus rebuild rule
+
+An existing `heading-v1` corpus is incompatible with Layer 2. Layer 2 must block normal search and indexing for that corpus until an explicit, confirmed `rebuild_corpus` succeeds.
+
+There is:
+
+- no compatibility search mode;
+- no mixed `heading-v1` and `markdown-atomic-v2` operation;
+- no implicit migration on startup, import, search, or status;
+- no automatic destructive rebuild; and
+- no switch to the new fingerprint before verification succeeds.
+
+Inspection, redacted status, confirmed removal, and confirmed rebuild remain available while blocked.
+
+`rebuild_corpus` is the second new corpus tool. After explicit confirmation, it builds a separate `markdown-atomic-v2` generation from authoritative managed sources, embeds and verifies every version against the new fingerprint, and switches the corpus generation atomically only after complete verification. If rebuild fails, the old data is preserved but remains blocked from normal Layer 2 search. After successful activation, durable idempotent cleanup deletes the superseded generation. Layer 2 does not retain it as rollback history.
+
+## 25. Layer 2 bounded startup recovery
+
+Startup performs a fixed, configured amount of recovery work and never scans or mutates without bounds. It:
+
+1. validates path containment and configuration;
+2. opens and checks SQLite, LanceDB, profile, and managed-source storage;
+3. compares the exact cross-store fingerprint;
+4. identifies a bounded batch of incomplete versions and cleanup tasks;
+5. resumes only idempotent stages whose durable inputs and identities are complete;
+6. otherwise marks an incomplete never-active version failed and records cleanup;
+7. completes a bounded batch of post-activation replacement, removal, or rebuild cleanup;
+8. verifies active-ready manifests and row identities; and
+9. reports remaining work or blocking integrity failures.
+
+Startup never performs an implicit migration, broad destructive cleanup, or rebuild. Recovery uncertainty blocks affected search rather than returning unverified candidates. Work left after the startup bound remains durable and visible through health reporting.
+
+## 26. Layer 2 status and administration surface
+
+Layer 2 expands the existing `corpus_status` tool to report safe health information for:
+
+- profile and fingerprint agreement;
+- current chunking version;
+- registry and LanceDB availability;
+- active-ready document and version counts;
+- incomplete or failed version counts;
+- pending cleanup counts;
+- blocked legacy-corpus state;
+- rebuild requirement or progress; and
+- stable public error codes.
+
+It reports counts and state, not paths, hashes, vectors, evidence text, credentials, private database identities, or exception text.
+
+Layer 2 also adds `archivist --status`, a redacted non-interactive administrative health operation. It does not start a conversation or make a conversational provider request. It follows the same redaction boundary as `corpus_status` and exits nonzero for blocked or unhealthy state.
+
+Layer 2 adds only these corpus tools:
+
+- `remove_documents`
+- `rebuild_corpus`
+
+The Layer 2 tool count is therefore eight corpus tools plus the same four standard Pi tools, for twelve active tools total.
+
+## 27. Future query intelligence and specialist roles
+
+Layers after Layer 2 require their own explicit designs. They may add query distillation, conditional expansion, reranking, evidence selection, isolated synthesis, semantic grounding review, document cards, durable history, and evaluation. They must preserve closed-world restrictions, bounded work, safe fallbacks, and clear retrieval-error semantics.
+
+A future shared `RoleRunner` may execute a specialist in an isolated in-memory Pi session:
 
 ```typescript
 interface RoleRunner {
@@ -460,349 +713,266 @@ interface RoleRunner {
 }
 ```
 
-For each specialist invocation, `RoleRunner`:
+A specialist session may receive a versioned prompt, TypeBox-validated input, selected evidence, a configured model and thinking level, and only its role-specific structured output tool. It must not inherit filesystem, shell, corpus, or public-conversation tools. Role-specific structured submission is allowed only inside such isolated specialist sessions.
 
-1. resolves the configured Pi model and thinking level;
-2. creates an isolated in-memory Pi session;
-3. supplies a versioned role prompt and TypeBox-validated input;
-4. disables filesystem, shell, corpus, and unrelated tools;
-5. enables only the role's structured submission tool;
-6. validates the output shape and semantics;
-7. applies the role's bounded retry policy;
-8. records model, thinking level, tokens, cost, latency, retries, and outcome;
-9. disposes of the isolated session.
+That internal pattern does not reinstate a required public final-answer tool. Any future synthesis, citation repair, grounding gate, regeneration, or custom rendering for the public response requires a separate approved design that explains how it coexists with normal public prose completion. Until then, specialist and grounding descriptions are architectural direction, not active user-facing gates.
 
-Role rollout:
-
-| Layer | Roles |
-| --- | --- |
-| 1 | Persistent orchestration and answer session; stable `RoleRunner` interface |
-| 3 | Query distillation and query expansion |
-| 5 | Answer synthesis, citation repair, and weak-evidence synthesis |
-| 6 | Claim extraction, grounding judge, and answer regeneration |
-| 7 | Document-card generation and repair |
-| 8 | Suggested prompts and trace explanation |
-
-Specialist sessions cannot invoke other roles or communicate directly with the user.
-
-## 18. Grounding review
-
-Layer 6 adds independent semantic review after deterministic citation validation.
-
-The flow is:
-
-1. extract reviewable factual claims from the accepted structured draft;
-2. require exactly one verdict for every in-scope claim;
-3. classify each claim as `supported`, `refuted`, or `not_in_context`;
-4. validate every reviewer evidence ID and exact quote;
-5. reject unknown or duplicate claim IDs and evidence IDs;
-6. fail closed if a non-empty factual answer produces no reviewable claims;
-7. regenerate with failed claims and evidence under a bounded retry policy;
-8. publish only after review passes;
-9. otherwise produce a weak-evidence response or abstain.
-
-Grounded and partial answers require independent review once Layer 6 is enabled. Reviewer unavailability prevents grounded publication. It does not become a `no_evidence` result and does not unlock model memory.
-
-## 19. Document cards and hybrid retrieval
-
-Layer 7 adds optional structured document cards in a separate LanceDB table.
-
-After raw chunks are ready, a specialist role may generate a bounded document summary and searchable claims. Card generation and repair are best-effort. Failure never rolls back or invalidates the raw index.
-
-Retrieval modes become:
-
-- `raw`: chunk search only;
-- `summary`: document-card search followed by authorized chunk reads;
-- `hybrid`: merge valid raw and summary candidates.
-
-A failed summary branch degrades to valid raw retrieval and records the failure.
-
-## 20. Failure and recovery policy
-
-Required stages fail closed:
-
-- OpenAI embedding failure during a question produces `retrieval_error`;
-- LanceDB or registry search failure produces `retrieval_error`;
-- invalid citations after bounded correction cause abstention;
-- unavailable required grounding review blocks grounded publication;
-- exhausted regeneration causes a weak-evidence answer or abstention;
-- fingerprint mismatch blocks search and indexing;
-- missing role configuration or authentication identifies the role and stops it.
-
-Optional stages degrade safely:
-
-- query expansion failure preserves base results;
-- reranker failure preserves valid vector ordering;
-- document-card failure preserves raw retrieval;
-- suggested-prompt failure omits suggestions.
-
-Logging failure may allow an already validated answer to render, but Archivist warns that history was not saved.
-
-Errors use short stable internal codes and plain user-facing explanations. Credentials, raw hashes, private paths, and provider secrets are excluded from normal output and traces. Only the explicit public Archivist code allowlist is exposed in tool details; unknown publication or tool codes become the generic `ARCHIVIST_TOOL_FAILED` result.
-
-## 21. Startup recovery
-
-Startup performs bounded health and recovery work:
-
-1. validate configuration and path containment;
-2. open and check SQLite and LanceDB;
-3. validate the index fingerprint in all stores;
-4. inspect incomplete document versions;
-5. resume an idempotent stage when sufficient managed input remains;
-6. otherwise mark the version failed and offer cleanup;
-7. finish interrupted deletion of superseded versions;
-8. verify active ready versions remain internally consistent.
-
-No automatic destructive rebuild or broad cleanup occurs without an explicit command and confirmation. Previously active ready documents remain searchable unless their index integrity is uncertain. Integrity uncertainty blocks affected search rather than returning unverified candidates.
-
-## 22. Privacy policy
-
-- Managed internal paths are not exposed to the agent.
-- Corpus tools accept opaque document and evidence IDs rather than internal paths.
-- The import capability is the only boundary that accepts user filesystem paths.
-- Only selected evidence enters conversational or specialist model context.
-- OpenAI receives imported document chunks to create embeddings.
-- A hosted answer or specialist model receives only the evidence needed for its role.
-- Normal output and traces exclude credentials, raw content hashes, and private original paths.
-- Archivist never falls back to normal Pi credentials or discovered resources.
-- General model knowledge is disabled when corpus evidence is insufficient.
-- Infrastructure failure never changes the answer policy.
-
-## 23. Trace model
-
-Every query emits structured trace events from Layer 1. The process-local trace records:
-
-- query-run ID;
-- original question;
-- searches and budgets;
-- embedding and retrieval outcomes;
-- candidate and evidence counts;
-- evidence issued and read;
-- structured answer submission;
-- validation errors and correction attempts;
-- final status;
-- stable errors;
-- stage timings;
-- later role model, thinking, token, cost, and retry data.
-
-Layer 8 persists traces in `history.sqlite3` and adds `explain_last_run`, history listing, detail, and search.
-
-Trace rendering is privacy-safe by default. Full evidence text is stored only where required for citation inspection and is never printed in normal diagnostic output.
-
-## 24. Module boundaries
-
-```text
-src/
-|- app/          application bootstrap and lifecycle
-|- config/       validated configuration and fingerprints
-|- domain/       canonical TypeBox schemas and identifiers
-|- documents/    import, normalization, chunking, and managed sources
-|- embeddings/   OpenAI embedding adapter
-|- storage/      registry and LanceDB adapters
-|- retrieval/    vector search and candidate merging
-|- ranking/      deduplication, reranking, and MMR
-|- evidence/     run authorization, gates, and citation resolution
-|- roles/        specialist RoleRunner and routing
-|- synthesis/    structured answer and repair workflows
-|- grounding/    claim extraction, judging, and regeneration
-|- history/      durable query history
-|- trace/        trace events and renderers
-`- pi/           Pi runtime, tools, events, and TUI rendering
-```
-
-Each module exposes a narrow interface. Domain modules do not import Pi or LanceDB directly. Provider and storage-specific details remain behind adapters.
-
-## 25. Layered delivery
-
-### Layer 1: secure vertical slice
-
-- installable `archivist` command;
-- dedicated isolated Pi SDK runtime;
-- no general coding tools;
-- managed Markdown and text import;
-- basic section-aware chunking;
-- OpenAI embeddings;
-- embedded LanceDB;
-- SQLite registry;
-- successful-search requirement;
-- run-scoped evidence IDs;
-- structured answer submission;
-- exact-quote citation validation;
-- application-generated source and line citations;
-- retrieval failure versus no-evidence distinction;
-- process-local trace.
-
-### Layer 2: durable ingestion
-
-- complete lifecycle state machine;
-- versioned replacement and activation;
-- fingerprint enforcement;
-- chunk-count and identity verification;
-- bounded startup recovery;
-- interrupted cleanup completion;
-- fenced-code and table-aware chunking;
-- corpus status and explicit rebuild operations.
+Expected later layers are:
 
 ### Layer 3: query intelligence
 
-- query-distillation role;
-- initial evidence gate;
-- five-query conditional expansion;
-- bounded concurrent searches;
-- base-result preservation;
-- documented score fusion;
-- stable identity merging;
-- near-duplicate removal.
+- structured query distillation in an isolated role;
+- an initial evidence gate;
+- exactly five alternate queries only when evidence is weak;
+- bounded concurrent retrieval;
+- preservation of valid base results;
+- versioned score fusion;
+- full document/version/chunk/span identity merging; and
+- deterministic near-duplicate removal.
 
 ### Layer 4: ranking
 
-- diversified candidate pool;
-- cross-encoder reranking;
-- safe reranker fallback;
-- per-document limits;
-- post-rerank evidence assessment;
-- MMR final selection.
+- a diversified candidate pool;
+- an evaluated cross-encoder reranker;
+- safe fallback to valid vector order;
+- deterministic per-document limits;
+- post-rerank evidence assessment; and
+- bounded MMR selection.
 
-### Layer 5: specialist synthesis
+The reranker and model are selected by the Layer 4 design and evaluation rather than fixed here.
 
-- isolated answer-synthesis role;
-- structured citation repair;
-- partial and weak-evidence synthesis;
-- role-specific model configuration;
-- usage and latency accounting.
+### Layer 5: isolated synthesis research
 
-### Layer 6: grounding
+- isolated answer-synthesis and weak-evidence roles;
+- structured citation-repair output inside specialist sessions;
+- role-specific model configuration; and
+- usage, cost, and latency accounting.
+
+Layer 5 must explicitly design whether and how specialist output affects normal assistant prose. It cannot silently activate the dormant publication or renderer modules.
+
+### Layer 6: grounding research
 
 - claim extraction;
-- supported, refuted, and absent verdicts;
+- supported, refuted, and not-in-context verdicts;
 - reviewer evidence validation;
-- bounded regeneration;
-- final abstention policy;
-- no grounded publication when review is unavailable.
+- bounded regeneration; and
+- explicit abstention policy.
+
+Layer 6 must define a new public integration contract before grounding review can gate a user-visible response. Reviewer failure never unlocks model-memory fallback.
 
 ### Layer 7: document cards
 
-- structured document summaries;
-- separate LanceDB table;
+- structured document summaries in a separate table;
 - raw, summary, and hybrid retrieval;
-- best-effort card generation and repair;
-- raw availability unaffected by card failure.
+- best-effort card generation and repair; and
+- raw chunk availability when a card branch fails.
 
 ### Layer 8: operations and evaluation
 
-- durable history and traces;
-- explain-last-run;
-- corpus administration;
+- durable query history and traces;
+- trace explanation;
 - retrieval and grounding fixtures;
 - cost, latency, and quality reports;
-- opt-in real-provider evaluations;
+- opt-in real-provider evaluations; and
 - packaging and privacy hardening.
 
-## 26. Testing strategy
+## 28. Query-quality invariants for later layers
 
-### 26.1 Unit tests
+Later query-quality work must retain these invariants:
 
-- TypeBox schemas and semantic validators;
-- newline normalization and chunk boundaries;
+- each distinct query is embedded once per attempt and reuses its vector;
+- base-query results survive failed or unhelpful expansion;
+- candidates merge by full document, version, chunk, and source-span identity;
+- the best attributable score is retained;
+- score normalization and fusion use one documented versioned algorithm;
+- near-duplicate text is removed deterministically;
+- candidate, rerank, per-document, evidence, time, and retry budgets are finite;
+- evidence diversity uses a deterministic per-document cap and MMR policy;
+- infrastructure failure remains distinct from genuine absence of evidence; and
+- optional reranker or document-card failure preserves valid raw retrieval.
+
+These rules do not change Layer 2's storage-only scope.
+
+## 29. Testing strategy
+
+### 29.1 Current Layer 1 unit tests
+
+Layer 1 tests cover:
+
+- TypeBox schemas and semantic validators, including dormant answer modules;
+- newline normalization and `heading-v1` boundaries;
 - source character and line coordinates;
 - stable IDs and replacement-key normalization;
-- fingerprint comparisons;
-- document state transitions;
-- query budgets and retry limits;
-- candidate merging, deduplication, and score fusion;
-- evidence classification and MMR selection;
-- citation quote and occurrence validation;
-- grounding verdict coverage;
-- trace construction and safe rendering.
+- fingerprint comparison;
+- document state transitions and import compensation;
+- per-run retrieval and evidence-read limits;
+- the three-call public search gate, including parallel calls and reset boundaries;
+- active-ready filtering and display-name selection;
+- run-scoped evidence authorization;
+- `SearchResponse` success and retrieval-error branches;
+- successful empty retrieval;
+- process trace construction, terminal mappings, and safe rendering; and
+- public-code allowlisting and redaction.
 
-### 26.2 Integration tests
+### 29.2 Current Layer 1 integration and runtime tests
 
-Tests use temporary Archivist homes and fake provider boundaries:
+Tests use temporary Archivist homes and fake provider boundaries. They prove:
 
-- managed import and confirmed replacement;
-- duplicate-content skip;
-- failed replacement preserving the active version;
-- previous-version deletion only after activation;
-- interrupted ingestion and startup recovery;
-- LanceDB indexing, filtering, and deletion;
-- registry and LanceDB disagreement;
-- fingerprint mismatch;
-- retrieval failure versus genuine no evidence;
+- managed import and duplicate-content skip;
+- changed-content replacement remains unavailable in Layer 1;
+- zero-chunk and failed-import behavior;
+- LanceDB indexing, filtering, verification, and deletion;
+- registry and LanceDB disagreement fails closed;
+- fingerprint mismatch blocks search and indexing;
+- retrieval failure remains distinct from success with no evidence;
 - isolated Pi resource and credential discovery;
-- missing embedding authorization;
-- structured answer acceptance and rejection;
-- cross-run evidence rejection.
+- missing embedding authorization has no fallback;
+- exactly ten active tools are present;
+- a searched normal assistant response completes without a queued follow-up;
+- the historical final-answer tool is absent from active runtime tools and bundled policy;
+- three valid sequential calls are allowed and a fourth returns `ARCHIVIST_SEARCH_LIMIT` without retrieval;
+- parallel calls cannot exceed three service invocations;
+- a real user message and session replacement reset the allowance;
+- invalid tool input does not consume the allowance;
+- output includes safe search ordinal, query-run ID, and evidence IDs;
+- successful, failed, and cancelled live traces close with the required status/event pairs;
+- historical session fixtures with old final-answer calls remain readable; and
+- valid ingestion execution is terminal.
 
-### 26.3 Agent scenarios
+### 29.3 Required Layer 2 tests
 
-A small checked-in corpus covers:
+Layer 2 adds focused tests for:
 
-- grounded answer;
-- partial answer;
-- weak evidence;
-- no evidence;
-- retrieval failure;
-- misleading question;
-- query expansion;
-- duplicate retrieval;
-- malformed citation;
-- fabricated quote;
-- unknown and cross-run evidence IDs;
-- unsupported claim;
-- grounding rejection;
-- successful repair and regeneration;
-- exhausted regeneration and abstention;
-- unavailable reviewer.
+- every durable lifecycle transition and illegal transition;
+- deterministic `markdown-atomic-v2` output;
+- fenced-code and table atomicity;
+- oversized indivisible blocks;
+- zero overlap and stable source coordinates;
+- exact cross-store fingerprint agreement;
+- missing, duplicate, extra, swapped, malformed, or changed vector rows;
+- safe replacement failure before activation;
+- atomic active-pointer switch plus durable cleanup intent;
+- restart before and after activation;
+- idempotent source, vector, metadata, removal, and rebuild cleanup;
+- bounded recovery with work remaining;
+- blocked `heading-v1` search and indexing;
+- no implicit migration or automatic rebuild;
+- failed rebuild preserving but continuing to block legacy data;
+- successful confirmed rebuild and superseded-generation cleanup;
+- confirmed removal and cancellation before confirmation;
+- redacted `corpus_status` and `archivist --status` output;
+- exactly twelve Layer 2 active tools; and
+- no change to the current public query, evidence, redaction, or trace contracts.
 
-### 26.4 Network policy
+### 29.4 Network policy
 
-Ordinary tests never contact OpenAI or another provider. They use deterministic fake embeddings and fake structured role outputs.
+Ordinary tests never contact OpenAI or another provider. They use deterministic fake embeddings and fake role outputs.
 
-Real-provider tests are explicit and opt-in because they transmit fixture text, consume API credits, and may vary over time.
+Real-provider connectivity or evaluation is explicit and opt-in because it transmits fixture text, consumes API credits, and can vary with provider or network behavior.
 
-## 27. Layer completion rule
+## 30. Layered delivery
+
+### Layer 1: current secure corpus vertical slice
+
+- installable `archivist` command;
+- dedicated Pi SDK runtime with isolated application configuration;
+- four standard Pi tools and six corpus tools;
+- managed Markdown and text import;
+- `heading-v1` chunking;
+- OpenAI embeddings and embedded LanceDB;
+- SQLite registry;
+- active-ready filtering;
+- three-valid-search public ceiling;
+- one bounded query run per allowed call;
+- run-scoped evidence IDs and bounded rereads;
+- normal assistant prose completion;
+- no active public final-answer tool or synthetic follow-up;
+- retrieval error versus successful no-evidence distinction; and
+- process-local traces closed at the search-tool boundary.
+
+### Layer 2: future durable ingestion and administration
+
+- complete durable lifecycle;
+- safe confirmed replacement and atomic activation;
+- `markdown-atomic-v2`;
+- exact cross-store fingerprint, identity, and vector verification;
+- bounded startup recovery;
+- durable idempotent cleanup;
+- blocked legacy corpus until confirmed successful rebuild;
+- expanded corpus health and redacted CLI status;
+- confirmed removal and rebuild tools; and
+- unchanged query contract.
+
+### Layers 3-8: future query quality and evaluation
+
+Later layers may add the capabilities described in Sections 27 and 28 only under layer-specific designs. Internal specialist output tools remain isolated from the public session. Public synthesis or grounding cannot replace normal prose completion without a separately approved contract.
+
+## 31. Layer completion rule
 
 Every layer ends with:
 
-1. passing unit and integration tests;
+1. passing focused unit and integration tests;
 2. a runnable `archivist` command;
 3. an end-to-end demonstration of that layer;
-4. updated trace events and rendering;
-5. no regression in earlier layers;
-6. documented omissions and next capabilities.
+4. updated safe traces and documentation;
+5. no regression in earlier contracts; and
+6. a clear list of capabilities still deferred.
 
-A completed layer is not a claim that later grounding, quality, operational, or replacement goals are already satisfied.
+A completed layer does not claim that later query quality, semantic grounding, durable history, or evaluation work already exists.
 
-## 28. Layer 1 acceptance criteria
+## 32. Layer 1 acceptance criteria
 
-Layer 1 is successful when:
+Layer 1 is accepted when:
 
-1. A development checkout installs an `archivist` command and opens Pi's interactive terminal interface.
-2. The runtime reads and writes state only under `ARCHIVIST_HOME` and loads only bundled Archivist policy.
-3. The agent has no general coding or arbitrary filesystem tools.
-4. A user can import one Markdown or text file and Archivist retains a managed copy.
-5. Only active ready documents are searchable.
-6. OpenAI creates embeddings and LanceDB stores and searches them locally.
-7. Search results use evidence IDs scoped to one query run.
-8. A final corpus answer must use `submit_grounded_answer`.
-9. Every factual claim cites issued evidence with an exact validated quote.
-10. Archivist computes and renders friendly source line references.
-11. A successful empty search is distinct from an embedding, registry, or LanceDB failure.
-12. Missing credentials and fingerprint mismatches fail clearly without fallback.
-13. The process-local trace explains the completed query stages.
-14. Offline tests cover success, failure, bypass, isolation, and abstention paths.
-15. Documentation clearly states which later capabilities are not yet implemented.
+1. A development checkout installs `archivist` and opens Pi's interactive terminal interface.
+2. Archivist automatically reads and writes private application state only under `ARCHIVIST_HOME` and loads only bundled Archivist policy.
+3. The active tool set is exactly `read`, `bash`, `edit`, `write`, `ingest_documents`, `list_documents`, `inspect_document`, `search_corpus`, `read_evidence`, and `corpus_status`.
+4. Documentation states that the four standard tools provide broad host access and does not misstate them as unavailable.
+5. A user can import a supported Markdown or text file and Archivist retains a managed copy.
+6. Valid ingestion execution returns a terminal report.
+7. Only active-ready documents are searchable.
+8. OpenAI creates embeddings and LanceDB stores and searches them locally.
+9. The public allowance is at most three valid searches per real user message, invalid input consumes none, and session replacement resets it.
+10. Each allowed search creates a bounded query run and returns safe ordinal, query-run, and evidence IDs.
+11. Search results contain at most eight complete exact chunks and evidence rereads remain bounded and run-scoped.
+12. `SearchResponse` remains discriminated by `kind: "success" | "retrieval_error"`, with successful empty search distinct from failure.
+13. A final corpus response is normal assistant prose; no active final-answer submission, synthetic follow-up, prose validator, or custom renderer is required.
+14. Historical sessions containing the removed final-answer tool remain readable.
+15. Live traces close at the search-tool boundary with `retrieval_complete`/`query_completed`, `retrieval_error`/`query_failed`, or `retrieval_cancelled`/`query_cancelled`.
+16. Missing credentials, integrity uncertainty, and fingerprint mismatch fail clearly without fallback.
+17. Corpus output and traces redact credentials, vectors, hashes, private errors, and original or managed paths.
+18. Closed-world policy forbids user assertions or model memory as corpus evidence and provides no general-knowledge fallback.
+19. Offline tests cover success, failure, cancellation, budget, evidence scoping, isolation, redaction, import completion, and historical-session readability.
+20. Documentation clearly separates current Layer 1 behavior from future Layer 2 and later work.
 
-## 29. Later design decisions
+## 33. Layer 2 acceptance criteria
 
-Some implementation choices belong to the layer that introduces them and are intentionally deferred without weakening this architecture:
+Layer 2 is accepted only when:
 
-- the evaluated cross-encoder and runtime used by Layer 4;
-- default model and thinking-level profiles for specialist roles;
-- PDF extraction and richer document formats;
+1. new imports use `markdown-atomic-v2` with target 1,800, overlap 0, atomic fenced code and tables, and allowed oversized indivisible blocks;
+2. no version activates before exact source, fingerprint, chunk identity, row identity, and vector verification succeeds;
+3. confirmed replacement leaves the old version active until verified atomic activation;
+4. superseded versions are deleted through durable idempotent cleanup and are not kept for rollback or history;
+5. startup recovery is bounded, resumes only safe idempotent work, and reports remaining work;
+6. confirmed removal is durable and cannot expose inactive rows through search;
+7. any existing `heading-v1` corpus is blocked until an explicit confirmed rebuild succeeds;
+8. there is no compatibility mode, implicit migration, automatic destructive rebuild, or mixed-fingerprint search;
+9. failed rebuild preserves legacy data but does not unblock it;
+10. `corpus_status` and `archivist --status` report useful health with required redaction;
+11. the only new corpus tools are `remove_documents` and `rebuild_corpus`, producing eight corpus tools and twelve tools total; and
+12. Layer 1's public query, evidence, failure, redaction, and trace contracts remain unchanged.
+
+## 34. Deferred decisions
+
+These choices belong to later designs:
+
+- evaluated reranker model and runtime;
+- specialist model and thinking profiles;
+- public integration for synthesis, citation repair, semantic review, regeneration, or custom rendering;
+- PDF and richer document extraction;
 - multiple corpus profiles;
-- durable trace retention and pruning policy;
-- packaging beyond a development checkout;
-- general-knowledge permission, which remains disabled unless separately designed and approved.
+- durable query-trace retention and pruning;
+- packaging beyond a development checkout; and
+- any general-knowledge permission, which remains disabled unless separately designed and approved.
 
-These decisions must preserve the contracts, failure policy, privacy boundaries, and layered delivery defined here.
+Later decisions must preserve managed-corpus integrity, closed-world restrictions, explicit failure semantics, privacy boundaries, and bounded execution unless an approved design explicitly replaces a contract.
