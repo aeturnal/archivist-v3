@@ -40,7 +40,9 @@ vi.mock("node:fs", async (importOriginal) => {
 			position?: number | null,
 		) {
 			fsOverrides.write?.(descriptor);
-			return actual.writeSync(descriptor, data, offset, length, position);
+			return typeof data === "string"
+				? actual.writeSync(descriptor, data, position)
+				: actual.writeSync(descriptor, data, offset, length, position);
 		},
 		fchmodSync(descriptor: number, mode: fs.Mode) {
 			fsOverrides.fchmod?.(descriptor);
@@ -127,7 +129,7 @@ it("rejects a private JSON file with mode 0644", async () => {
 	expectInvalid(privateAuth(layout));
 });
 
-it.skipIf(process.platform === "win32" || process.getuid() !== 0)(
+it.skipIf(process.platform === "win32" || process.getuid?.() !== 0)(
 	"rejects a private JSON file owned by another user",
 	async () => {
 		const layout = await temporaryLayout();
@@ -184,7 +186,7 @@ it.skipIf(process.platform === "win32")(
 	},
 );
 
-it.skipIf(process.platform === "win32" || process.getuid() !== 0)(
+it.skipIf(process.platform === "win32" || process.getuid?.() !== 0)(
 	"rejects a private JSON file in a directory owned by another user",
 	async () => {
 		const layout = await temporaryLayout();

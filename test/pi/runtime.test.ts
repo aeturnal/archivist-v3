@@ -18,6 +18,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import type { ArchivistContainer } from "../../src/app/container.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
+import { IsolatedCredentialStore } from "../../src/pi/credential-store.js";
 import {
 	createArchivistRuntime,
 	runArchivistSession,
@@ -1077,7 +1078,7 @@ it("binds one live replacement prompt guard for new, resumed, and forked session
 		return fixture.runtime;
 	});
 	await createArchivistRuntime(app, selection);
-	if (capturedFactory === undefined || credentials === undefined) {
+	if (capturedFactory === undefined || !(credentials instanceof IsolatedCredentialStore)) {
 		throw new Error("Expected runtime factory and live isolated credentials.");
 	}
 	const fresh = new FakeSession();
@@ -1133,7 +1134,7 @@ it("keeps the replacement prompt guard independent from pending old-session auth
 		return fixture.runtime;
 	});
 	await createArchivistRuntime(app, selection);
-	if (capturedFactory === undefined || credentials === undefined) {
+	if (capturedFactory === undefined || !(credentials instanceof IsolatedCredentialStore)) {
 		throw new Error("Expected runtime factory and live isolated credentials.");
 	}
 	const oldAuthorization = deferred<boolean>();

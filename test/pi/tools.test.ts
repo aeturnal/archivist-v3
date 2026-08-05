@@ -618,6 +618,9 @@ it("rejects pre-aborted calls for all tools without service access", async () =>
 		index: "ready",
 		fingerprint: "fingerprint",
 		credential: "not_required",
+		embeddingCredential: "ready",
+		conversationalSelection: "ready",
+		conversationalCredential: "ready",
 	} satisfies HealthReport;
 	const publishedAnswer = {
 		status: "grounded",

@@ -457,5 +457,8 @@ it("preserves and freezes OAuth extensions and provider-scoped environment field
 	expect(Object.isFrozen(apiKey)).toBe(true);
 	expect(Object.isFrozen(apiKey?.env)).toBe(true);
 	expect(Object.isFrozen(oauth)).toBe(true);
-	expect(Object.isFrozen((oauth as { metadata: object }).metadata)).toBe(true);
+	if (oauth?.type !== "oauth" || typeof oauth.metadata !== "object" || oauth.metadata === null) {
+		throw new Error("Expected an OAuth credential with object metadata.");
+	}
+	expect(Object.isFrozen(oauth.metadata)).toBe(true);
 });
