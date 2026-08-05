@@ -9,6 +9,8 @@ import {
 	hasUsableIsolatedOpenAiApiKey,
 	OpenAiEmbeddingProvider,
 } from "../../src/embeddings/openai.js";
+import { IsolatedCredentialStore } from "../../src/pi/credential-store.js";
+import { temporaryLayout } from "../helpers.js";
 
 const sdk = vi.hoisted(() => ({
 	construct: vi.fn(),
@@ -289,6 +291,37 @@ it("shares one provider initialization across concurrent first embeds", async ()
 
 	expect(sdk.construct).toHaveBeenCalledTimes(1);
 	expect(sdk.createEmbedding).toHaveBeenCalledTimes(2);
+});
+
+it("loads a post-start login while preserving Codex coexistence", async () => {
+	const layout = await temporaryLayout();
+	const store = IsolatedCredentialStore.load(layout);
+	await store.modify("openai-codex", async () => ({
+		type: "oauth",
+		access: "codex-access",
+		refresh: "codex-refresh",
+		expires: 1_800_000_000_000,
+	}));
+	const provider = new DeferredOpenAiEmbeddingProvider(layout.piAuth);
+
+	await store.modify("openai", async () => ({
+		type: "api_key",
+		key: "sk-post-start-login",
+	}));
+	sdk.createEmbedding.mockResolvedValue(
+		embeddingResponse([embedding(0, Array(1536).fill(1))]),
+	);
+
+	const vectors = await provider.embed(["private input"]);
+
+	expect(sdk.construct).toHaveBeenCalledWith({ apiKey: "sk-post-start-login" });
+	expect(vectors[0]).toHaveLength(1536);
+	expect(await store.read("openai-codex")).toEqual({
+		type: "oauth",
+		access: "codex-access",
+		refresh: "codex-refresh",
+		expires: 1_800_000_000_000,
+	});
 });
 
 it("retries provider initialization after missing auth is corrected", async () => {
