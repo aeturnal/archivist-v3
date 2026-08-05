@@ -1,0 +1,374 @@
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, expect, it } from "vitest";
+import {
+	createLayer1Fingerprint,
+	createLayer2Fingerprint,
+} from "../../src/config/fingerprint.js";
+import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
+import {
+	createSchema1RegistryFixture,
+	makeRegistryFixture,
+	seedIndexedVersion,
+	seedReadyVersion,
+	stable,
+} from "../helpers.js";
+import { temporaryLayout } from "../helpers.js";
+
+const registries = new Set<SqliteCorpusRegistry>();
+
+afterEach(() => {
+	for (const registry of registries) registry.close();
+	registries.clear();
+});
+
+it("migrates a valid schema-1 registry without changing its v1 fingerprint", async () => {
+	const layout = await temporaryLayout();
+	await createSchema1RegistryFixture(layout.registryPath, createLayer1Fingerprint());
+	const registry = await SqliteCorpusRegistry.open(
+		layout.registryPath,
+		createLayer2Fingerprint(),
+	);
+	registries.add(registry);
+
+	await expect(registry.readFingerprint()).resolves.toEqual(
+		createLayer1Fingerprint(),
+	);
+	registry.close();
+	registries.delete(registry);
+	const database = new DatabaseSync(layout.registryPath);
+	try {
+		expect(
+			database.prepare("SELECT version FROM schema_meta WHERE id = 1").get(),
+		).toEqual({ version: 2 });
+	} finally {
+		database.close();
+	}
+});
+
+it("rejects an eighth lifecycle state in SQLite and through the registry", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const version = await seedIndexedVersion(app, {
+		documentId: "doc_states",
+		versionId: "ver_states",
+	});
+	const database = new DatabaseSync(app.layout.registryPath);
+	try {
+		expect(() =>
+			database
+				.prepare("UPDATE document_versions SET state = 'eighth' WHERE version_id = ?")
+				.run(version.versionId),
+		).toThrow();
+	} finally {
+		database.close();
+	}
+	await expect(
+		app.registry.markState(version.versionId, "eighth" as never),
+	).rejects.toMatchObject({ code: "ARCHIVIST_INVALID_DOCUMENT_STATE" });
+});
+
+it("records only nonempty unique expected identities before verification", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const version = await app.registry.createPending({
+		documentId: "doc_expected",
+		versionId: "ver_expected",
+		normalizedName: "expected.md",
+		displayName: "Expected.md",
+		contentHash: "hash_expected",
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: app.fingerprint.value,
+	});
+	await app.registry.markState(version.versionId, "copied");
+	await app.registry.markState(version.versionId, "chunking");
+
+	await expect(app.registry.recordExpectedChunks(version.versionId, [])).rejects.toMatchObject({
+		code: "ARCHIVIST_INVALID_DOCUMENT_STATE",
+	});
+	await expect(
+		app.registry.recordExpectedChunks(version.versionId, [
+			{ chunkId: "chunk_a", rowId: "row_a" },
+			{ chunkId: "chunk_a", rowId: "row_b" },
+		]),
+	).rejects.toMatchObject({ code: "ARCHIVIST_INVALID_DOCUMENT_STATE" });
+	await app.registry.recordExpectedChunks(version.versionId, [
+		{ chunkId: "chunk_a", rowId: "row_a" },
+	]);
+	await app.registry.markState(version.versionId, "embedding");
+	await app.registry.markState(version.versionId, "indexed");
+	await expect(app.registry.recordVerification(version.versionId, 2)).rejects.toMatchObject({
+		code: "ARCHIVIST_INVALID_DOCUMENT_STATE",
+	});
+	await app.registry.recordVerification(version.versionId, 1);
+	expect(await app.registry.expectedChunks(version.versionId)).toEqual([
+		{ chunkId: "chunk_a", rowId: "row_a" },
+	]);
+});
+
+it("switches the active pointer and records superseded cleanup in one transaction", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const oldVersion = await seedReadyVersion(app, {
+		documentId: "doc_a",
+		versionId: "ver_old",
+	});
+	const next = await seedIndexedVersion(app, {
+		documentId: oldVersion.documentId,
+		versionId: "ver_new",
+	});
+	await app.registry.recordVerification(next.versionId, 1);
+
+	const activated = await app.registry.activateReady(next.versionId);
+	expect((await app.registry.getActive(oldVersion.documentId))?.versionId).toBe(
+		next.versionId,
+	);
+	expect(await app.registry.getCleanup(activated.cleanupId!)).toMatchObject({
+		kind: "superseded_version",
+		versionId: oldVersion.versionId,
+		step: "pending",
+	});
+});
+
+it("rolls back the pointer when superseded cleanup insertion fails", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const oldVersion = await seedReadyVersion(app, {
+		documentId: "doc_activation_rollback",
+		versionId: "ver_old_rollback",
+	});
+	const next = await seedIndexedVersion(app, {
+		documentId: oldVersion.documentId,
+		versionId: "ver_new_rollback",
+	});
+	await app.registry.recordVerification(next.versionId, 1);
+	const database = new DatabaseSync(app.layout.registryPath);
+	try {
+		database.exec(`
+			CREATE TRIGGER abort_superseded_cleanup
+			BEFORE INSERT ON cleanup_records
+			BEGIN SELECT RAISE(ABORT, 'forced cleanup failure'); END;
+		`);
+	} finally {
+		database.close();
+	}
+
+	await expect(app.registry.activateReady(next.versionId)).rejects.toMatchObject({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+	});
+	expect((await app.registry.getActive(oldVersion.documentId))?.versionId).toBe(
+		oldVersion.versionId,
+	);
+});
+
+it("inactivates all confirmed removal targets before external cleanup", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const one = await seedReadyVersion(app, {
+		documentId: "doc_one",
+		versionId: "ver_one",
+	});
+	const two = await seedReadyVersion(app, {
+		documentId: "doc_two",
+		versionId: "ver_two",
+	});
+
+	const result = await app.registry.deactivateDocuments([
+		one.documentId,
+		two.documentId,
+	]);
+	expect(await app.registry.listActive()).toEqual([]);
+	expect(result.cleanupIds).toHaveLength(2);
+});
+
+it("rejects duplicate and unknown removal targets without mutation", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const ready = await seedReadyVersion(app, {
+		documentId: "doc_keep",
+		versionId: "ver_keep",
+	});
+
+	await expect(
+		app.registry.deactivateDocuments([ready.documentId, ready.documentId]),
+	).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
+	await expect(app.registry.deactivateDocuments(["doc_missing"])).rejects.toMatchObject({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+	});
+	expect((await app.registry.getActive(ready.documentId))?.versionId).toBe(
+		ready.versionId,
+	);
+});
+
+it("rolls all confirmed removals back when one pointer update fails", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const one = await seedReadyVersion(app, {
+		documentId: "doc_remove_one",
+		versionId: "ver_remove_one",
+	});
+	const two = await seedReadyVersion(app, {
+		documentId: "doc_remove_two",
+		versionId: "ver_remove_two",
+	});
+	const database = new DatabaseSync(app.layout.registryPath);
+	try {
+		database.exec(`
+			CREATE TRIGGER abort_second_removal
+			BEFORE UPDATE OF active_version_id ON documents
+			WHEN NEW.document_id = 'doc_remove_two'
+			BEGIN SELECT RAISE(ABORT, 'forced pointer failure'); END;
+		`);
+	} finally {
+		database.close();
+	}
+
+	await expect(
+		app.registry.deactivateDocuments([one.documentId, two.documentId]),
+	).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
+	expect((await app.registry.getActive(one.documentId))?.versionId).toBe(one.versionId);
+	expect((await app.registry.getActive(two.documentId))?.versionId).toBe(two.versionId);
+});
+
+it("advances cleanup with compare-and-set progress and finishes absent cleanup", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const ready = await seedReadyVersion(app, {
+		documentId: "doc_cleanup",
+		versionId: "ver_cleanup",
+	});
+	const removal = await app.registry.deactivateDocuments([ready.documentId]);
+	const cleanupId = removal.cleanupIds[0]!;
+
+	await app.registry.advanceCleanup(cleanupId, "pending", "vectors_deleted");
+	await expect(
+		app.registry.advanceCleanup(cleanupId, "pending", "source_deleted"),
+	).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
+	await app.registry.advanceCleanup(cleanupId, "vectors_deleted", "source_deleted");
+	await app.registry.finishCleanup(cleanupId);
+	await expect(app.registry.getCleanup(cleanupId)).resolves.toBeUndefined();
+	await expect(app.registry.finishCleanup(cleanupId)).resolves.toBeUndefined();
+});
+
+it("never deletes metadata for an active cleanup target", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const ready = await seedReadyVersion(app, {
+		documentId: "doc_active_cleanup",
+		versionId: "ver_active_cleanup",
+	});
+	const database = new DatabaseSync(app.layout.registryPath);
+	try {
+		database
+			.prepare(`
+				INSERT INTO cleanup_records (
+					cleanup_id, kind, document_id, version_id, step, created_at, updated_at
+				) VALUES ('cleanup_active', 'failed_version', ?, ?, 'source_deleted', 1, 1)
+			`)
+			.run(ready.documentId, ready.versionId);
+	} finally {
+		database.close();
+	}
+
+	await expect(app.registry.finishCleanup("cleanup_active")).rejects.toMatchObject({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+	});
+	expect((await app.registry.getActive(ready.documentId))?.versionId).toBe(
+		ready.versionId,
+	);
+});
+
+it("bounds active-version lookup to twelve IDs", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	await expect(
+		app.registry.getActiveByVersionIds(Array.from({ length: 13 }, (_, index) => `ver_${index}`)),
+	).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
+});
+
+it("stores one rebuild operation and requires its ID to complete or fail", async () => {
+	const app = await makeRegistryFixture(createLayer1Fingerprint());
+	registries.add(app.registry);
+	const operation = await app.registry.beginRebuild(createLayer2Fingerprint());
+	expect(await app.registry.readRebuildOperation()).toEqual(operation);
+	await expect(
+		app.registry.failRebuild("wrong_operation", stable("ARCHIVIST_REBUILD_FAILED")),
+	).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
+	await app.registry.failRebuild(
+		operation.operationId,
+		stable("ARCHIVIST_REBUILD_FAILED"),
+	);
+	expect(await app.registry.readRebuildOperation()).toMatchObject({ state: "failed" });
+});
+
+it("gates creation and removal while a rebuild is running", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const ready = await seedReadyVersion(app, {
+		documentId: "doc_rebuild_gate",
+		versionId: "ver_rebuild_gate",
+	});
+	await app.registry.beginRebuild(createLayer2Fingerprint());
+
+	await expect(
+		app.registry.createPending({
+			documentId: "doc_blocked",
+			versionId: "ver_blocked",
+			normalizedName: "blocked.md",
+			displayName: "Blocked.md",
+			contentHash: "hash_blocked",
+			mediaType: "text/markdown",
+			expectedChunkCount: 1,
+			indexFingerprint: app.fingerprint.value,
+		}),
+	).rejects.toMatchObject({ code: "ARCHIVIST_REBUILD_IN_PROGRESS" });
+	await expect(app.registry.deactivateDocuments([ready.documentId])).rejects.toMatchObject({
+		code: "ARCHIVIST_REBUILD_IN_PROGRESS",
+	});
+});
+
+it("rejects rebuild with incomplete work and overwrites only a failed singleton", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	await app.registry.createPending({
+		documentId: "doc_incomplete",
+		versionId: "ver_incomplete",
+		normalizedName: "incomplete.md",
+		displayName: "Incomplete.md",
+		contentHash: "hash_incomplete",
+		mediaType: "text/markdown",
+		expectedChunkCount: 1,
+		indexFingerprint: app.fingerprint.value,
+	});
+	await expect(app.registry.beginRebuild(createLayer2Fingerprint())).rejects.toMatchObject({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+	});
+	await app.registry.markState("ver_incomplete", "failed");
+	const first = await app.registry.beginRebuild(createLayer2Fingerprint());
+	await app.registry.markInterruptedRebuildFailed();
+	const second = await app.registry.beginRebuild(createLayer2Fingerprint());
+	expect(second.operationId).not.toBe(first.operationId);
+});
+
+it("completes a rebuild atomically and retains no operation history", async () => {
+	const app = await makeRegistryFixture(createLayer1Fingerprint());
+	registries.add(app.registry);
+	const ready = await seedReadyVersion(app, {
+		documentId: "doc_rebuild_complete",
+		versionId: "ver_rebuild_complete",
+	});
+	const operation = await app.registry.beginRebuild(createLayer2Fingerprint());
+	await app.registry.completeRebuild(
+		operation.operationId,
+		[{ versionId: ready.versionId, expected: [{ chunkId: "chunk_rebuilt", rowId: "row_rebuilt" }], actualChunkCount: 1 }],
+		createLayer2Fingerprint(),
+	);
+
+	await expect(app.registry.readFingerprint()).resolves.toEqual(
+		createLayer2Fingerprint(),
+	);
+	await expect(app.registry.readRebuildOperation()).resolves.toBeUndefined();
+	expect(await app.registry.expectedChunks(ready.versionId)).toEqual([
+		{ chunkId: "chunk_rebuilt", rowId: "row_rebuilt" },
+	]);
+});

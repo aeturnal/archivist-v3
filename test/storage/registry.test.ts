@@ -8,6 +8,7 @@ import type {
 	NewDocumentVersion,
 	VersionId,
 } from "../../src/domain/contracts.js";
+import { createLayer2Fingerprint } from "../../src/config/fingerprint.js";
 import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
 import { temporaryDirectory, temporaryLayout } from "../helpers.js";
 
@@ -181,7 +182,7 @@ it.skipIf(process.platform === "win32")(
 	},
 );
 
-it("persists schema version 1 and WAL with configured foreign keys", async () => {
+it("persists schema version 2 and WAL with configured foreign keys", async () => {
 	const layout = await temporaryLayout();
 	await openRegistry(layout.registryPath, layout.fingerprint);
 	const database = new DatabaseSync(layout.registryPath);
@@ -189,7 +190,7 @@ it("persists schema version 1 and WAL with configured foreign keys", async () =>
 	try {
 		expect(
 			database.prepare("SELECT version FROM schema_meta WHERE id = 1").get(),
-		).toEqual({ version: 1 });
+		).toEqual({ version: 2 });
 		expect(database.prepare("PRAGMA journal_mode").get()).toEqual({
 			journal_mode: "wal",
 		});
@@ -356,7 +357,7 @@ it("sets a non-negative integer chunk count only while chunking", async () => {
 	await registry.markState(input.versionId, "embedding");
 	await registry.markState(input.versionId, "indexed", { actualChunkCount: 1 });
 
-	expect((await registry.activateReady(input.versionId)).actualChunkCount).toBe(
+	expect((await registry.activateReady(input.versionId)).ready.actualChunkCount).toBe(
 		1,
 	);
 });
@@ -473,19 +474,16 @@ it("preserves the sanitized open error when failed-open close throws", async () 
 	}
 });
 
-it("rejects a persisted profile mismatch when reopening the registry", async () => {
+it("opens an existing valid registry with a different initial fingerprint", async () => {
 	const layout = await temporaryLayout();
 	const registry = await openRegistry(layout.registryPath, layout.fingerprint);
 	closeRegistry(registry);
-	const privateFingerprint = "private-profile-fingerprint";
-	const mismatched = { ...layout.fingerprint, value: privateFingerprint };
 
-	const error = await captureRejection(
-		SqliteCorpusRegistry.open(layout.registryPath, mismatched),
+	const reopened = await openRegistry(
+		layout.registryPath,
+		createLayer2Fingerprint(),
 	);
-	expect(error).toMatchObject({ code: "ARCHIVIST_FINGERPRINT_MISMATCH" });
-	expect(JSON.stringify(error)).not.toContain(privateFingerprint);
-	expect(JSON.stringify(error)).not.toContain(layout.registryPath);
+	expect(await reopened.readFingerprint()).toEqual(layout.fingerprint);
 });
 
 it("leaves pending lifecycle state unchanged during Layer-1 recovery", async () => {

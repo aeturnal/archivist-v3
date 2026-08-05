@@ -69,6 +69,51 @@ export interface RecoveryReport {
 	failed: readonly VersionId[];
 	cleanupRequired: readonly VersionId[];
 }
+export interface ExpectedChunkIdentity {
+	readonly chunkId: ChunkId;
+	readonly rowId: string;
+}
+export type CleanupKind =
+	| "superseded_version"
+	| "removed_document"
+	| "failed_version";
+export type CleanupStep = "pending" | "vectors_deleted" | "source_deleted";
+export interface CleanupRecord {
+	readonly cleanupId: string;
+	readonly kind: CleanupKind;
+	readonly documentId: DocumentId;
+	readonly versionId: VersionId;
+	readonly step: CleanupStep;
+}
+export interface IncompleteVersion {
+	readonly documentId: DocumentId;
+	readonly versionId: VersionId;
+	readonly state: Exclude<DocumentVersionState, "ready" | "failed">;
+	readonly contentHash: string;
+	readonly fingerprint: IndexFingerprint;
+	readonly expected: readonly ExpectedChunkIdentity[];
+	readonly actualChunkCount?: number;
+	readonly verificationCompleted: boolean;
+}
+export interface VersionVerification {
+	readonly versionId: VersionId;
+	readonly expectedChunkCount: number;
+	readonly actualChunkCount: number;
+}
+export interface ActivationResult {
+	readonly ready: ReadyDocumentVersion;
+	readonly cleanupId?: string;
+}
+export interface RegistryCounts {
+	readonly incompleteVersionCount: number;
+	readonly pendingCleanupCount: number;
+}
+export type RebuildOperation = {
+	readonly operationId: string;
+	readonly state: "running" | "failed";
+	readonly targetFingerprint: IndexFingerprintV2;
+	readonly stableErrorCode?: string;
+};
 export interface IndexedChunk {
 	rowId: string;
 	documentId: DocumentId;
@@ -133,7 +178,40 @@ export interface CorpusRegistry {
 		state: DocumentVersionState,
 		patch?: VersionPatch,
 	): Promise<void>;
-	activateReady(versionId: VersionId): Promise<ReadyDocumentVersion>;
+	readFingerprint(): Promise<IndexFingerprint>;
+	recordExpectedChunks(
+		versionId: VersionId,
+		expected: readonly ExpectedChunkIdentity[],
+	): Promise<void>;
+	recordVerification(versionId: VersionId, actualChunkCount: number): Promise<void>;
+	activateReady(versionId: VersionId): Promise<ActivationResult>;
+	listIncomplete(limit: number): Promise<readonly IncompleteVersion[]>;
+	failAndScheduleCleanup(versionId: VersionId, error: StableError): Promise<string>;
+	listPendingCleanup(limit: number): Promise<readonly CleanupRecord[]>;
+	advanceCleanup(cleanupId: string, from: CleanupStep, to: CleanupStep): Promise<void>;
+	finishCleanup(cleanupId: string): Promise<void>;
+	getCleanup(cleanupId: string): Promise<CleanupRecord | undefined>;
+	getActiveByVersionIds(versionIds: readonly VersionId[]): Promise<readonly DocumentSummary[]>;
+	expectedChunks(versionId: VersionId): Promise<readonly ExpectedChunkIdentity[]>;
+	counts(): Promise<RegistryCounts>;
+	deactivateDocuments(documentIds: readonly DocumentId[]): Promise<{
+		readonly displayNames: readonly string[];
+		readonly cleanupIds: readonly string[];
+	}>;
+	listManagedActiveVersions(): Promise<readonly ReadyDocumentVersion[]>;
+	beginRebuild(target: IndexFingerprintV2): Promise<RebuildOperation>;
+	readRebuildOperation(): Promise<RebuildOperation | undefined>;
+	markInterruptedRebuildFailed(): Promise<boolean>;
+	failRebuild(operationId: string, error: StableError): Promise<void>;
+	completeRebuild(
+		operationId: string,
+		input: readonly {
+			readonly versionId: VersionId;
+			readonly expected: readonly ExpectedChunkIdentity[];
+			readonly actualChunkCount: number;
+		}[],
+		fingerprint: IndexFingerprintV2,
+	): Promise<void>;
 	getActive(documentId: DocumentId): Promise<ReadyDocumentVersion | undefined>;
 	listActive(): Promise<readonly DocumentSummary[]>;
 	listActiveVersionIds(): Promise<readonly VersionId[]>;
