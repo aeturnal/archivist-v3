@@ -47,6 +47,7 @@ const PUBLIC_TOOL_CODES = new Set([
 	"ARCHIVIST_IMPORT_PATH_INVALID",
 	"ARCHIVIST_BATCH_CONFIRMATION_REQUIRED",
 	"ARCHIVIST_IMPORT_FAILED",
+	"ARCHIVIST_EMBEDDING_AUTH_REQUIRED",
 	"ARCHIVIST_ZERO_CHUNKS",
 	"ARCHIVIST_REPLACEMENT_NOT_AVAILABLE",
 	"ARCHIVIST_RETRIEVAL_FAILED",
@@ -116,6 +117,28 @@ function validationCode(value: unknown): string | undefined {
 	return undefined;
 }
 
+function summarizeImportReport(items: ReadonlyArray<{
+	readonly normalizedName: string;
+	readonly outcome: "imported" | "skipped" | "failed" | string;
+	readonly error?: { readonly code: string };
+	readonly code?: string;
+}>): string {
+	const failedCodes = new Set<string>();
+	for (const item of items) {
+		if (item.outcome === "failed") {
+			failedCodes.add(publicCode(item.code ?? item.error?.code));
+		}
+	}
+	const imported = items.filter((item) => item.outcome === "imported").length;
+	const skipped = items.filter((item) => item.outcome === "skipped").length;
+	const failed = items.filter((item) => item.outcome === "failed").length;
+	const uniqueFailedCodes = [...failedCodes];
+	const codeSummary = uniqueFailedCodes.length === 0
+		? ""
+		: ` (${uniqueFailedCodes.join(", ")})`;
+	return `Document ingestion completed: ${imported} imported, ${skipped} skipped, ${failed} failed${codeSummary}.`;
+}
+
 function cancelled(signal: AbortSignal | undefined) {
 	return signal?.aborted === true
 		? error("ARCHIVIST_TOOL_CANCELLED")
@@ -181,16 +204,25 @@ export function createArchivistTools(
 					const report = await container.imports.import(params);
 					const stoppedAfterCall = cancelled(signal);
 					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
-					return result("Document ingestion completed.", {
+					const detailItems = report.items.map((item) =>
+						item.outcome === "failed"
+							? {
+								normalizedName: item.normalizedName,
+								outcome: item.outcome,
+								code: publicCode(item.error.code),
+							}
+							: { normalizedName: item.normalizedName, outcome: item.outcome },
+					);
+					return result(summarizeImportReport(detailItems), {
 						kind: "ingest" as const,
-						items: report.items.map((item) =>
-							item.outcome === "failed"
-								? { normalizedName: item.normalizedName, outcome: item.outcome, code: publicCode(item.error.code) }
-								: { normalizedName: item.normalizedName, outcome: item.outcome },
-						),
-					});
+						items: detailItems,
+					}, true);
 				} catch (cause) {
-					return cancelled(signal) ?? error(stableCode(cause));
+					const code = publicCode(stableCode(cause));
+					return result(`Document ingestion failed: ${code}.`, {
+						kind: "error" as const,
+						code,
+					}, true);
 				}
 			},
 		}),

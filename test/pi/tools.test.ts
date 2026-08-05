@@ -350,6 +350,83 @@ it("redacts unknown ingest item failure codes to ARCHIVIST_TOOL_FAILED", async (
 	});
 });
 
+it("redacts mixed ingest results and terminates with counts and public failure codes", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	app.imports.import = async () => ({
+		items: [
+			{
+				normalizedName: "imported.md",
+				outcome: "imported",
+			},
+			{
+				normalizedName: "skipped.md",
+				outcome: "skipped",
+			},
+			{
+				normalizedName: "failed.md",
+				outcome: "failed",
+				error: { code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED", message: "private message" },
+			},
+		],
+	});
+
+	const report = await executeTool(tools, "ingest_documents", {
+		paths: ["private.md"],
+		confirmReplacement: false,
+	});
+	expect(report).toMatchObject({
+		content: [{
+			type: "text",
+			text: "Document ingestion completed: 1 imported, 1 skipped, 1 failed (ARCHIVIST_EMBEDDING_AUTH_REQUIRED).",
+		}],
+		details: {
+			kind: "ingest",
+			items: [
+				{ normalizedName: "imported.md", outcome: "imported" },
+				{ normalizedName: "skipped.md", outcome: "skipped" },
+				{
+					normalizedName: "failed.md",
+					outcome: "failed",
+					code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED",
+				},
+			],
+		},
+		terminate: true,
+	});
+	expect(JSON.stringify(report)).not.toMatch(/private failure|private\.md/);
+});
+
+it("terminates with redacted failure message when import fails", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	app.imports.import = async () => {
+		throw { code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED", message: "private message" };
+	};
+
+	const report = await executeTool(tools, "ingest_documents", {
+		paths: ["private.md"],
+		confirmReplacement: false,
+	});
+
+	expect(report).toMatchObject({
+		content: [{
+			type: "text",
+			text: "Document ingestion failed: ARCHIVIST_EMBEDDING_AUTH_REQUIRED.",
+		}],
+		details: {
+			kind: "error",
+			code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED",
+		},
+		terminate: true,
+	});
+	expect(JSON.stringify(report)).not.toMatch(/private message|private\.md/);
+});
+
 it("atomically limits parallel search calls when a shared turn gate is injected", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
