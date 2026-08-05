@@ -617,8 +617,8 @@ export async function createArchivistRuntime(
 	};
 	const resolvedSelection = selection === undefined
 		? (
-			settingsSelection.provider === undefined &&
-			settingsSelection.modelId === undefined &&
+			settingsSelection.provider === undefined ||
+			settingsSelection.modelId === undefined ||
 			settingsSelection.thinking === undefined
 				? undefined
 				: settingsSelection

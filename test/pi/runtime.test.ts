@@ -368,7 +368,7 @@ it("does not use ambient Pi files or environment credentials without configurati
 	}
 });
 
-it("uses only complete isolated global defaults when selection is omitted", async () => {
+it("restores a complete built-in provider, model, and thinking selection", async () => {
 	const app = await appWithCredential();
 	await writeFile(app.layout.piSettings, JSON.stringify({
 		defaultProvider: "openai",
@@ -399,17 +399,31 @@ it("uses only complete isolated global defaults when selection is omitted", asyn
 	}
 });
 
-it("rejects incomplete isolated global defaults but retains an explicit selection override", async () => {
+it("opens unconfigured for a partial selection", async () => {
+	const app = await appWithCredential();
+	await writeFile(app.layout.piSettings, JSON.stringify({
+		defaultProvider: "partial-provider",
+	}), { mode: 0o600 });
+
+	const runtime = await createArchivistRuntime(app);
+	try {
+		expect(runtime.session.model).not.toMatchObject({ provider: "partial-provider" });
+	} finally {
+		await runtime.dispose();
+	}
+});
+
+it("returns the stable unavailable-model error for a complete unavailable restored selection", async () => {
 	const app = await appWithCredential();
 	await writeFile(app.layout.piSettings, JSON.stringify({
 		defaultProvider: "openai",
+		defaultModel: "not-a-real-model",
+		defaultThinkingLevel: "medium",
 	}), { mode: 0o600 });
-	await expect(createArchivistRuntime(app)).rejects.toMatchObject({
-		code: "ARCHIVIST_PI_SELECTION_INVALID",
-	});
 
-	const runtime = await createArchivistRuntime(app, selection);
-	await runtime.dispose();
+	await expect(createArchivistRuntime(app)).rejects.toMatchObject({
+		code: "ARCHIVIST_PI_MODEL_UNAVAILABLE",
+	});
 });
 
 async function expectSettingsFailureBeforeRuntime(
@@ -530,15 +544,15 @@ it.each([
 	await expectModelsFailureBeforeRuntime(app, secret);
 });
 
-it("loads a custom model from an isolated snapshot that survives original replacement", async () => {
-	const customSelection = {
-		...selection,
-		modelId: "snapshot-model",
-		thinking: "off",
-	} satisfies RuntimeSelection;
+it("restores a custom model from an isolated snapshot that survives original replacement", async () => {
 	const source = '{"providers":{"openai":{"models":[{"id":"snapshot-model"}]}}}';
 	const replacement = '{"providers":{"openai":{"models":[{"id":"replacement-model"}]}}}';
 	const app = await appWithCredential({ type: "api_key", key: "snapshot-key" });
+	await writeFile(app.layout.piSettings, JSON.stringify({
+		defaultProvider: "openai",
+		defaultModel: "snapshot-model",
+		defaultThinkingLevel: "off",
+	}), { mode: 0o600 });
 	await writeFile(app.layout.piModels, source, { mode: 0o600 });
 	const originalCreate = ModelRuntime.create.bind(ModelRuntime);
 	let modelsPath: string | null | undefined;
@@ -547,9 +561,11 @@ it("loads a custom model from an isolated snapshot that survives original replac
 		return originalCreate(options);
 	});
 
-	const runtime = await createArchivistRuntime(app, customSelection);
+	const runtime = await createArchivistRuntime(app);
 	try {
 		if (modelsPath === null || modelsPath === undefined) throw new Error("Expected snapshot path.");
+		expect(runtime.session.model).toMatchObject({ provider: "openai", id: "snapshot-model" });
+		expect(runtime.session.thinkingLevel).toBe("off");
 		expect(modelsPath).not.toBe(app.layout.piModels);
 		expect(await readFile(modelsPath, "utf8")).toBe(source);
 		expect((await lstat(modelsPath)).mode & 0o777).toBe(0o600);
