@@ -175,20 +175,6 @@ function userMessageEvent(text: string): AgentSessionEvent {
 	};
 }
 
-function finalEvent(queryRunId: string, terminate = true): AgentSessionEvent {
-	return {
-		type: "tool_execution_end",
-		toolCallId: `${queryRunId}-final-call`,
-		toolName: "submit_grounded_answer",
-		result: {
-			content: [],
-			details: { kind: "validated_final", queryRunId },
-			...(terminate ? { terminate: true } : {}),
-		},
-		isError: false,
-	};
-}
-
 type AssistantAgentEndEvent = Extract<AgentSessionEvent, { type: "agent_end" }> & {
 	messages: [Extract<AgentSessionEvent, { type: "agent_end" }>["messages"][number] & {
 		role: "assistant";
@@ -1452,369 +1438,25 @@ it("delegates physically contained resume and import but rejects a cwd override 
 	expect(fixture.importFromJsonl).toHaveBeenCalledTimes(1);
 });
 
-it("records query-relative elapsed time when an agent ends unretried", async () => {
-	vi.useFakeTimers({ now: 1_000, toFake: ["Date"] });
+it("accepts searched assistant prose without a synthetic follow-up", async () => {
 	const app = await appWithCredential();
 	const fixture = await createWithFakeRuntime(app);
-	const searched = await app.search.search("delayed terminal error");
-	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
-
-	vi.advanceTimersByTime(10);
-	fixture.session.emit(searchEvent(searched.queryRunId));
-	vi.advanceTimersByTime(5_000);
-	fixture.session.emit(agentEndEvent({ stopReason: "error" }));
-
-	expect(app.traces.get(searched.queryRunId)?.events.at(-1)).toMatchObject({
-		type: "query_failed",
-		elapsedMs: 5_010,
-	});
-});
-
-it("keeps terminal elapsed monotonic after correction when system time moves backward", async () => {
-	vi.useFakeTimers({ now: 2_000, toFake: ["Date"] });
-	const app = await appWithCredential();
-	const fixture = await createWithFakeRuntime(app);
-	const searched = await app.search.search("backward terminal clock");
-	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
-
-	app.traces.append(searched.queryRunId, {
-		type: "search_completed",
-		elapsedMs: 10,
-		details: { evidenceCount: 0 },
-	});
-	fixture.session.emit(searchEvent(searched.queryRunId));
-	fixture.session.emit(agentEndEvent());
-	vi.setSystemTime(2_005);
-	fixture.session.emit(agentEndEvent());
-
-	expect(app.traces.get(searched.queryRunId)?.events.at(-1)).toMatchObject({
-		type: "query_failed",
-		elapsedMs: 10,
-	});
-});
-
-it("queues one submit-only correction after search and finishes the next end as claim-free weak evidence", async () => {
-	const app = await appWithCredential();
-	const fixture = await createWithFakeRuntime(app);
-	const searched = await app.search.search("question with no corpus evidence");
-	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
-	const search = searchEvent(searched.queryRunId);
-	const firstEnd = agentEndEvent();
-	fixture.session.emit(search);
-	fixture.session.emit(search);
-	fixture.session.emit(firstEnd);
-	fixture.session.emit(firstEnd);
-	await runArchivistSession(fixture.runtime);
-
-	expect(fixture.session.followUps).toEqual([
-		"Use submit_grounded_answer now. Do not reply with assistant prose.",
-	]);
-	expect(fixture.session.subscribeCount).toBe(1);
-	fixture.session.emit(agentEndEvent());
-	fixture.session.emit(agentEndEvent());
-	await runArchivistSession(fixture.runtime);
-
-	const trace = app.traces.get(searched.queryRunId);
-	expect(trace?.status).toBe("weak_evidence");
-	expect(trace?.events.at(-1)).toMatchObject({
-		code: "ARCHIVIST_FINAL_SUBMISSION_REQUIRED",
-		details: { correctionCount: 1, accepted: false },
-	});
-	expect(app.traces.render(searched.queryRunId)).toContain(
-		"code=ARCHIVIST_FINAL_SUBMISSION_REQUIRED",
-	);
-	expect(fixture.session.followUps).toHaveLength(1);
-});
-
-it("keeps the search gate across the exact correction and closes the old run on a real user message", async () => {
-	const app = await appWithCredential();
-	const fixture = await createWithFakeRuntime(app);
-	const searched = await app.search.search("first external question");
-	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
-	fixture.session.emit(searchEvent(searched.queryRunId));
-	fixture.session.emit(agentEndEvent());
-	await runArchivistSession(fixture.runtime);
-
-	fixture.session.emit(userMessageEvent(
-		"Use submit_grounded_answer now. Do not reply with assistant prose.",
-	));
-	expect(app.traces.get(searched.queryRunId)?.status).toBeUndefined();
-
-	fixture.session.emit(userMessageEvent("second external question"));
-	expect(app.traces.get(searched.queryRunId)?.status).toBe("weak_evidence");
-	expect(app.traces.get(searched.queryRunId)?.events.at(-1)).toMatchObject({
-		type: "query_failed",
-		code: "ARCHIVIST_FINAL_SUBMISSION_REQUIRED",
-	});
-});
-
-it("runs retrieval_error through production tools, correction, publication, and the shared turn gate", async () => {
-	const app = await appWithCredential();
-	const fixture = fakeRuntimeFixture();
-	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
-	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
-		capturedFactory = factory;
-		return fixture.runtime;
-	});
-	await createArchivistRuntime(app, app.layout.home, selection);
-	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
-
-	const replacement = new FakeSession();
-	Object.defineProperty(replacement, "thinkingLevel", { value: selection.thinking });
-	let productionTools: ToolDefinition[] | undefined;
-	vi.mocked(createAgentSessionFromServices).mockImplementationOnce(async (options) => {
-		productionTools = options.customTools;
-		return {
-			session: replacement as unknown as AgentSession,
-			extensionsResult: {} as never,
-		};
-	});
-	await capturedFactory({
-		cwd: app.layout.home,
-		agentDir: dirname(app.layout.piAuth),
-		sessionManager: SessionManager.create(app.layout.home, app.layout.sessionsDir),
-	});
-	if (productionTools === undefined) throw new Error("Expected production tools.");
-
-	const originalSearch = app.search.search.bind(app.search);
-	let serviceCalls = 0;
-	vi.spyOn(app.search, "search").mockImplementation(async (question) => {
-		serviceCalls += 1;
-		if (serviceCalls !== 1) return originalSearch(question);
-		const run = app.evidence.begin(question, Date.now());
-		app.traces.start(run.queryRunId, question);
-		app.traces.append(run.queryRunId, {
-			type: "search_failed",
-			elapsedMs: 1,
-			code: "ARCHIVIST_RETRIEVAL_FAILED",
-			details: {},
-		});
-		return {
-			kind: "retrieval_error",
-			queryRunId: run.queryRunId,
-			results: [],
-			error: {
-				code: "ARCHIVIST_RETRIEVAL_FAILED",
-				message: "private dependency cause and /private/path",
-			},
-		};
-	});
-
-	replacement.emit(userMessageEvent("first external question"));
-	const searched = await executeTool(productionTools, "search_corpus", {
-		question: "first external question",
-	});
-	const queryRunId = (searched.details as { queryRunId: string }).queryRunId;
-	expect(searched.details).toEqual({
-		kind: "search",
-		outcome: "retrieval_error",
-		queryRunId,
-		evidence: [],
-		code: "ARCHIVIST_RETRIEVAL_FAILED",
-	});
-	expect(JSON.stringify(searched)).not.toMatch(/private dependency|private\/path/);
-	replacement.emit({
-		type: "tool_execution_end",
-		toolCallId: "retrieval-search",
-		toolName: "search_corpus",
-		result: searched,
-		isError: false,
-	});
-
-	replacement.emit(agentEndEvent({ willRetry: true, stopReason: "error" }));
-	expect((await executeTool(productionTools, "search_corpus", {
-		question: "automatic retry search",
-	})).details).toEqual({ kind: "error", code: "ARCHIVIST_SEARCH_LIMIT" });
-	expect(replacement.followUps).toEqual([]);
-	replacement.emit(agentEndEvent());
-	expect(replacement.followUps).toEqual([
-		"Use submit_grounded_answer now. Do not reply with assistant prose.",
-	]);
-	replacement.emit(userMessageEvent(
-		"Use submit_grounded_answer now. Do not reply with assistant prose.",
-	));
-	expect((await executeTool(productionTools, "search_corpus", {
-		question: "correction retry",
-	})).details).toEqual({ kind: "error", code: "ARCHIVIST_SEARCH_LIMIT" });
-	expect(serviceCalls).toBe(1);
-
-	const submitted = await executeTool(productionTools, "submit_grounded_answer", {
-		queryRunId,
-		answer: {
-			status: "retrieval_error",
-			sections: [],
-			limitations: ["Try again later."],
-		},
-	});
-	expect(submitted).toMatchObject({
-		details: { kind: "validated_final", queryRunId },
-		terminate: true,
-	});
-	replacement.emit({
-		type: "tool_execution_end",
-		toolCallId: "retrieval-final",
-		toolName: "submit_grounded_answer",
-		result: submitted,
-		isError: false,
-	});
-	replacement.emit(agentEndEvent());
-	expect(app.traces.get(queryRunId)?.status).toBe("retrieval_error");
-	expect(replacement.followUps).toHaveLength(1);
-
-	replacement.emit(userMessageEvent("second external question"));
-	const next = await executeTool(productionTools, "search_corpus", {
-		question: "second external question",
-	});
-	expect(next.details).toMatchObject({ kind: "search", outcome: "success" });
-	expect(serviceCalls).toBe(2);
-});
-
-it("waits through a retry and accepts its terminating validated final without correction", async () => {
-	const app = await appWithCredential();
-	const fixture = await createWithFakeRuntime(app);
-	const searched = await app.search.search("retry then validated final");
-	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
-
-	fixture.session.emit(searchEvent(searched.queryRunId));
-	fixture.session.emit(agentEndEvent({ willRetry: true, stopReason: "error" }));
-	fixture.session.emit(finalEvent(searched.queryRunId));
-	fixture.session.emit(agentEndEvent());
-	await runArchivistSession(fixture.runtime);
-
-	expect(fixture.session.followUps).toEqual([]);
-	expect(app.traces.get(searched.queryRunId)?.status).toBeUndefined();
-});
-
-it("waits through a retry and queues one correction only after its clean terminal end", async () => {
-	const app = await appWithCredential();
-	const fixture = await createWithFakeRuntime(app);
-	const searched = await app.search.search("retry then clean end");
-	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
-
-	fixture.session.emit(searchEvent(searched.queryRunId));
-	fixture.session.emit(agentEndEvent({ willRetry: true, stopReason: "error" }));
-	fixture.session.emit(agentEndEvent());
-	await runArchivistSession(fixture.runtime);
-
-	expect(fixture.session.followUps).toEqual([
-		"Use submit_grounded_answer now. Do not reply with assistant prose.",
-	]);
-	expect(app.traces.get(searched.queryRunId)?.status).toBeUndefined();
-});
-
-it("finishes an unretried assistant error without leaking a correction to a later prompt", async () => {
-	const app = await appWithCredential();
-	const fixture = await createWithFakeRuntime(app);
-	const searched = await app.search.search("unretried error");
-	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
-
-	fixture.session.emit(searchEvent(searched.queryRunId));
-	fixture.session.emit(agentEndEvent({ stopReason: "error" }));
-	fixture.session.emit({ type: "agent_start" });
-	fixture.session.emit(agentEndEvent());
-	await runArchivistSession(fixture.runtime);
-
-	expect(fixture.session.followUps).toEqual([]);
-	expect(app.traces.get(searched.queryRunId)?.events.at(-1)).toMatchObject({
-		code: "ARCHIVIST_FINAL_SUBMISSION_REQUIRED",
-		details: { correctionCount: 0, accepted: false },
-	});
-});
-
-it("finishes an unretried assistant abort without leaking a correction to a later prompt", async () => {
-	const app = await appWithCredential();
-	const fixture = await createWithFakeRuntime(app);
-	const searched = await app.search.search("unretried abort");
-	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
-
-	fixture.session.emit(searchEvent(searched.queryRunId));
-	fixture.session.emit(agentEndEvent({ stopReason: "aborted" }));
-	fixture.session.emit({ type: "agent_start" });
-	fixture.session.emit(agentEndEvent());
-	await runArchivistSession(fixture.runtime);
-
-	expect(fixture.session.followUps).toEqual([]);
-	expect(app.traces.get(searched.queryRunId)?.events.at(-1)).toMatchObject({
-		code: "ARCHIVIST_FINAL_SUBMISSION_REQUIRED",
-		details: { correctionCount: 0, accepted: false },
-	});
-});
-
-it("does not correct or publish anything without a successful search", async () => {
-	const app = await appWithCredential();
-	const fixture = await createWithFakeRuntime(app);
-	fixture.session.emit(agentEndEvent());
-	fixture.session.emit(agentEndEvent());
-	await runArchivistSession(fixture.runtime);
-	expect(fixture.session.followUps).toEqual([]);
-});
-
-it("finishes claim-free when correction enqueue rejects without leaking a rejection", async () => {
-	const app = await appWithCredential();
-	const fixture = await createWithFakeRuntime(app);
-	const searched = await app.search.search("rejected correction");
-	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
-	fixture.session.followUp = vi.fn(async () => {
-		throw new Error("enqueue failed");
-	});
-	fixture.session.emit(searchEvent(searched.queryRunId));
-	fixture.session.emit(agentEndEvent());
-	await expect(runArchivistSession(fixture.runtime)).resolves.toBeUndefined();
-
-	expect(app.traces.get(searched.queryRunId)?.status).toBe("weak_evidence");
-	expect(app.traces.get(searched.queryRunId)?.events.at(-1)).toMatchObject({
-		code: "ARCHIVIST_FINAL_SUBMISSION_REQUIRED",
-		details: { correctionCount: 1, accepted: false },
-	});
-});
-
-it("resets coordinator state when a replacement session binds", async () => {
-	const app = await appWithCredential();
-	const fixture = fakeRuntimeFixture();
-	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
-	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
-		capturedFactory = factory;
-		return fixture.runtime;
-	});
-	await createArchivistRuntime(app, app.layout.home, selection);
-	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
-	const oldSearch = await app.search.search("old session search");
-	const newSearch = await app.search.search("new session search");
-	if (oldSearch.kind !== "success" || newSearch.kind !== "success") {
-		throw new Error("Expected offline successful searches.");
+	const searched = await app.search.search("What does the corpus say?");
+	if (searched.kind !== "success") {
+		throw new Error("Expected an offline successful search.");
 	}
-	fixture.session.emit(searchEvent(oldSearch.queryRunId));
+	fixture.session.emit(userMessageEvent("What does the corpus say?"));
+	fixture.session.emit(searchEvent(searched.queryRunId));
 	fixture.session.emit(agentEndEvent());
-	const replacement = new FakeSession();
-	Object.defineProperty(replacement, "thinkingLevel", { value: selection.thinking });
-	vi.mocked(createAgentSessionFromServices).mockResolvedValueOnce({
-		session: replacement as unknown as AgentSession,
-		extensionsResult: {} as never,
-	});
-	await capturedFactory({
-		cwd: app.layout.home,
-		agentDir: dirname(app.layout.piAuth),
-		sessionManager: SessionManager.create(app.layout.home, app.layout.sessionsDir),
-	});
 
-	replacement.emit(
-		searchEvent(newSearch.queryRunId, `${oldSearch.queryRunId}-search-call`),
-	);
-	replacement.emit(agentEndEvent());
+	await runArchivistSession(fixture.runtime);
 
-	expect(fixture.session.unsubscribeCount).toBe(1);
-	expect(replacement.followUps).toEqual([
-		"Use submit_grounded_answer now. Do not reply with assistant prose.",
-	]);
-	expect(fixture.session.followUps).toHaveLength(1);
-	expect(app.traces.get(oldSearch.queryRunId)?.status).toBe("weak_evidence");
-	expect(app.traces.get(newSearch.queryRunId)?.status).toBeUndefined();
+	expect(fixture.session.followUps).toEqual([]);
 });
 
-it("resets the shared search gate only when a replacement session binds", async () => {
+it("resets the shared three-search gate for new questions and replacement sessions", async () => {
 	const app = await appWithCredential();
 	const fixture = fakeRuntimeFixture();
-	Object.defineProperty(fixture.session, "thinkingLevel", { value: selection.thinking });
 	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
 	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
 		capturedFactory = factory;
@@ -1824,13 +1466,12 @@ it("resets the shared search gate only when a replacement session binds", async 
 	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
 
 	const replacement = new FakeSession();
-	Object.defineProperty(replacement, "thinkingLevel", { value: selection.thinking });
 	let productionTools: ToolDefinition[] | undefined;
-	let createdSessionCount = 0;
+	const sessions = [fixture.session, replacement];
 	vi.mocked(createAgentSessionFromServices).mockImplementation(async (options) => {
 		productionTools = options.customTools;
-		createdSessionCount += 1;
-		const session = createdSessionCount <= 2 ? fixture.session : replacement;
+		const session = sessions.shift();
+		if (session === undefined) throw new Error("Unexpected session creation.");
 		return { session: session as unknown as AgentSession, extensionsResult: {} as never };
 	});
 	const factoryOptions = {
@@ -1841,135 +1482,48 @@ it("resets the shared search gate only when a replacement session binds", async 
 
 	await capturedFactory(factoryOptions);
 	if (productionTools === undefined) throw new Error("Expected production tools.");
-	const originalSearch = app.search.search.bind(app.search);
-	let serviceCalls = 0;
-	vi.spyOn(app.search, "search").mockImplementation(async (question) => {
-		serviceCalls += 1;
-		return originalSearch(question);
+	const search = vi.spyOn(app.search, "search");
+	fixture.session.emit(userMessageEvent("first question"));
+	const firstThree = await Promise.all([
+		executeTool(productionTools, "search_corpus", { question: "first search" }),
+		executeTool(productionTools, "search_corpus", { question: "second search" }),
+		executeTool(productionTools, "search_corpus", { question: "third search" }),
+	]);
+	expect(firstThree.map((result) => result.content[0]?.text)).toEqual([
+		expect.stringMatching(/^Search 1 of 3/),
+		expect.stringMatching(/^Search 2 of 3/),
+		expect.stringMatching(/^Search 3 of 3/),
+	]);
+	const fourth = await executeTool(productionTools, "search_corpus", {
+		question: "fourth search",
 	});
-	const oldSearch = await executeTool(productionTools, "search_corpus", {
-		question: "old session search",
-	});
-	expect(oldSearch.details).toMatchObject({ kind: "search", outcome: "success" });
-	expect(serviceCalls).toBe(1);
-
-	await capturedFactory(factoryOptions);
-	const sameSessionSearch = await executeTool(productionTools, "search_corpus", {
-		question: "duplicate same session search",
-	});
-	expect(sameSessionSearch.details).toEqual({ kind: "error", code: "ARCHIVIST_SEARCH_LIMIT" });
-	expect(serviceCalls).toBe(1);
-
-	await capturedFactory(factoryOptions);
-	const replacementSearch = await executeTool(productionTools, "search_corpus", {
-		question: "replacement session search",
-	});
-	expect(replacementSearch.details).toMatchObject({ kind: "search", outcome: "success" });
-	expect(serviceCalls).toBe(2);
-
-	await capturedFactory(factoryOptions);
-	const duplicateReplacementSearch = await executeTool(productionTools, "search_corpus", {
-		question: "duplicate replacement session search",
-	});
-	expect(duplicateReplacementSearch.details).toEqual({
+	expect(fourth.details).toMatchObject({
 		kind: "error",
 		code: "ARCHIVIST_SEARCH_LIMIT",
 	});
-	expect(serviceCalls).toBe(2);
+	expect(search).toHaveBeenCalledTimes(3);
+
+	fixture.session.emit(userMessageEvent("next question"));
+	const nextQuestion = await executeTool(productionTools, "search_corpus", {
+		question: "next question search",
+	});
+	expect(nextQuestion.content[0]?.text).toMatch(/^Search 1 of 3/);
+
+	await capturedFactory(factoryOptions);
+	const replacementFirst = await executeTool(productionTools, "search_corpus", {
+		question: "replacement search",
+	});
+	expect(replacementFirst.content[0]?.text).toMatch(/^Search 1 of 3/);
 });
 
-it("does not await replacement-session pending work after a concurrent rebind", async () => {
-	const app = await appWithCredential();
-	const fixture = fakeRuntimeFixture();
-	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
-	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
-		capturedFactory = factory;
-		return fixture.runtime;
-	});
-	await createArchivistRuntime(app, app.layout.home, selection);
-	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
-	const oldIdle = deferred<void>();
-	fixture.session.waitForIdle.mockImplementationOnce(() => oldIdle.promise);
-	let settled = false;
-	const settling = runArchivistSession(fixture.runtime).then(() => {
-		settled = true;
-	});
-	const replacement = new FakeSession();
-	Object.defineProperty(replacement, "thinkingLevel", { value: selection.thinking });
-	const replacementFollowUp = deferred<void>();
-	replacement.followUp = vi.fn(() => replacementFollowUp.promise);
-	vi.mocked(createAgentSessionFromServices).mockResolvedValueOnce({
-		session: replacement as unknown as AgentSession,
-		extensionsResult: {} as never,
-	});
-	await capturedFactory({
-		cwd: app.layout.home,
-		agentDir: dirname(app.layout.piAuth),
-		sessionManager: SessionManager.create(app.layout.home, app.layout.sessionsDir),
-	});
-	const searched = await app.search.search("replacement pending work");
-	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
-	replacement.emit(searchEvent(searched.queryRunId));
-	replacement.emit(agentEndEvent());
-	oldIdle.resolve();
-	await new Promise((resolve) => setTimeout(resolve, 10));
-
-	expect(settled).toBe(true);
-	replacementFollowUp.resolve();
-	await settling;
-});
-
-it("accepts only a terminating validated final for the active search and prevents correction", async () => {
-	const app = await appWithCredential();
-	const fixture = await createWithFakeRuntime(app);
-	const searched = await app.search.search("final answer question");
-	if (searched.kind !== "success") throw new Error("Expected an offline successful search.");
-	fixture.session.emit(searchEvent(searched.queryRunId));
-	fixture.session.emit(finalEvent(searched.queryRunId, false));
-	fixture.session.emit(agentEndEvent());
-	expect(fixture.session.followUps).toHaveLength(1);
-
-	const next = await app.search.search("accepted final question");
-	if (next.kind !== "success") throw new Error("Expected an offline successful search.");
-	fixture.session.emit(searchEvent(next.queryRunId));
-	expect(app.traces.get(searched.queryRunId)?.status).toBe("weak_evidence");
-	const accepted = finalEvent(next.queryRunId);
-	fixture.session.emit(accepted);
-	fixture.session.emit(accepted);
-	fixture.session.emit(agentEndEvent());
-	fixture.session.emit(agentEndEvent());
-	await runArchivistSession(fixture.runtime);
-	expect(fixture.session.followUps).toHaveLength(1);
-	expect(app.traces.get(next.queryRunId)?.status).toBeUndefined();
-});
-
-it("closes an impossible accepted-but-unfinished trace before replacing the active run", async () => {
-	const app = await appWithCredential();
-	const fixture = await createWithFakeRuntime(app);
-	const first = await app.search.search("impossible accepted run");
-	const second = await app.search.search("replacement run");
-	if (first.kind !== "success" || second.kind !== "success") {
-		throw new Error("Expected offline successful searches.");
-	}
-
-	fixture.session.emit(searchEvent(first.queryRunId));
-	fixture.session.emit(finalEvent(first.queryRunId));
-	fixture.session.emit(searchEvent(second.queryRunId));
-
-	expect(app.traces.get(first.queryRunId)?.status).toBe("weak_evidence");
-	expect(app.traces.get(first.queryRunId)?.events.at(-1)).toMatchObject({
-		type: "query_failed",
-		code: "ARCHIVIST_FINAL_SUBMISSION_REQUIRED",
-	});
-});
-
-it("installs one subscriber, waits for idle, and leaves subscription cleanup to runtime disposal", async () => {
+it("waits once per run without pending follow-up work", async () => {
 	const app = await appWithCredential();
 	const fixture = await createWithFakeRuntime(app);
 	await runArchivistSession(fixture.runtime);
 	await runArchivistSession(fixture.runtime);
 	expect(fixture.session.subscribeCount).toBe(1);
-	expect(fixture.session.waitForIdle).toHaveBeenCalledTimes(4);
+	expect(fixture.session.waitForIdle).toHaveBeenCalledTimes(2);
+	expect(fixture.session.followUps).toEqual([]);
 	await fixture.runtime.dispose();
 	expect(fixture.dispose).toHaveBeenCalledOnce();
 	expect(fixture.session.listeners.size).toBe(0);

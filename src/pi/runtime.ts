@@ -17,7 +17,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ArchivistContainer } from "../app/container.js";
 import { assertContained } from "../config/layout.js";
-import type { QueryRunId, StableError } from "../domain/contracts.js";
+import type { StableError } from "../domain/contracts.js";
 import { createArchivistResourceLoader } from "./resources.js";
 import { SearchTurnGate } from "./search-turn-gate.js";
 import { IsolatedCredentialStore } from "./credential-store.js";
@@ -60,8 +60,6 @@ const THINKING_LEVELS: ReadonlySet<string> = new Set([
 	"xhigh",
 	"max",
 ]);
-const CORRECTION =
-	"Use submit_grounded_answer now. Do not reply with assistant prose.";
 const MAX_MODELS_BYTES = 1024 * 1024;
 const FIRST_RUN_MODEL_FALLBACK_MESSAGE =
 	"No authenticated model is selected. Use /login, then /model. Corpus import and search require an OpenAI API key from /login openai.";
@@ -333,21 +331,6 @@ function installRuntimeDisposal(
 	};
 }
 
-function resultDetails(event: AgentSessionEvent): Record<string, unknown> | undefined {
-	if (event.type !== "tool_execution_end" || !isRecord(event.result)) {
-		return undefined;
-	}
-	return isRecord(event.result.details) ? event.result.details : undefined;
-}
-
-function terminatingResult(event: AgentSessionEvent): boolean {
-	return (
-		event.type === "tool_execution_end" &&
-		isRecord(event.result) &&
-		event.result.terminate === true
-	);
-}
-
 function isContainedPath(directory: string, candidate: string): boolean {
 	const path = relative(resolve(directory), resolve(candidate));
 	return path !== "" && !path.startsWith("..") && !isAbsolute(path);
@@ -444,39 +427,16 @@ function installSessionBoundary(
 	};
 }
 
-interface ActiveRun {
-	readonly queryRunId: QueryRunId;
-	correctionQueued: boolean;
-	correctionPending: boolean;
-	accepted: boolean;
-	finished: boolean;
-}
-
-function userMessageText(event: AgentSessionEvent): string | undefined {
-	if (event.type !== "message_start" || event.message.role !== "user") {
-		return undefined;
-	}
-	if (!Array.isArray(event.message.content)) return undefined;
-	return event.message.content
-		.flatMap((part) =>
-			isRecord(part) && part.type === "text" && typeof part.text === "string"
-				? [part.text]
-				: [],
-		)
-		.join("");
+function isUserMessage(event: AgentSessionEvent): boolean {
+	return event.type === "message_start" && event.message.role === "user";
 }
 
 class ArchivistCoordinator {
 	private session: AgentSession | undefined;
 	private unsubscribe: (() => void) | undefined;
-	private activeRun: ActiveRun | undefined;
-	private readonly toolCalls = new Set<string>();
-	private agentEnds = new WeakSet<object>();
-	private pending = new Set<Promise<void>>();
 	private generation = 0;
 
 	constructor(
-		private readonly container: ArchivistContainer,
 		private readonly searchGate: SearchTurnGate,
 		private readonly credentials: IsolatedCredentialStore,
 		private readonly settingsManager: SettingsManager,
@@ -484,164 +444,20 @@ class ArchivistCoordinator {
 
 	bind(session: AgentSession): void {
 		if (this.session === session) return;
-		if (this.activeRun !== undefined && !this.activeRun.finished) {
-			this.finishRun(this.activeRun);
-		}
 		this.unsubscribe?.();
 		this.generation += 1;
-		this.activeRun = undefined;
-		this.toolCalls.clear();
-		this.agentEnds = new WeakSet<object>();
-		this.pending = new Set<Promise<void>>();
 		this.searchGate.reset();
 		this.session = session;
 		installPromptGuard(session, this.credentials, this.settingsManager);
-		this.unsubscribe = session.subscribe((event) => this.observe(event));
+		this.unsubscribe = session.subscribe((event) => {
+			if (isUserMessage(event)) this.searchGate.reset();
+		});
 	}
 
 	async settle(session: AgentSession): Promise<void> {
 		const generation = this.generation;
 		await session.waitForIdle();
 		if (generation !== this.generation || this.session !== session) return;
-		const pending = this.pending.values().next().value;
-		if (pending !== undefined) await pending;
-		if (generation !== this.generation || this.session !== session) return;
-		await session.waitForIdle();
-		if (generation !== this.generation || this.session !== session) return;
-	}
-
-	private observe(event: AgentSessionEvent): void {
-		const message = userMessageText(event);
-		if (message !== undefined) {
-			const run = this.activeRun;
-			if (run?.correctionPending === true && message === CORRECTION) {
-				run.correctionPending = false;
-				return;
-			}
-			if (run !== undefined && !run.finished) {
-				this.finishRun(run);
-			}
-			this.activeRun = undefined;
-			this.searchGate.reset();
-			return;
-		}
-		if (event.type === "tool_execution_end") {
-			if (this.toolCalls.has(event.toolCallId)) return;
-			this.toolCalls.add(event.toolCallId);
-			this.observeTool(event);
-			return;
-		}
-		if (event.type !== "agent_end") return;
-		if (this.agentEnds.has(event)) return;
-		this.agentEnds.add(event);
-		this.observeAgentEnd(event);
-	}
-
-	private observeTool(event: Extract<AgentSessionEvent, { type: "tool_execution_end" }>): void {
-		if (event.isError) return;
-		const details = resultDetails(event);
-		const queryRunId = details?.queryRunId;
-		if (!validSelectionString(queryRunId)) return;
-
-		if (event.toolName === "search_corpus" && details?.kind === "search") {
-			if (this.activeRun?.queryRunId !== queryRunId) {
-				if (
-					this.activeRun !== undefined &&
-					!this.activeRun.finished
-				) {
-					this.finishRun(this.activeRun);
-				}
-				this.activeRun = {
-					queryRunId: queryRunId as QueryRunId,
-					correctionQueued: false,
-					correctionPending: false,
-					accepted: false,
-					finished: false,
-				};
-			}
-			return;
-		}
-		if (
-			event.toolName === "submit_grounded_answer" &&
-			details?.kind === "validated_final" &&
-			terminatingResult(event) &&
-			this.activeRun?.queryRunId === queryRunId
-		) {
-			this.activeRun.accepted = true;
-		}
-	}
-
-	private observeAgentEnd(
-		event: Extract<AgentSessionEvent, { type: "agent_end" }>,
-	): void {
-		if (event.willRetry) return;
-		const run = this.activeRun;
-		if (run === undefined || run.accepted || run.finished) return;
-		if (this.hasTerminalAssistantFailure(event)) {
-			this.finishRun(run);
-			return;
-		}
-		if (!run.correctionQueued) {
-			run.correctionQueued = true;
-			run.correctionPending = true;
-			const session = this.session;
-			if (session === undefined) return;
-			const generation = this.generation;
-			let request: Promise<void>;
-			try {
-				request = Promise.resolve(session.followUp(CORRECTION));
-			} catch {
-				this.finishRun(run);
-				return;
-			}
-			const pending = this.pending;
-			pending.add(request);
-			void request.then(
-				() => pending.delete(request),
-				() => {
-					pending.delete(request);
-					if (generation === this.generation && this.activeRun === run) {
-						this.finishRun(run);
-					}
-				},
-			);
-			return;
-		}
-
-		this.finishRun(run);
-	}
-
-	private hasTerminalAssistantFailure(
-		event: Extract<AgentSessionEvent, { type: "agent_end" }>,
-	): boolean {
-		for (let index = event.messages.length - 1; index >= 0; index -= 1) {
-			const message = event.messages[index];
-			if (message?.role === "assistant") {
-				return message.stopReason === "error" || message.stopReason === "aborted";
-			}
-		}
-		return false;
-	}
-
-	private finishRun(run: ActiveRun): void {
-		run.finished = true;
-		const trace = this.container.traces.get(run.queryRunId);
-		if (trace?.status !== undefined) return;
-		const elapsedMs = Math.max(
-			trace?.events.reduce(
-				(maximum, event) => Math.max(maximum, event.elapsedMs),
-				0,
-			) ?? 0,
-			this.container.evidence.elapsedMs(run.queryRunId, Date.now()),
-		);
-		// A terminal failure without a validated final remains a redacted missing-final
-		// outcome, so it uses the established public code rather than provider details.
-		this.container.traces.finish(run.queryRunId, "weak_evidence", {
-			type: "query_failed",
-			elapsedMs,
-			code: "ARCHIVIST_FINAL_SUBMISSION_REQUIRED",
-			details: { correctionCount: run.correctionQueued ? 1 : 0, accepted: false },
-		});
 	}
 }
 
@@ -720,7 +536,6 @@ export async function createArchivistRuntime(
 	const searchGate = new SearchTurnGate();
 	const customTools = [...createArchivistTools(container, searchGate)];
 	const coordinator = new ArchivistCoordinator(
-		container,
 		searchGate,
 		credentials,
 		settingsManager,
