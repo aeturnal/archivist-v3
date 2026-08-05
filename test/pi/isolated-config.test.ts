@@ -1,5 +1,21 @@
-import { chmod, lstat, readFile, symlink, writeFile } from "node:fs/promises";
-import { expect, it } from "vitest";
+import * as fs from "node:fs";
+import { chmod, lstat, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import { expect, it, vi } from "vitest";
+
+const fsOverrides = vi.hoisted(() => ({
+	rename: undefined as undefined | ((from: fs.PathLike, to: fs.PathLike) => void),
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs")>();
+	return {
+		...actual,
+		renameSync(from: fs.PathLike, to: fs.PathLike) {
+			fsOverrides.rename?.(from, to);
+			return actual.renameSync(from, to);
+		},
+	};
+});
 import { createIsolatedPiSettingsManager } from "../../src/pi/isolated-config.js";
 import { temporaryLayout } from "../helpers.js";
 
@@ -21,6 +37,9 @@ it("creates empty settings then persists global model selection privately", asyn
 		defaultThinkingLevel: "medium",
 	});
 	expect((await lstat(layout.piSettings)).mode & 0o777).toBe(0o600);
+	if (process.platform !== "win32") {
+		expect((await lstat(`${layout.home}/pi`)).mode & 0o777).toBe(0o700);
+	}
 
 	const restored = await createIsolatedPiSettingsManager(layout);
 	expect(restored.getDefaultProvider()).toBe("openai");
@@ -51,14 +70,19 @@ it.each([
 	});
 });
 
-it("preserves prior settings when an oversized write fails", async () => {
+it("preserves prior settings and reports a stable error when atomic replacement fails", async () => {
 	const layout = await temporaryLayout();
 	await writeFile(layout.piSettings, JSON.stringify({ defaultProvider: "openai" }), { mode: 0o600 });
 	const before = await readFile(layout.piSettings, "utf8");
 	const settings = await createIsolatedPiSettingsManager(layout);
+	fsOverrides.rename = () => { throw new Error("rename failure"); };
 
-	settings.setPackages(["x".repeat(1024 * 1024)]);
-	await settings.flush();
+	try {
+		settings.setDefaultModel("gpt-5");
+		await settings.flush();
+	} finally {
+		fsOverrides.rename = undefined;
+	}
 
 	expect(settings.drainErrors()).toEqual([
 		expect.objectContaining({
@@ -67,4 +91,5 @@ it("preserves prior settings when an oversized write fails", async () => {
 		}),
 	]);
 	expect(await readFile(layout.piSettings, "utf8")).toBe(before);
+	expect((await readdir(`${layout.home}/pi`)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
 });
