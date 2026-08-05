@@ -40,6 +40,7 @@ export interface RuntimeSelection {
 const BUNDLED_POLICY_ID = fileURLToPath(
 	new URL("../../resources/main-agent/AGENTS.md", import.meta.url),
 );
+const standardToolNames = ["read", "bash", "edit", "write"] as const;
 const TOOL_NAMES = [
 	"ingest_documents",
 	"list_documents",
@@ -49,6 +50,7 @@ const TOOL_NAMES = [
 	"corpus_status",
 	"submit_grounded_answer",
 ];
+const enabledToolNames = [...standardToolNames, ...TOOL_NAMES];
 const THINKING_LEVELS: ReadonlySet<string> = new Set([
 	"off",
 	"minimal",
@@ -783,7 +785,7 @@ export async function createArchivistRuntime(
 			...(sessionModel === undefined || thinkingLevel === undefined
 				? {}
 				: { thinkingLevel }),
-			tools: [...TOOL_NAMES],
+			tools: enabledToolNames,
 			customTools,
 		});
 		coordinator.bind(created.session);

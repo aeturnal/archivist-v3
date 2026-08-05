@@ -40,6 +40,7 @@ const selection = {
 	modelId: "gpt-5",
 	thinking: "medium",
 } satisfies RuntimeSelection;
+const standardToolNames = ["read", "bash", "edit", "write"] as const;
 const toolNames = [
 	"ingest_documents",
 	"list_documents",
@@ -49,6 +50,7 @@ const toolNames = [
 	"corpus_status",
 	"submit_grounded_answer",
 ];
+const expectedToolNames = [...standardToolNames, ...toolNames];
 
 async function appWithCredential(
 	credential: unknown = { type: "api_key", key: "sk-offline-test" },
@@ -293,8 +295,13 @@ it("isolates Pi managers and resources while using the launch directory and Arch
 		expect(runtime.session.thinkingLevel).toBe("medium");
 		expect(runtime.session.sessionManager.getCwd()).toBe(launchCwd);
 		expect(runtime.session.sessionManager.getSessionDir()).toBe(app.layout.sessionsDir);
-		expect(runtime.session.getActiveToolNames()).toEqual(toolNames);
-		expect(runtime.session.agent.state.tools.map((tool) => tool.name)).toEqual(toolNames);
+		expect(runtime.session.getActiveToolNames()).toEqual(
+			expect.arrayContaining(expectedToolNames),
+		);
+		expect(runtime.session.getActiveToolNames()).toHaveLength(11);
+		expect(runtime.session.agent.state.tools.map((tool) => tool.name)).toEqual(
+			expect.arrayContaining(expectedToolNames),
+		);
 		expect(runtime.session.resourceLoader.getAgentsFiles().agentsFiles).toEqual([
 			expect.objectContaining({
 				path: resolve("resources/main-agent/AGENTS.md"),
@@ -322,23 +329,33 @@ it("keeps new, resumed, and forked sessions in the launch directory and private 
 		return sessionFile as string;
 	};
 	try {
+		const expectEnabledTools = (): void => {
+			expect(runtime.session.getActiveToolNames()).toEqual(
+				expect.arrayContaining(expectedToolNames),
+			);
+			expect(runtime.session.getActiveToolNames()).toHaveLength(11);
+		};
 		const initialSession = expectPrivateLaunchSession();
+		expectEnabledTools();
 
 		await runtime.newSession();
 		expectPrivateLaunchSession();
+		expectEnabledTools();
 
 		await runtime.switchSession(initialSession);
 		expectPrivateLaunchSession();
+		expectEnabledTools();
 
 		const forkEntry = runtime.session.sessionManager.appendMessage(agentEndEvent().messages[0]);
 		await runtime.fork(forkEntry, { position: "at" });
 		expectPrivateLaunchSession();
+		expectEnabledTools();
 	} finally {
 		await runtime.dispose();
 	}
 });
 
-it("starts without configuration with the bundled policy and exactly seven Archivist tools", async () => {
+it("starts without configuration with the bundled policy and all eleven tools", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
@@ -348,8 +365,13 @@ it("starts without configuration with the bundled policy and exactly seven Archi
 		expect(runtime.modelFallbackMessage).toBe(
 			"No authenticated model is selected. Use /login, then /model. Corpus import and search require an OpenAI API key from /login openai.",
 		);
-		expect(runtime.session.getActiveToolNames()).toEqual(toolNames);
-		expect(runtime.session.agent.state.tools.map((tool) => tool.name)).toEqual(toolNames);
+		expect(runtime.session.getActiveToolNames()).toEqual(
+			expect.arrayContaining(expectedToolNames),
+		);
+		expect(runtime.session.getActiveToolNames()).toHaveLength(11);
+		expect(runtime.session.agent.state.tools.map((tool) => tool.name)).toEqual(
+			expect.arrayContaining(expectedToolNames),
+		);
 		expect(runtime.session.resourceLoader.getAgentsFiles().agentsFiles).toEqual([
 			expect.objectContaining({ path: resolve("resources/main-agent/AGENTS.md") }),
 		]);

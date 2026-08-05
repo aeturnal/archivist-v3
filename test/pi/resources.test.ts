@@ -13,7 +13,7 @@ import { temporaryLayout } from "../helpers.js";
 const execFileAsync = promisify(execFile);
 const projectRoot = resolve(import.meta.dirname, "../..");
 const policyPath = resolve("resources/main-agent/AGENTS.md");
-const allowedTools = [
+const toolNames = [
 	"ingest_documents",
 	"list_documents",
 	"inspect_document",
@@ -98,7 +98,7 @@ it("does not load resources configured in isolated global settings", async () =>
 	expect(loader.getThemes().themes).toEqual([]);
 });
 
-it("contains the seven-tool closed-world policy", async () => {
+it("contains the eleven-tool closed-world policy", async () => {
 	const loader = await createArchivistResourceLoader(policyPath);
 	const policy = loader.getAgentsFiles().agentsFiles[0]!.content;
 
@@ -108,9 +108,14 @@ it("contains the seven-tool closed-world policy", async () => {
 	expect(policy).toContain("read_evidence");
 	expect(policy).toContain("submit_grounded_answer");
 	expect(policy).toContain("No free-form factual answer");
-	for (const tool of allowedTools) expect(policy).toContain(`\`${tool}\``);
+	for (const name of ["read", "bash", "edit", "write", ...toolNames]) {
+		expect(policy).toContain(`\`${name}\``);
+	}
+	expect(policy).not.toContain(
+		"Do not use filesystem, shell, coding, or general-purpose tools.",
+	);
 	expect(policy.match(/`[a-z][a-z_]+`/g)).toEqual(
-		expect.arrayContaining(allowedTools.map((tool) => `\`${tool}\``)),
+		expect.arrayContaining(toolNames.map((tool) => `\`${tool}\``)),
 	);
 	expect(policy).toContain("does not load ambient");
 });
