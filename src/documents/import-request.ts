@@ -226,7 +226,7 @@ export function decideImport(
 	if (active === undefined) return { outcome: "import" };
 	if (active.contentHash === candidate.contentHash) return { outcome: "skip" };
 	return confirmed
-		? { outcome: "replacement_not_available" }
+		? { outcome: "import" }
 		: { outcome: "replacement_confirmation_required" };
 }
 

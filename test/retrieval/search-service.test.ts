@@ -102,7 +102,7 @@ async function indexInactiveHit(app: SearchApp): Promise<void> {
 		lineStart: 1,
 		lineEnd: 1,
 		contentHash: "inactive-hash",
-		chunkingVersion: "heading-v1",
+		chunkingVersion: app.layout.fingerprint.chunkingVersion,
 		indexFingerprint: app.layout.fingerprint.value,
 	};
 	await app.index.index([chunk]);
@@ -184,6 +184,24 @@ it("filters inactive indexed hits before issuing evidence and preserves raw acti
 	]);
 	expect(found.results).toHaveLength(2);
 	expect(JSON.stringify(found)).not.toContain("ver_inactive");
+});
+
+it("accepts markdown-atomic-v2 hits without changing the public result", async () => {
+	const app = await makeOfflineSearchService();
+	const hit = await indexedHit(app);
+
+	const response = successful(
+		await serviceWith(app, {
+			index: indexReturning(app, [{ ...hit, chunkingVersion: "markdown-atomic-v2" }]),
+		}).search("source sentence"),
+	);
+
+	expect(response.results).toEqual([
+		expect.objectContaining({
+			text: hit.text,
+			displayName: "guide.md",
+		}),
+	]);
 });
 
 it("returns complete exact text with safe public evidence metadata", async () => {

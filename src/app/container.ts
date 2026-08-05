@@ -1,12 +1,19 @@
 import { loadArchivistConfig } from "../config/config.js";
-import { createFingerprint } from "../config/fingerprint.js";
+import { createLayer2Fingerprint } from "../config/fingerprint.js";
 import { ensureCorpusProfile } from "../config/profile.js";
 import {
 	createLayout,
 	resolveHome,
 	type ArchivistLayout,
 } from "../config/layout.js";
-import type { CorpusRegistry, EmbeddingProvider } from "../domain/contracts.js";
+import type {
+	CorpusRegistry,
+	EmbeddingProvider,
+	IndexFingerprint,
+	StableError,
+} from "../domain/contracts.js";
+import { CorpusHealthService } from "./corpus-health.js";
+import { CleanupService } from "../documents/cleanup-service.js";
 import { ImportService } from "../documents/import-service.js";
 import { ManagedSourceStore } from "../documents/managed-source.js";
 import {
@@ -48,6 +55,8 @@ export interface HealthReport {
 export interface ArchivistContainer {
 	readonly layout: ArchivistLayout;
 	readonly registry: CorpusRegistry;
+	readonly health: CorpusHealthService;
+	readonly cleanup: CleanupService;
 	readonly imports: ImportService;
 	readonly search: SearchService;
 	readonly evidence: RunEvidenceStore;
@@ -73,6 +82,27 @@ function isKnownConfigurationError(error: unknown): boolean {
 		((error.code === "ARCHIVIST_PI_AUTH_INVALID") ||
 			(error.code === "ARCHIVIST_PI_SETTINGS_INVALID"))
 	);
+}
+
+function isLanceIndexOpenRace(error: unknown): boolean {
+	return (
+		typeof error === "object" &&
+		error !== null &&
+		"code" in error &&
+		error.code === "ARCHIVIST_LANCE_INDEX_ERROR"
+	);
+}
+
+async function openLanceIndex(
+	path: string,
+	fingerprint: IndexFingerprint | undefined,
+): Promise<LanceChunkIndex> {
+	try {
+		return await LanceChunkIndex.open(path, fingerprint);
+	} catch (error) {
+		if (fingerprint === undefined || !isLanceIndexOpenRace(error)) throw error;
+		return LanceChunkIndex.open(path, fingerprint);
+	}
 }
 
 function isLiteralApiKey(credential: unknown): boolean {
@@ -105,12 +135,14 @@ class ComposedArchivistContainer implements ArchivistContainer {
 		readonly layout: ArchivistLayout,
 		readonly registry: SqliteCorpusRegistry,
 		private readonly index: LanceChunkIndex,
+		readonly health: CorpusHealthService,
+		readonly cleanup: CleanupService,
 		readonly imports: ImportService,
 		readonly search: SearchService,
 		readonly evidence: RunEvidenceStore,
 		readonly answers: AnswerPublicationService,
 		readonly traces: ProcessTraceStore,
-		private readonly fingerprint: ReturnType<typeof createFingerprint>,
+		private readonly fingerprint: IndexFingerprint,
 		private readonly embeddings: EmbeddingProvider,
 		private readonly injectedEmbeddings: boolean,
 	) {}
@@ -203,23 +235,50 @@ export async function createArchivistContainer(
 	const home = options.home ?? resolveHome(process.env);
 	const layout = await createLayout(home);
 	await loadArchivistConfig(layout);
-	const fingerprint = createFingerprint();
-	await ensureCorpusProfile(layout, fingerprint);
+	const currentFingerprint = createLayer2Fingerprint();
+	let profileFingerprint: IndexFingerprint | undefined;
+	let initialIntegrityError: StableError | undefined;
+	try {
+		profileFingerprint = await ensureCorpusProfile(layout, currentFingerprint);
+	} catch (error) {
+		if (
+			typeof error === "object" &&
+			error !== null &&
+			"code" in error &&
+			error.code === "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN"
+		) {
+			initialIntegrityError = error as StableError;
+		} else {
+			throw error;
+		}
+	}
+	const fingerprint = profileFingerprint ?? currentFingerprint;
 	let registry: SqliteCorpusRegistry | undefined;
 	let index: LanceChunkIndex | undefined;
 	try {
-		registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
-		index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
-		await index.assertFingerprint(fingerprint);
+		registry = await SqliteCorpusRegistry.open(layout.registryPath, profileFingerprint);
+		index = await openLanceIndex(layout.lanceDbDir, profileFingerprint);
+		if (profileFingerprint !== undefined) {
+			await index.assertFingerprint(profileFingerprint);
+		}
 		const embeddings =
 			options.embeddingProvider ?? new DeferredOpenAiEmbeddingProvider(layout.piAuth);
 		const sources = new ManagedSourceStore(layout.sourcesDir);
+		const health = new CorpusHealthService({
+			layout,
+			registry,
+			index,
+			...(initialIntegrityError === undefined ? {} : { initialIntegrityError }),
+		});
+		const cleanup = new CleanupService({ registry, index, sources });
 		const imports = new ImportService({
 			registry,
 			sources,
 			embeddings,
 			index,
 			fingerprint,
+			health,
+			cleanup,
 		});
 		const evidence = new RunEvidenceStore();
 		const traces = new ProcessTraceStore();
@@ -236,6 +295,8 @@ export async function createArchivistContainer(
 			layout,
 			registry,
 			index,
+			health,
+			cleanup,
 			imports,
 			search,
 			evidence,

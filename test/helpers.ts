@@ -15,6 +15,7 @@ import {
 	createLayer2Fingerprint,
 } from "../src/config/fingerprint.js";
 import { createLayout, type ArchivistLayout } from "../src/config/layout.js";
+import { ensureCorpusProfile } from "../src/config/profile.js";
 import type {
 	DocumentId,
 	EmbeddingProvider,
@@ -29,6 +30,8 @@ import type {
 	StableError,
 	VersionId,
 } from "../src/domain/contracts.js";
+import { CorpusHealthService } from "../src/app/corpus-health.js";
+import { CleanupService } from "../src/documents/cleanup-service.js";
 import { ImportService } from "../src/documents/import-service.js";
 import { ManagedSourceStore } from "../src/documents/managed-source.js";
 import { DeterministicFakeEmbeddingProvider } from "../src/embeddings/fake.js";
@@ -328,13 +331,17 @@ export interface OfflineImportService {
 	readonly sources: ManagedSourceStore;
 	readonly embeddings: EmbeddingProvider;
 	readonly index: LanceChunkIndex;
+	readonly health: CorpusHealthService;
+	readonly cleanup: CleanupService;
 	readonly imports: ImportService;
 }
 
 export async function makeOfflineImportService(options: {
 	readonly embeddings?: EmbeddingProvider;
 } = {}): Promise<OfflineImportService> {
-	const layout = await temporaryLayout();
+	const base = await temporaryLayout();
+	const layout = Object.assign(base, { fingerprint: createLayer2Fingerprint() });
+	await ensureCorpusProfile(layout, layout.fingerprint);
 	const registry = await SqliteCorpusRegistry.open(
 		layout.registryPath,
 		layout.fingerprint,
@@ -342,18 +349,93 @@ export async function makeOfflineImportService(options: {
 	const sources = new ManagedSourceStore(layout.sourcesDir);
 	const embeddings = options.embeddings ?? new DeterministicFakeEmbeddingProvider();
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
+	const health = new CorpusHealthService({ layout, registry, index });
+	const cleanup = new CleanupService({ registry, index, sources });
 	const imports = new ImportService({
 		registry,
 		sources,
 		embeddings,
 		index,
 		fingerprint: layout.fingerprint,
+		health,
+		cleanup,
 	});
 	onTestFinished(() => {
 		index.close();
 		registry.close();
 	});
-	return { layout, registry, sources, embeddings, index, imports };
+	return { layout, registry, sources, embeddings, index, health, cleanup, imports };
+}
+
+export interface Layer2ImportService {
+	readonly layout: ArchivistLayout & { readonly fingerprint: IndexFingerprint };
+	readonly registry: SqliteCorpusRegistry;
+	readonly sources: ManagedSourceStore;
+	readonly embeddings: EmbeddingProvider;
+	readonly index: LanceChunkIndex;
+	readonly health: CorpusHealthService;
+	readonly cleanup: CleanupService;
+	readonly imports: ImportService;
+	readonly search: SearchService;
+	makeImportService(overrides?: Partial<ConstructorParameters<typeof ImportService>[0]>): ImportService;
+	seedActive(name: string, contents: string): Promise<void>;
+}
+
+export async function makeLayer2Container(options: {
+	readonly embeddings?: EmbeddingProvider;
+} = {}): Promise<Layer2ImportService> {
+	const base = await temporaryLayout();
+	const layout = Object.assign(base, { fingerprint: createLayer2Fingerprint() });
+	await ensureCorpusProfile(layout, layout.fingerprint);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, layout.fingerprint);
+	const sources = new ManagedSourceStore(layout.sourcesDir);
+	const embeddings = options.embeddings ?? new DeterministicFakeEmbeddingProvider();
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
+	const health = new CorpusHealthService({ layout, registry, index });
+	const cleanup = new CleanupService({ registry, index, sources });
+	const makeImportService = (
+		overrides: Partial<ConstructorParameters<typeof ImportService>[0]> = {},
+	): ImportService => new ImportService({
+		registry,
+		sources,
+		embeddings,
+		index,
+		fingerprint: layout.fingerprint,
+		health,
+		cleanup,
+		...overrides,
+	});
+	const imports = makeImportService();
+	const evidence = new RunEvidenceStore();
+	const traces = new ProcessTraceStore();
+	const search = new SearchService({
+		registry,
+		embeddings,
+		index,
+		evidence,
+		traces,
+		fingerprint: layout.fingerprint,
+	});
+	onTestFinished(() => {
+		index.close();
+		registry.close();
+	});
+	return {
+		layout,
+		registry,
+		sources,
+		embeddings,
+		index,
+		health,
+		cleanup,
+		imports,
+		search,
+		makeImportService,
+		async seedActive(name, contents) {
+			const path = await writeFixture(layout.home, `seed/${name}`, contents);
+			await imports.import({ paths: [path], confirmReplacement: false });
+		},
+	};
 }
 
 export interface OfflineSearchService extends OfflineImportService {

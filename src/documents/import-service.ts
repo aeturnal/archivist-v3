@@ -1,16 +1,18 @@
-import { randomUUID } from "node:crypto";
-import { chunkMarkdown, type ChunkDraft } from "./chunker.js";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { chunkMarkdownAtomicV2, type ChunkDraft } from "./chunker.js";
 import {
 	decideImport,
 	selectImportFiles,
 	type SelectedImportFile,
 } from "./import-request.js";
+import type { CleanupServiceLike } from "./cleanup-service.js";
 import type {
 	ManagedCopy,
 	StageManagedSourceInput,
 } from "./managed-source.js";
 import { normalizeText } from "./text.js";
 import type {
+	CorpusHealthServiceLike,
 	CorpusRegistry,
 	DocumentId,
 	EmbeddingProvider,
@@ -27,10 +29,12 @@ const EMBEDDING_BATCH_SIZE = 32;
 export type ImportItem =
 	| {
 			readonly normalizedName: string;
-			readonly outcome:
-				| "imported"
-				| "skipped"
-				| "replacement_confirmation_required";
+			readonly outcome: "imported";
+			readonly cleanupPending?: true;
+	  }
+	| {
+			readonly normalizedName: string;
+			readonly outcome: "skipped" | "replacement_confirmation_required";
 	  }
 	| {
 			readonly normalizedName: string;
@@ -44,7 +48,8 @@ export interface ImportReport {
 
 export interface ManagedSourceOperations {
 	stageFromOriginal(input: StageManagedSourceInput): Promise<ManagedCopy>;
-	read(documentId: DocumentId, versionId: VersionId): Promise<Uint8Array>;
+	readStaged(documentId: DocumentId, versionId: VersionId): Promise<Uint8Array>;
+	readFinal(documentId: DocumentId, versionId: VersionId): Promise<Uint8Array>;
 	finalize(documentId: DocumentId, versionId: VersionId): Promise<void>;
 	discardStaged(documentId: DocumentId, versionId: VersionId): Promise<void>;
 	discard(documentId: DocumentId, versionId: VersionId): Promise<void>;
@@ -56,6 +61,8 @@ export interface ImportServiceDependencies {
 	readonly embeddings: EmbeddingProvider;
 	readonly index: VectorIndex;
 	readonly fingerprint: IndexFingerprint;
+	readonly health: CorpusHealthServiceLike;
+	readonly cleanup: CleanupServiceLike;
 }
 
 interface OpaqueIdentity {
@@ -64,7 +71,7 @@ interface OpaqueIdentity {
 }
 
 class ImportServiceError extends Error {
-	constructor(readonly stableError: StableError) {
+	public constructor(readonly stableError: StableError) {
 		super(stableError.message);
 	}
 }
@@ -83,30 +90,40 @@ function zeroChunksFailure(): StableError {
 	};
 }
 
-function replacementUnavailableFailure(): StableError {
-	return {
-		code: "ARCHIVIST_REPLACEMENT_NOT_AVAILABLE",
-		message: "Document replacement is not available in Layer 1.",
-	};
+function isStableError(error: unknown): error is StableError {
+	return (
+		typeof error === "object" &&
+		error !== null &&
+		"code" in error &&
+		typeof error.code === "string" &&
+		"message" in error &&
+		typeof error.message === "string"
+	);
 }
 
 function publicFailure(error: unknown): StableError {
-	return error instanceof ImportServiceError
-		? error.stableError
-		: importFailure();
+	if (error instanceof ImportServiceError) return error.stableError;
+	return isStableError(error) ? error : importFailure();
 }
 
-function opaqueIdentity(): OpaqueIdentity {
-	return {
-		documentId: randomUUID(),
-		versionId: randomUUID(),
-	};
+function opaqueIdentity(documentId: DocumentId = randomUUID()): OpaqueIdentity {
+	return { documentId, versionId: randomUUID() };
+}
+
+function assertHash(bytes: Uint8Array, expected: string): void {
+	const actual = createHash("sha256").update(bytes).digest("hex");
+	if (
+		actual.length !== expected.length ||
+		!timingSafeEqual(Buffer.from(actual), Buffer.from(expected))
+	) {
+		throw new ImportServiceError(importFailure());
+	}
 }
 
 export class ImportService {
-	constructor(private readonly dependencies: ImportServiceDependencies) {}
+	public constructor(private readonly dependencies: ImportServiceDependencies) {}
 
-	async import(request: ImportRequest): Promise<ImportReport> {
+	public async import(request: ImportRequest): Promise<ImportReport> {
 		const files = await selectImportFiles(request);
 		const items: ImportItem[] = [];
 
@@ -120,48 +137,33 @@ export class ImportService {
 		file: SelectedImportFile,
 		confirmed: boolean,
 	): Promise<ImportItem> {
-		const identity = opaqueIdentity();
+		let identity: OpaqueIdentity | undefined;
 		let staged = false;
-		let pending:
-			| {
-					readonly documentId: DocumentId;
-					readonly versionId: VersionId;
-				  }
-			| undefined;
+		let pending: OpaqueIdentity | undefined;
+		let activated = false;
 
 		try {
+			await this.dependencies.health.assertImportable();
 			const summary = await this.dependencies.registry.findByNormalizedName(
 				file.normalizedName,
 			);
-			const active =
-				summary === undefined
-					? undefined
-					: await this.dependencies.registry.getActive(summary.documentId);
+			const active = summary === undefined
+				? undefined
+				: await this.dependencies.registry.getActive(summary.documentId);
 			if (summary !== undefined && active === undefined) {
 				throw new ImportServiceError(importFailure());
 			}
 			const decision = decideImport(active, file, confirmed);
 			if (decision.outcome === "replacement_confirmation_required") {
-				return {
-					normalizedName: file.normalizedName,
-					outcome: decision.outcome,
-				};
-			}
-			if (decision.outcome === "replacement_not_available") {
-				return {
-					normalizedName: file.normalizedName,
-					outcome: "failed",
-					error: replacementUnavailableFailure(),
-				};
+				return { normalizedName: file.normalizedName, outcome: decision.outcome };
 			}
 			if (decision.outcome === "skip") {
-				if (active === undefined) {
-					throw new ImportServiceError(importFailure());
-				}
+				if (active === undefined) throw new ImportServiceError(importFailure());
 				await this.verifyActive(active);
 				return { normalizedName: file.normalizedName, outcome: "skipped" };
 			}
 
+			identity = opaqueIdentity(summary?.documentId);
 			const copy = await this.dependencies.sources.stageFromOriginal({
 				originalPath: file.originalPath,
 				...identity,
@@ -179,19 +181,22 @@ export class ImportService {
 			});
 			pending = created;
 			await this.dependencies.registry.markState(created.versionId, "copied");
-			const bytes = await this.dependencies.sources.read(
-				created.documentId,
-				created.versionId,
-			);
+			const normalized = normalizeText(
+				await this.dependencies.sources.readStaged(
+					created.documentId,
+					created.versionId,
+				),
+			).text;
 			await this.dependencies.registry.markState(created.versionId, "chunking");
-			const chunks = chunkMarkdown(normalizeText(bytes).text, created.versionId);
-			await this.dependencies.registry.setExpectedChunkCount(
-				created.versionId,
-				chunks.length,
-			);
+			const chunks = chunkMarkdownAtomicV2(normalized, created.versionId);
 			if (chunks.length === 0) {
 				throw new ImportServiceError(zeroChunksFailure());
 			}
+			const expected = chunks.map((chunk) => ({
+				chunkId: chunk.chunkId,
+				rowId: `${created.versionId}_${chunk.chunkId}`,
+			}));
+			await this.dependencies.registry.recordExpectedChunks(created.versionId, expected);
 			await this.dependencies.registry.markState(created.versionId, "embedding");
 			const indexed = await this.embedChunks(chunks, created, copy.contentHash);
 			await this.dependencies.index.index(indexed);
@@ -200,27 +205,46 @@ export class ImportService {
 			});
 			await this.dependencies.index.verify(
 				created.versionId,
-				chunks.map((chunk) => chunk.chunkId),
+				expected,
 				this.dependencies.fingerprint,
 			);
-			await this.dependencies.sources.finalize(
-				created.documentId,
-				created.versionId,
+			await this.dependencies.sources.finalize(created.documentId, created.versionId);
+			assertHash(
+				await this.dependencies.sources.readFinal(
+					created.documentId,
+					created.versionId,
+				),
+				created.contentHash,
 			);
-			await this.dependencies.registry.activateReady(created.versionId);
+			await this.dependencies.registry.recordVerification(
+				created.versionId,
+				chunks.length,
+			);
+			const activation = await this.dependencies.registry.activateReady(created.versionId);
+			activated = true;
+			if (activation.cleanupId !== undefined) {
+				try {
+					await this.dependencies.cleanup.run(activation.cleanupId);
+				} catch {
+					return {
+						normalizedName: file.normalizedName,
+						outcome: "imported",
+						cleanupPending: true,
+					};
+				}
+			}
 			return { normalizedName: file.normalizedName, outcome: "imported" };
 		} catch (error) {
 			const failure = publicFailure(error);
+			if (activated) {
+				return { normalizedName: file.normalizedName, outcome: "imported", cleanupPending: true };
+			}
 			if (pending !== undefined) {
-				await this.compensate(pending, failure.code);
-			} else if (staged) {
+				await this.failAndClean(pending, failure);
+			} else if (staged && identity !== undefined) {
 				await this.discardStaged(identity);
 			}
-			return {
-				normalizedName: file.normalizedName,
-				outcome: "failed",
-				error: failure,
-			};
+			return { normalizedName: file.normalizedName, outcome: "failed", error: failure };
 		}
 	}
 
@@ -228,21 +252,23 @@ export class ImportService {
 		readonly documentId: DocumentId;
 		readonly versionId: VersionId;
 	}): Promise<void> {
-		const bytes = await this.dependencies.sources.read(
-			active.documentId,
-			active.versionId,
-		);
-		const chunks = chunkMarkdown(normalizeText(bytes).text, active.versionId);
+		const normalized = normalizeText(
+			await this.dependencies.sources.readFinal(active.documentId, active.versionId),
+		).text;
+		const chunks = chunkMarkdownAtomicV2(normalized, active.versionId);
 		await this.dependencies.index.verify(
 			active.versionId,
-			chunks.map((chunk) => chunk.chunkId),
+			chunks.map((chunk) => ({
+				chunkId: chunk.chunkId,
+				rowId: `${active.versionId}_${chunk.chunkId}`,
+			})),
 			this.dependencies.fingerprint,
 		);
 	}
 
 	private async embedChunks(
 		chunks: readonly ChunkDraft[],
-		pending: { readonly documentId: DocumentId; readonly versionId: VersionId },
+		pending: OpaqueIdentity,
 		contentHash: string,
 	): Promise<readonly IndexedChunk[]> {
 		const indexed: IndexedChunk[] = [];
@@ -273,7 +299,7 @@ export class ImportService {
 					lineStart: chunk.lineStart,
 					lineEnd: chunk.lineEnd,
 					contentHash,
-					chunkingVersion: "heading-v1",
+					chunkingVersion: chunk.chunkingVersion,
 					indexFingerprint: this.dependencies.fingerprint.value,
 				});
 			}
@@ -281,36 +307,18 @@ export class ImportService {
 		return indexed;
 	}
 
-	private async compensate(
-		pending: { readonly documentId: DocumentId; readonly versionId: VersionId },
-		stableErrorCode: string,
+	private async failAndClean(
+		pending: OpaqueIdentity,
+		failure: StableError,
 	): Promise<void> {
 		try {
-			await this.dependencies.registry.markState(pending.versionId, "failed", {
-				stableErrorCode,
-			});
-		} catch {
-			// Continue the remaining best-effort compensation steps.
-		}
-		try {
-			await this.dependencies.index.deleteVersion(pending.versionId);
-		} catch {
-			// Best-effort compensation must preserve the import result.
-		}
-		try {
-			await this.dependencies.sources.discard(
-				pending.documentId,
+			const cleanupId = await this.dependencies.registry.failAndScheduleCleanup(
 				pending.versionId,
+				failure,
 			);
+			await this.dependencies.cleanup.run(cleanupId);
 		} catch {
-			// Best-effort compensation must preserve the import result.
-		}
-		try {
-			await this.dependencies.registry.discardFailedNeverActiveVersion(
-				pending.versionId,
-			);
-		} catch {
-			// Best-effort compensation must preserve the import result.
+			// The original import failure is stable; recovery owns any retained cleanup.
 		}
 	}
 
@@ -321,7 +329,7 @@ export class ImportService {
 				identity.versionId,
 			);
 		} catch {
-			// Best-effort compensation must preserve the import result.
+			// No registry record exists yet, so this remains a direct best-effort discard.
 		}
 	}
 }

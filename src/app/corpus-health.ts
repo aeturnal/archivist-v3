@@ -1,0 +1,153 @@
+import { classifyFingerprintAgreement } from "../config/fingerprint.js";
+import { readCorpusProfile } from "../config/profile.js";
+import type { ArchivistLayout } from "../config/layout.js";
+import type {
+	CorpusHealthServiceLike,
+	CorpusRegistry,
+	CorpusStatus,
+	CorpusStatusCode,
+	IndexFingerprint,
+	StableError,
+	VectorIndex,
+} from "../domain/contracts.js";
+
+export interface CorpusHealthServiceDependencies {
+	readonly layout: ArchivistLayout;
+	readonly registry: Pick<
+		CorpusRegistry,
+		"readFingerprint" | "readRebuildOperation" | "counts"
+	>;
+	readonly index: Pick<VectorIndex, "readFingerprint">;
+	readonly initialIntegrityError?: StableError;
+}
+
+function integrityError(): StableError {
+	return {
+		code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+		message: "The corpus integrity could not be verified.",
+	};
+}
+
+function statusError(code: CorpusStatusCode): StableError {
+	switch (code) {
+		case "ARCHIVIST_REBUILD_REQUIRED":
+			return {
+				code,
+				message: "The corpus must be rebuilt before importing documents.",
+			};
+		case "ARCHIVIST_CLEANUP_PENDING":
+			return { code, message: "Corpus cleanup must finish before importing documents." };
+		case "ARCHIVIST_RECOVERY_PENDING":
+			return { code, message: "Corpus recovery must finish before importing documents." };
+		case "ARCHIVIST_REBUILD_IN_PROGRESS":
+			return { code, message: "A corpus rebuild is in progress." };
+		case "ARCHIVIST_REBUILD_INTERRUPTED":
+			return { code, message: "The corpus rebuild was interrupted." };
+		case "ARCHIVIST_REBUILD_FAILED":
+			return { code, message: "The corpus rebuild failed." };
+		case "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN":
+			return integrityError();
+	}
+}
+
+function isStableError(error: unknown): error is StableError {
+	return (
+		typeof error === "object" &&
+		error !== null &&
+		"code" in error &&
+		typeof error.code === "string" &&
+		"message" in error &&
+		typeof error.message === "string"
+	);
+}
+
+function failedResult<T>(result: PromiseSettledResult<T>): result is PromiseRejectedResult {
+	return result.status === "rejected";
+}
+
+function failedCode(error: unknown): CorpusStatusCode | undefined {
+	if (!isStableError(error)) return undefined;
+	switch (error.code) {
+		case "ARCHIVIST_REBUILD_INTERRUPTED":
+		case "ARCHIVIST_REBUILD_FAILED":
+			return error.code;
+		default:
+			return undefined;
+	}
+}
+
+export class CorpusHealthService implements CorpusHealthServiceLike {
+	public constructor(private readonly dependencies: CorpusHealthServiceDependencies) {}
+
+	public async status(): Promise<CorpusStatus> {
+		const [profile, registry, index, operation, counts] = await Promise.allSettled([
+			readCorpusProfile(this.dependencies.layout),
+			this.dependencies.registry.readFingerprint(),
+			this.dependencies.index.readFingerprint(),
+			this.dependencies.registry.readRebuildOperation(),
+			this.dependencies.registry.counts(),
+		]);
+		if (
+			this.dependencies.initialIntegrityError !== undefined ||
+			failedResult(profile) ||
+			failedResult(registry) ||
+			failedResult(index) ||
+			failedResult(operation) ||
+			failedResult(counts)
+		) {
+			return this.report("blocked", 0, 0, ["ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN"]);
+		}
+
+		const agreement = classifyFingerprintAgreement({
+			profile: profile.value,
+			registry: registry.value,
+			lance: index.value,
+		});
+		if (agreement.kind === "integrity_error") {
+			return this.report("blocked", counts.value.incompleteVersionCount, counts.value.pendingCleanupCount, [
+				"ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+			]);
+		}
+		if (agreement.kind === "legacy") {
+			return this.report("blocked", counts.value.incompleteVersionCount, counts.value.pendingCleanupCount, [
+				"ARCHIVIST_REBUILD_REQUIRED",
+			]);
+		}
+		if (operation.value !== undefined) {
+			const code = operation.value.state === "running"
+				? "ARCHIVIST_REBUILD_IN_PROGRESS"
+				: failedCode({ code: operation.value.stableErrorCode, message: "" }) ?? "ARCHIVIST_REBUILD_FAILED";
+			return this.report("blocked", counts.value.incompleteVersionCount, counts.value.pendingCleanupCount, [code]);
+		}
+		if (counts.value.incompleteVersionCount > 0) {
+			return this.report("recovering", counts.value.incompleteVersionCount, counts.value.pendingCleanupCount, [
+				"ARCHIVIST_RECOVERY_PENDING",
+			]);
+		}
+		if (counts.value.pendingCleanupCount > 0) {
+			return this.report("recovering", 0, counts.value.pendingCleanupCount, [
+				"ARCHIVIST_CLEANUP_PENDING",
+			]);
+		}
+		return this.report("ready", 0, 0, []);
+	}
+
+	public async assertImportable(): Promise<void> {
+		const status = await this.status();
+		if (status.health === "ready") return;
+		throw statusError(status.codes[0] ?? "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN");
+	}
+
+	public async preflightSearch(): Promise<CorpusStatus> {
+		return this.status();
+	}
+
+	private report(
+		health: CorpusStatus["health"],
+		incompleteVersionCount: number,
+		pendingCleanupCount: number,
+		codes: readonly CorpusStatusCode[],
+	): CorpusStatus {
+		return { health, incompleteVersionCount, pendingCleanupCount, codes };
+	}
+}

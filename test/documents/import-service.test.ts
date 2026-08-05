@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { expect, it } from "vitest";
-import { chunkMarkdown } from "../../src/documents/chunker.js";
+import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
+import { CleanupService } from "../../src/documents/cleanup-service.js";
 import { ImportService } from "../../src/documents/import-service.js";
 import type { EmbeddingProvider } from "../../src/domain/contracts.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
@@ -88,6 +89,7 @@ type FailureBoundary =
 	| "createPending"
 	| "copied"
 	| "chunking"
+	| "recordExpectedChunks"
 	| "embedding"
 	| "indexed"
 	| "embedding-provider"
@@ -95,6 +97,8 @@ type FailureBoundary =
 	| "index"
 	| "verify"
 	| "finalize"
+	| "readFinal"
+	| "recordVerification"
 	| "activateReady";
 
 function importsWithFailure(
@@ -105,6 +109,8 @@ function importsWithFailure(
 	let sources = app.sources;
 	let embeddings = app.embeddings;
 	let index = app.index;
+	let health = app.health;
+	let cleanup = app.cleanup;
 
 	switch (boundary) {
 		case "createPending":
@@ -121,6 +127,13 @@ function importsWithFailure(
 				app.registry,
 				(operation, argumentsList) =>
 					operation === "markState" && argumentsList[1] === boundary,
+			);
+			break;
+		case "recordExpectedChunks":
+		case "recordVerification":
+			registry = failOnceAt(
+				app.registry,
+				(operation) => operation === boundary,
 			);
 			break;
 		case "embedding-provider":
@@ -145,9 +158,10 @@ function importsWithFailure(
 			);
 			break;
 		case "finalize":
+		case "readFinal":
 			sources = failOnceAt(
 				app.sources,
-				(operation) => operation === "finalize",
+				(operation) => operation === boundary,
 			);
 			break;
 		case "activateReady":
@@ -157,20 +171,23 @@ function importsWithFailure(
 			);
 			break;
 	}
+	cleanup = new CleanupService({ registry, index, sources });
 	return new ImportService({
 		registry,
 		sources,
 		embeddings,
 		index,
 		fingerprint: app.layout.fingerprint,
+		health,
+		cleanup,
 	});
 }
 
 type CleanupBoundary =
-	| "mark-failed"
+	| "schedule-cleanup"
 	| "delete-version"
 	| "discard-source"
-	| "discard-registry";
+	| "complete-cleanup";
 
 function importsWithCleanupFailure(
 	app: Awaited<ReturnType<typeof makeOfflineImportService>>,
@@ -181,11 +198,10 @@ function importsWithCleanupFailure(
 	let index = app.index;
 
 	switch (boundary) {
-		case "mark-failed":
+		case "schedule-cleanup":
 			registry = failAt(
 				app.registry,
-				(operation, argumentsList) =>
-					operation === "markState" && argumentsList[1] === "failed",
+				(operation) => operation === "failAndScheduleCleanup",
 			);
 			break;
 		case "delete-version":
@@ -197,10 +213,10 @@ function importsWithCleanupFailure(
 				(operation) => operation === "finalize" || operation === "discard",
 			);
 			break;
-		case "discard-registry":
+		case "complete-cleanup":
 			registry = failAt(
 				app.registry,
-				(operation) => operation === "discardFailedNeverActiveVersion",
+				(operation) => operation === "finishCleanup",
 			);
 			break;
 	}
@@ -210,6 +226,8 @@ function importsWithCleanupFailure(
 		embeddings: app.embeddings,
 		index,
 		fingerprint: app.layout.fingerprint,
+		health: app.health,
+		cleanup: new CleanupService({ registry, index, sources }),
 	});
 }
 
@@ -288,14 +306,17 @@ it("activates the staged managed copy with exact chunk IDs, count, and fingerpri
 			),
 		),
 	).toEqual(Array.from(Buffer.from(contents)));
-	const chunks = chunkMarkdown(contents, active?.versionId ?? "");
+	const chunks = chunkMarkdownAtomicV2(contents, active?.versionId ?? "");
 	await expect(
 		app.index.verify(
 			active?.versionId ?? "",
-			chunks.map((chunk) => chunk.chunkId),
+			chunks.map((chunk) => ({
+				chunkId: chunk.chunkId,
+				rowId: `${active?.versionId}_${chunk.chunkId}`,
+			})),
 			app.layout.fingerprint,
 		),
-	).resolves.toBeUndefined();
+	).resolves.toMatchObject({ expectedChunkCount: chunks.length });
 });
 
 it("skips identical content only after verifying the exact active vector version", async () => {
@@ -315,8 +336,8 @@ it("skips identical content only after verifying the exact active vector version
 		normalizedName: "guide.md",
 		outcome: "failed",
 		error: {
-			code: "ARCHIVIST_IMPORT_FAILED",
-			message: "The document import could not be completed.",
+			code: "ARCHIVIST_INDEX_VERIFY_MISMATCH",
+			message: "The stored chunk IDs do not match the expected version.",
 		},
 	});
 	expect((await app.registry.findByNormalizedName("guide.md"))?.activeVersionId).toBe(
@@ -349,7 +370,7 @@ it("does not stage a pending replacement without confirmation and preserves the 
 	expect(await managedFileNames(app.layout.sourcesDir)).toEqual(sourceFilesBefore);
 });
 
-it("returns the stable Layer-1 unavailable error for a confirmed replacement", async () => {
+it("replaces confirmed changed content under the existing document identity", async () => {
 	const app = await makeOfflineImportService();
 	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nOld");
 	const changed = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nNew");
@@ -362,18 +383,11 @@ it("returns the stable Layer-1 unavailable error for a confirmed replacement", a
 	});
 
 	expect(report.items).toEqual([
-		{
-			normalizedName: "guide.md",
-			outcome: "failed",
-			error: {
-				code: "ARCHIVIST_REPLACEMENT_NOT_AVAILABLE",
-				message: "Document replacement is not available in Layer 1.",
-			},
-		},
+		{ normalizedName: "guide.md", outcome: "imported" },
 	]);
-	expect((await app.registry.findByNormalizedName("guide.md"))?.activeVersionId).toBe(
-		active?.activeVersionId,
-	);
+	const replaced = await app.registry.findByNormalizedName("guide.md");
+	expect(replaced).toMatchObject({ documentId: active?.documentId });
+	expect(replaced?.activeVersionId).not.toBe(active?.activeVersionId);
 });
 
 it("compensates a zero-chunk first import so a same-name retry succeeds", async () => {
@@ -423,6 +437,8 @@ it.each([
 	"chunking",
 	"embedding",
 	"indexed",
+	"recordExpectedChunks",
+	"recordVerification",
 	"embedding-provider",
 	"embedding-cardinality",
 	"index",
@@ -477,12 +493,15 @@ it.each([
 		await expect(
 			app.index.verify(
 				activeSibling?.versionId ?? "",
-				chunkMarkdown("# Sibling\nKeep this active.", activeSibling?.versionId ?? "").map(
-					(chunk) => chunk.chunkId,
+				chunkMarkdownAtomicV2("# Sibling\nKeep this active.", activeSibling?.versionId ?? "").map(
+					(chunk) => ({
+						chunkId: chunk.chunkId,
+						rowId: `${activeSibling?.versionId}_${chunk.chunkId}`,
+					}),
 				),
 				app.layout.fingerprint,
 			),
-		).resolves.toBeUndefined();
+		).resolves.toMatchObject({ expectedChunkCount: 1 });
 		const [failedVector] = await app.embeddings.embed([
 			"# Alpha\nThis boundary fails.",
 		]);
@@ -499,10 +518,10 @@ it.each([
 );
 
 it.each([
-	"mark-failed",
+	"schedule-cleanup",
 	"delete-version",
 	"discard-source",
-	"discard-registry",
+	"complete-cleanup",
 ] as const)(
 	"preserves the original failure and active sibling when %s cleanup fails",
 	async (boundary) => {

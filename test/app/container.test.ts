@@ -11,7 +11,11 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { createArchivistContainer } from "../../src/app/container.js";
-import { createFingerprint } from "../../src/config/fingerprint.js";
+import {
+	createFingerprint,
+	createLayer1Fingerprint,
+	createLayer2Fingerprint,
+} from "../../src/config/fingerprint.js";
 import { ensureCorpusProfile } from "../../src/config/profile.js";
 import type { EmbeddingProvider } from "../../src/domain/contracts.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
@@ -29,23 +33,33 @@ afterEach(() => {
 	vi.resetAllMocks();
 });
 
-const FINGERPRINT_MISMATCH = {
-	code: "ARCHIVIST_FINGERPRINT_MISMATCH",
-	message: "The index fingerprint does not match the required values.",
+const INTEGRITY_UNCERTAIN = {
+	code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+	message: "The corpus profile could not be verified.",
+} as const;
+
+const PROFILE_SECURITY_ERROR = {
+	code: "ARCHIVIST_PROFILE_SECURITY_ERROR",
+	message: "The corpus profile could not be securely accessed.",
+} as const;
+
+const REGISTRY_ERROR = {
+	code: "ARCHIVIST_REGISTRY_ERROR",
+	message: "The corpus registry operation failed.",
 } as const;
 
 const EXPECTED_PROFILE = `{
-  "value": "ce83bf9c99fdd02ebceb9cbee3f873c8599d480e92fed0849f066323375cbdff",
+  "value": "eb6de14a4cf1d3f515624edfff69a49fff4574b2737b3a091d8670c11972397f",
   "provider": "openai",
   "model": "text-embedding-3-small",
   "dimensions": 1536,
   "normalization": "l2-v1",
   "metric": "cosine",
   "embeddingImplementation": "openai-v1",
-  "chunkingVersion": "heading-v1",
+  "chunkingVersion": "markdown-atomic-v2",
   "targetChunkCharacters": 1800,
   "overlapCharacters": 0,
-  "schemaVersion": 1
+  "schemaVersion": 2
 }\n`;
 
 async function startupFailure(home: string): Promise<unknown> {
@@ -92,6 +106,42 @@ it("creates and revalidates the complete canonical corpus profile", async () => 
 	await restarted.dispose();
 });
 
+it("opens a valid v1 corpus but blocks imports pending a rebuild", async () => {
+	const layout = await temporaryLayout();
+	const legacy = createLayer1Fingerprint();
+	await writeFile(layout.profilePath, `${JSON.stringify(legacy, null, 2)}\n`, {
+		mode: 0o600,
+	});
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, legacy);
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
+	registry.close();
+	index.close();
+	const app = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+	});
+	const source = await writeFixture(layout.home, "guide.md", "# Guide\nlegacy");
+
+	expect(await app.health.status()).toEqual({
+		health: "blocked",
+		incompleteVersionCount: 0,
+		pendingCleanupCount: 0,
+		codes: ["ARCHIVIST_REBUILD_REQUIRED"],
+	});
+	expect(await app.imports.import({ paths: [source], confirmReplacement: false }))
+		.toEqual({
+			items: [{
+				normalizedName: "guide.md",
+				outcome: "failed",
+				error: {
+					code: "ARCHIVIST_REBUILD_REQUIRED",
+					message: "The corpus must be rebuilt before importing documents.",
+				},
+			}],
+		});
+	await app.dispose();
+});
+
 it.each([
 	["malformed JSON", "{"],
 	["invalid UTF-8", Uint8Array.from([0xc3, 0x28])],
@@ -101,30 +151,46 @@ it.each([
 		"unknown fields",
 		EXPECTED_PROFILE.replace("\n}", ',\n  "unknown": true\n}'),
 	],
-	["changed value", EXPECTED_PROFILE.replace("ce83bf9c", "different")],
+	["changed value", EXPECTED_PROFILE.replace("eb6de14a", "different")],
 	[
 		"changed structure",
 		EXPECTED_PROFILE.replace('"dimensions": 1536', '"dimensions": 3072'),
 	],
 ] as const)(
-	"rejects a %s corpus profile with a redacted mismatch",
+	"opens existing stores in blocked mode after a %s corpus profile",
 	async (_name, profile) => {
 		const layout = await temporaryLayout();
+		const fingerprint = createLayer2Fingerprint();
+		await ensureCorpusProfile(layout, fingerprint);
+		const registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
+		const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
+		registry.close();
+		index.close();
 		await writeFile(layout.profilePath, profile, { mode: 0o600 });
 
-		expect(await startupFailure(layout.home)).toStrictEqual(
-			FINGERPRINT_MISMATCH,
-		);
+		const app = await createArchivistContainer({
+			home: layout.home,
+			embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+		});
+
+		expect(await app.health.status()).toEqual({
+			health: "blocked",
+			incompleteVersionCount: 0,
+			pendingCleanupCount: 0,
+			codes: ["ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN"],
+		});
+		expect(await readFile(layout.profilePath)).toEqual(Buffer.from(profile));
+		await app.dispose();
 	},
 );
 
-it("fails closed before opening stores when an existing corpus has no profile", async () => {
+it("does not initialize registry metadata when an existing corpus has no profile", async () => {
 	const layout = await temporaryLayout();
 	await writeFile(layout.registryPath, "existing corpus", { mode: 0o600 });
 	const registryOpen = vi.spyOn(SqliteCorpusRegistry, "open");
 
-	expect(await startupFailure(layout.home)).toStrictEqual(FINGERPRINT_MISMATCH);
-	expect(registryOpen).not.toHaveBeenCalled();
+	expect(await startupFailure(layout.home)).toStrictEqual(REGISTRY_ERROR);
+	expect(registryOpen).toHaveBeenCalledWith(layout.registryPath, undefined);
 	registryOpen.mockRestore();
 });
 
@@ -134,7 +200,7 @@ it("fails closed when a Lance artifact exists without a profile", async () => {
 		mode: 0o600,
 	});
 
-	expect(await startupFailure(layout.home)).toStrictEqual(FINGERPRINT_MISMATCH);
+	expect(await startupFailure(layout.home)).toStrictEqual(REGISTRY_ERROR);
 });
 
 it("fails closed when any managed source entry exists without a profile", async () => {
@@ -143,7 +209,7 @@ it("fails closed when any managed source entry exists without a profile", async 
 		mode: 0o600,
 	});
 
-	expect(await startupFailure(layout.home)).toStrictEqual(FINGERPRINT_MISMATCH);
+	expect(await startupFailure(layout.home)).toStrictEqual(REGISTRY_ERROR);
 });
 
 it.each(["-wal", "-shm", "-journal"])(
@@ -152,7 +218,7 @@ it.each(["-wal", "-shm", "-journal"])(
 		const layout = await temporaryLayout();
 		await writeFile(`${layout.registryPath}${suffix}`, "artifact", { mode: 0o600 });
 
-		expect(await startupFailure(layout.home)).toStrictEqual(FINGERPRINT_MISMATCH);
+		expect(await startupFailure(layout.home)).toStrictEqual(REGISTRY_ERROR);
 	},
 );
 
@@ -180,14 +246,15 @@ it("atomically converges concurrent fresh container starts on one verified profi
 	}
 });
 
-it("keeps one profile and redacts the losing concurrent fingerprint", async () => {
+it("keeps one Layer 2 profile and redacts the losing concurrent fingerprint", async () => {
 	const layout = await temporaryLayout();
+	const fingerprint = createLayer2Fingerprint();
 	const conflictingFingerprint = {
-		...layout.fingerprint,
-		value: `0${layout.fingerprint.value.slice(1)}`,
+		...fingerprint,
+		value: `0${fingerprint.value.slice(1)}`,
 	};
 	const starts = await Promise.allSettled([
-		ensureCorpusProfile(layout, layout.fingerprint),
+		ensureCorpusProfile(layout, fingerprint),
 		ensureCorpusProfile(layout, conflictingFingerprint),
 	]);
 	const fulfilled = starts.filter(
@@ -200,11 +267,11 @@ it("keeps one profile and redacts the losing concurrent fingerprint", async () =
 
 	expect(fulfilled).toHaveLength(1);
 	expect(rejected).toHaveLength(1);
-	expect(rejected[0]?.reason).toStrictEqual(FINGERPRINT_MISMATCH);
+	expect(rejected[0]?.reason).toStrictEqual(INTEGRITY_UNCERTAIN);
 	expect(await readFile(layout.profilePath, "utf8")).toBeOneOf([
 		EXPECTED_PROFILE,
 		EXPECTED_PROFILE.replace(
-			"ce83bf9c99fdd02ebceb9cbee3f873c8599d480e92fed0849f066323375cbdff",
+			"eb6de14a4cf1d3f515624edfff69a49fff4574b2737b3a091d8670c11972397f",
 			conflictingFingerprint.value,
 		),
 	]);
@@ -221,7 +288,7 @@ it.skipIf(process.platform === "win32")(
 		await writeFile(outside, EXPECTED_PROFILE, { mode: 0o600 });
 		await symlink(outside, layout.profilePath, "file");
 
-		expect(await startupFailure(layout.home)).toStrictEqual(FINGERPRINT_MISMATCH);
+		expect(await startupFailure(layout.home)).toStrictEqual(PROFILE_SECURITY_ERROR);
 	},
 );
 
@@ -229,7 +296,7 @@ it("rejects a nonregular profile entry", async () => {
 	const layout = await temporaryLayout();
 	await mkdir(layout.profilePath);
 
-	expect(await startupFailure(layout.home)).toStrictEqual(FINGERPRINT_MISMATCH);
+	expect(await startupFailure(layout.home)).toStrictEqual(PROFILE_SECURITY_ERROR);
 });
 
 it.skipIf(process.platform === "win32")(
@@ -240,7 +307,7 @@ it.skipIf(process.platform === "win32")(
 		await chmod(layout.profilePath, 0o644);
 
 		expect(await startupFailure(layout.home)).toStrictEqual(
-			FINGERPRINT_MISMATCH,
+			PROFILE_SECURITY_ERROR,
 		);
 	},
 );
@@ -265,7 +332,7 @@ it("uses injected fake embeddings and reports redacted isolated health", async (
 		embeddingModel: "archivist-fake-v1",
 		registry: "ready",
 		index: "ready",
-		fingerprint: createFingerprint().value,
+		fingerprint: createLayer2Fingerprint().value,
 		credential: "not_required",
 	});
 	expect(embeddings.calls).toBe(0);

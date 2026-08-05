@@ -317,7 +317,7 @@ it("requires batch confirmation above ten selected files", async () => {
 	);
 });
 
-it("returns every pure import decision without leaking candidate fields", () => {
+it("permits changed content only after explicit replacement confirmation", () => {
 	const cases = [
 		[undefined, { contentHash: "new" }, false, { outcome: "import" }],
 		[
@@ -332,12 +332,7 @@ it("returns every pure import decision without leaking candidate fields", () => 
 			false,
 			{ outcome: "replacement_confirmation_required" },
 		],
-		[
-			{ contentHash: "old" },
-			{ contentHash: "new" },
-			true,
-			{ outcome: "replacement_not_available" },
-		],
+		[{ contentHash: "old" }, { contentHash: "new" }, true, { outcome: "import" }],
 	] as const;
 
 	for (const [active, candidate, confirmed, expected] of cases) {
