@@ -48,7 +48,6 @@ const TOOL_NAMES = [
 	"search_corpus",
 	"read_evidence",
 	"corpus_status",
-	"submit_grounded_answer",
 ];
 const enabledToolNames = [...standardToolNames, ...TOOL_NAMES];
 const THINKING_LEVELS: ReadonlySet<string> = new Set([

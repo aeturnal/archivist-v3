@@ -269,6 +269,10 @@ it("isolates Pi managers and resources while using the launch directory and Arch
 
 	const runtime = await createArchivistRuntime(app, launchCwd, selection);
 	try {
+		const sessionOptions = vi.mocked(createAgentSessionFromServices).mock.calls[0]?.[0];
+		expect(sessionOptions?.tools).toEqual(expectedToolNames);
+		expect(sessionOptions?.tools).toHaveLength(10);
+		expect(sessionOptions?.tools).not.toContain("submit_grounded_answer");
 		expect(modelCreates).toEqual([expect.objectContaining({
 			credentials: expect.any(Object),
 			modelsPath: null,
