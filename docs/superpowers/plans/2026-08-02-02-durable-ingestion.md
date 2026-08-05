@@ -32,15 +32,15 @@
 - Activation is one SQLite transaction that marks the candidate ready, switches the active pointer, and inserts superseded-version cleanup. A pre-activation failure never changes the old pointer.
 - Confirmed removal first atomically clears active pointers and inserts cleanup records, then performs idempotent external deletion. An absent row/file during cleanup counts as completed work.
 - Cleanup order is vectors, managed source, then eligible SQLite version/document metadata. Persist progress after each store boundary. Never remove an active version.
-- Startup recovery handles at most `25` incomplete versions and `50` cleanup records per launch. It performs no provider call. It may locally re-verify/finalize/activate an already indexed version only when all stores already agree on v2 and no rebuild operation exists; otherwise it performs only unrelated idempotent cleanup. In current v2 state it marks other never-active incomplete work failed.
+- Startup recovery handles at most `25` incomplete versions and `25` cleanup records per launch. It performs no provider call. It may locally re-verify/finalize/activate an already indexed version only when all stores already agree on v2 and no rebuild operation exists; otherwise it performs only unrelated idempotent cleanup. In current v2 state it marks other never-active incomplete work failed.
 - Startup never resumes or continues rebuild target changes. It changes an interrupted `running` rebuild operation to `failed` with `ARCHIVIST_REBUILD_INTERRUPTED`, performs only unrelated idempotent cleanup, and leaves the corpus blocked until a new confirmed request.
 - Layer 2 public `CorpusStatus` stays exactly lean: `health`, `incompleteVersionCount`, `pendingCleanupCount`, and `codes`. It contains no raw fingerprint, store-match marker, path, identity, exhaustive diagnostic, or private error.
 - Keep `SearchResponse` discriminated only by `kind: "success" | "retrieval_error"`. Every service failure includes a `queryRunId` and returns `results: []` with a stable error.
 - Search starts its evidence run and trace first. It then performs status/integrity preflight before embedding or vector search. A blocked preflight returns retrieval error for that run, issues no evidence, and leaves trace closure to the current Pi tool mapping.
 - A recovering corpus may search verified active-ready versions; a blocked corpus may not. Candidate-version checks are bounded by the existing `12`-candidate search limit and issue no partial evidence after any integrity error.
 - Preserve exactly three valid `search_corpus` calls per real user message, the visible `Search N of 3` line, visible query-run/evidence IDs, at most `12` candidates, at most `8` exact evidence chunks, at most `8` rereads, the `120_000` ms deadline, and no aggregate evidence-character cap.
-- Preserve normal assistant prose, import terminal behavior, live trace mappings, process-local traces, dormant answer modules, historical sessions, four standard tools, isolated Pi state/resources, redaction, and all existing tests.
-- Layer 2 adds only `remove_documents` and `rebuild_corpus`. The final active set is four standard tools plus eight corpus tools, exactly twelve total. The active custom corpus list does not include the historical final-answer tool.
+- Preserve normal assistant prose, import terminal behavior, live trace mappings, process-local traces, dormant answer modules, historical sessions, four standard tools, isolated Pi state/resources, redaction, and all existing tests. A committed replacement with failed immediate cleanup remains `imported` and carries only `cleanupPending: true`; the corpus is `recovering` until cleanup finishes.
+- Layer 2 adds only `remove_documents` and `rebuild_corpus`. The final active set is four standard tools plus eight corpus tools, exactly twelve total. The active custom corpus list does not include the historical final-answer tool. Unconfirmed previews are nonterminal; confirmed removal/rebuild results and handled failures are terminal after execution begins.
 - Keep `npm run e2e` unchanged; it continues to run only `test/e2e/secure-vertical-slice.test.ts`. The Layer 2 demo is a separate offline Vitest command.
 - Layer 2 does not add query expansion, ranking changes, synthesis, grounding review, document cards, durable query history, or provider-backed evaluation.
 
@@ -210,6 +210,11 @@ export interface RebuildReport {
   readonly documentCount: number;
   readonly errors: readonly StableError[];
 }
+
+export type ImportItem =
+  | { readonly normalizedName: string; readonly outcome: "imported"; readonly cleanupPending?: true }
+  | { readonly normalizedName: string; readonly outcome: "skipped" | "replacement_confirmation_required" }
+  | { readonly normalizedName: string; readonly outcome: "failed"; readonly error: StableError };
 
 export interface CorpusHealthServiceLike {
   status(): Promise<CorpusStatus>;
@@ -858,7 +863,7 @@ git commit -m "feat: add atomic markdown v2 chunking"
 
 **Interfaces:**
 - Consumes: Shared registry/index contracts, `chunkMarkdownAtomicV2`, managed staged/final reads, existing `ImportService.import(request): Promise<ImportReport>`, current item outcomes, current app container/check/dispose behavior, and the profile APIs from Task 1.
-- Produces: `CleanupService implements CleanupServiceLike`; `CorpusHealthService implements CorpusHealthServiceLike`; `ImportServiceDependencies` adds `health: CorpusHealthServiceLike` and `cleanup: CleanupServiceLike`; production container initializes fresh v2 and exposes `health`, `cleanup`, and existing services. Existing valid v1 opens but imports fail with `ARCHIVIST_REBUILD_REQUIRED`.
+- Produces: `CleanupService implements CleanupServiceLike`; `CorpusHealthService implements CorpusHealthServiceLike`; `ImportServiceDependencies` adds `health: CorpusHealthServiceLike` and `cleanup: CleanupServiceLike`; the imported `ImportItem` branch adds optional `cleanupPending: true` only after committed activation leaves durable cleanup; production container initializes fresh v2 and exposes `health`, `cleanup`, and existing services. Existing valid v1 opens but imports fail with `ARCHIVIST_REBUILD_REQUIRED`.
 
 - [ ] **Step 1: Change the request-decision test before production code**
 
@@ -897,8 +902,9 @@ it("activates once then leaves durable cleanup when immediate cleanup fails", as
   const imports = app.makeImportService({ cleanup: failOnce(app.cleanup, "run") });
   const changed = await writeFixture(app.layout.home, "next/guide.md", "# Guide\nnew");
   const report = await imports.import({ paths: [changed], confirmReplacement: true });
-  expect(report.items[0]?.outcome).toBe("imported");
+  expect(report.items[0]).toMatchObject({ outcome: "imported", cleanupPending: true });
   expect((await app.registry.counts()).pendingCleanupCount).toBe(1);
+  expect((await app.health.status()).health).toBe("recovering");
 });
 ```
 
@@ -937,7 +943,7 @@ const activation = await registry.activateReady(pending.versionId);
 if (activation.cleanupId !== undefined) await cleanup.run(activation.cleanupId);
 ```
 
-If staging succeeds but `createPending` fails, discard that exact staged identity directly because no registry cleanup record exists yet. On any later failure before activation, call `failAndScheduleCleanup` and run that one cleanup once; preserve the original stable import error if cleanup also fails. A transactional `createPending` rejection after `assertImportable` closes the race with a concurrently started rebuild. Once activation commits, report imported even if immediate cleanup fails, because the new pointer is authoritative and recovery owns the durable cleanup record.
+If staging succeeds but `createPending` fails, discard that exact staged identity directly because no registry cleanup record exists yet. On any later failure before activation, call `failAndScheduleCleanup` and run that one cleanup once; preserve the original stable import error if cleanup also fails. A transactional `createPending` rejection after `assertImportable` closes the race with a concurrently started rebuild. Once activation commits, report `imported` even if immediate cleanup fails, because the new pointer is authoritative and recovery owns the durable cleanup record. Add only `cleanupPending: true` to that imported item; omit the field when cleanup completes. The Pi import summary reports the safe pending-cleanup count without exposing cleanup IDs or private details.
 
 `CorpusHealthService` reads profile/registry/Lance fingerprints every call, classifies v1/current/integrity, checks rebuild operation and counts, and returns only the lean status. `assertImportable` allows only current-v2 `ready`; it returns public stable errors for legacy, blocked, or recovering state. Container startup uses `createLayer2Fingerprint` and `ensureCorpusProfile`. If profile validation returns `ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN`, container startup records that redacted condition and opens existing registry/Lance stores with no initial fingerprint so status/removal/rebuild composition remains available; it never creates/coerces store metadata from an invalid profile. Otherwise it opens stores with the valid returned profile fingerprint. Any non-integrity filesystem/security startup error still aborts startup.
 
@@ -967,7 +973,7 @@ git commit -m "feat: add verified durable replacement"
 - Modify: `test/helpers.ts`
 
 **Interfaces:**
-- Consumes: `CleanupServiceLike`, `RecoveryServiceLike`, `IncompleteVersion`, registry cleanup/rebuild methods, index exact verify/delete, managed staged/final read/finalize/discard, and `RECOVERY_VERSION_LIMIT = 25`, `RECOVERY_CLEANUP_LIMIT = 50`.
+- Consumes: `CleanupServiceLike`, `RecoveryServiceLike`, `IncompleteVersion`, registry cleanup/rebuild methods, index exact verify/delete, managed staged/final read/finalize/discard, and one shared `RECOVERY_ITEM_LIMIT = 25` applied independently to incomplete versions and cleanup records.
 - Produces: `CleanupService.run/runPending`; `RecoveryService.recover`; `ArchivistContainer.recovery`; `createArchivistContainer` runs exactly one recovery pass after stores/services open and before it returns or Pi runtime creation can begin.
 
 - [ ] **Step 1: Write bounded no-provider recovery tests**
@@ -1020,7 +1026,7 @@ it("fails an interrupted rebuild without touching target data or calling embeddi
 });
 ```
 
-Use a test dependency seam on `CleanupService` rather than adding production crash flags. Test a maximum of 50 cleanup records, remaining count, repeated absent vector/source/record behavior, no active-version deletion, and unrelated cleanup after an interrupted rebuild.
+Use a test dependency seam on `CleanupService` rather than adding production crash flags. Test a maximum of 25 cleanup records, remaining count, repeated absent vector/source/record behavior, no active-version deletion, and unrelated cleanup after an interrupted rebuild.
 
 - [ ] **Step 3: Run RED tests**
 
@@ -1046,9 +1052,9 @@ if ((await registry.getCleanup(id))?.step === "source_deleted") {
 }
 ```
 
-`runPending(limit)` rejects limits outside `1..50`, processes creation order, continues after a failed record without deleting it, and reports completed/remaining safe counts.
+`runPending(limit)` rejects limits outside `1..25`, processes creation order, continues after a failed record without deleting it, and reports completed/remaining safe counts.
 
-At recovery start, call `markInterruptedRebuildFailed` only; never reset/index/embed rebuild data. Read exact profile/registry/Lance agreement and the rebuild operation before processing incomplete versions. Unless all stores agree on v2 and no rebuild operation exists, skip incomplete-version activation/failure transitions and perform only unrelated idempotent cleanup. In unanimous current-v2 state, load at most 25 incomplete versions. For `indexed`, re-read and hash staged or final managed data, require persisted expected identities and count, call exact index verify, finalize staged data if needed, re-read/hash final data, record verification, and activate. For `pending`, `copied`, `chunking`, or `embedding`, and for any unsafe indexed work, call `failAndScheduleCleanup`. Then run at most 50 cleanup records. Catch and retain stable redacted failures so startup returns a report and status remains blocked/recovering rather than exposing an exception.
+At recovery start, call `markInterruptedRebuildFailed` only; never reset/index/embed rebuild data. Read exact profile/registry/Lance agreement and the rebuild operation before processing incomplete versions. Unless all stores agree on v2 and no rebuild operation exists, skip incomplete-version activation/failure transitions and perform only unrelated idempotent cleanup. In unanimous current-v2 state, load at most 25 incomplete versions. For `indexed`, re-read and hash staged or final managed data, require persisted expected identities and count, call exact index verify, finalize staged data if needed, re-read/hash final data, record verification, and activate. For `pending`, `copied`, `chunking`, or `embedding`, and for any unsafe indexed work, call `failAndScheduleCleanup`. Then run at most 25 cleanup records. Catch and retain stable redacted failures so startup returns a report and status remains blocked/recovering rather than exposing an exception.
 
 - [ ] **Step 5: Run GREEN tests and no-provider regression**
 
@@ -1373,7 +1379,7 @@ it("renders lean status and requires explicit administration confirmation", asyn
 });
 ```
 
-Test invalid input before service calls, cancellation before a service call, known-code allowlisting, unknown-code redaction, no paths/hashes/fingerprints/vectors/private messages, and no terminal flag on status/removal/rebuild. For confirmed removal/rebuild, also abort the signal while the awaited service is running and prove that a completed mutation returns its real report rather than a cancellation result. Keep ingest terminal and search trace mapping tests unchanged.
+Test invalid input before service calls, cancellation before a service call, known-code allowlisting, unknown-code redaction, no paths/hashes/fingerprints/vectors/private messages, nonterminal status and unconfirmed previews, and terminal confirmed removal/rebuild results plus handled failures. For confirmed removal/rebuild, also abort the signal while the awaited service is running and prove that a completed mutation returns its real terminal report rather than a cancellation result. Keep ingest terminal and search trace mapping tests unchanged. Add one import-rendering regression proving a committed replacement with failed immediate cleanup remains terminal, reports `imported`, and shows only a safe cleanup-pending count.
 
 - [ ] **Step 3: Write the offline Layer 2 demonstration test**
 
@@ -1421,8 +1427,12 @@ const removeDocuments = defineTool<typeof RemovalRequestSchema, ToolDetails>({
     if (!Value.Check(RemovalRequestSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
     try {
       const report = await container.corpus.remove(params);
-      // A confirmed mutation cannot be rolled back. Once the service starts,
-      // report its actual outcome even if the caller aborts while it runs.
+      if (!params.confirmed) {
+        const stoppedAfterPreview = cancelled(signal);
+        if (stoppedAfterPreview !== undefined) return stoppedAfterPreview;
+      }
+      // Confirmed work cannot be rolled back. Report its actual outcome even
+      // if the caller aborts while it runs, and end the agent turn.
       const codes = report.errors.map((item) => publicCode(item.code));
       return result(`Document removal ${report.outcome}: ${report.documentCount} document(s).`, {
         kind: "removal" as const,
@@ -1430,7 +1440,7 @@ const removeDocuments = defineTool<typeof RemovalRequestSchema, ToolDetails>({
         documentCount: report.documentCount,
         displayNames: report.displayNames,
         codes,
-      });
+      }, params.confirmed);
     } catch (cause) {
       return cancelled(signal) ?? error(stableCode(cause));
     }
@@ -1448,15 +1458,19 @@ const rebuildCorpus = defineTool<typeof RebuildRequestSchema, ToolDetails>({
     if (!Value.Check(RebuildRequestSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
     try {
       const report = await container.corpus.rebuild(params);
-      // A confirmed mutation cannot be rolled back. Once the service starts,
-      // report its actual outcome even if the caller aborts while it runs.
+      if (!params.confirmed) {
+        const stoppedAfterPreview = cancelled(signal);
+        if (stoppedAfterPreview !== undefined) return stoppedAfterPreview;
+      }
+      // Confirmed work cannot be rolled back. Report its actual outcome even
+      // if the caller aborts while it runs, and end the agent turn.
       const codes = report.errors.map((item) => publicCode(item.code));
       return result(`Corpus rebuild ${report.outcome}: ${report.documentCount} document(s).`, {
         kind: "rebuild" as const,
         outcome: report.outcome,
         documentCount: report.documentCount,
         codes,
-      });
+      }, params.confirmed);
     } catch (cause) {
       return cancelled(signal) ?? error(stableCode(cause));
     }
@@ -1464,7 +1478,16 @@ const rebuildCorpus = defineTool<typeof RebuildRequestSchema, ToolDetails>({
 });
 ```
 
-Use these handlers as written. Add exactly these new public codes to `PUBLIC_TOOL_CODES`: `ARCHIVIST_REBUILD_REQUIRED`, `ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN`, `ARCHIVIST_CORPUS_RECOVERING`, `ARCHIVIST_REBUILD_IN_PROGRESS`, `ARCHIVIST_REBUILD_INTERRUPTED`, `ARCHIVIST_REBUILD_FAILED`, `ARCHIVIST_REMOVAL_FAILED`, `ARCHIVIST_CLEANUP_FAILED`, `ARCHIVIST_RECOVERY_PENDING`, and `ARCHIVIST_CLEANUP_PENDING`. `corpus_status` calls `container.corpus.status()` and emits only the four `CorpusStatus` fields plus `kind: "status"`.
+Use these handlers as written. Extend `error` with an optional terminal flag, and use this exact catch policy in both administration tools:
+
+```ts
+} catch (cause) {
+  if (params.confirmed) return error(stableCode(cause), true);
+  return cancelled(signal) ?? error(stableCode(cause));
+}
+```
+
+A confirmed call therefore returns a terminal redacted error rather than cancellation; unconfirmed work keeps the existing cancellation-first behavior. Add exactly these new public codes to `PUBLIC_TOOL_CODES`: `ARCHIVIST_REBUILD_REQUIRED`, `ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN`, `ARCHIVIST_CORPUS_RECOVERING`, `ARCHIVIST_REBUILD_IN_PROGRESS`, `ARCHIVIST_REBUILD_INTERRUPTED`, `ARCHIVIST_REBUILD_FAILED`, `ARCHIVIST_REMOVAL_FAILED`, `ARCHIVIST_CLEANUP_FAILED`, `ARCHIVIST_RECOVERY_PENDING`, and `ARCHIVIST_CLEANUP_PENDING`. `corpus_status` calls `container.corpus.status()` and emits only the four `CorpusStatus` fields plus `kind: "status"`.
 
 Append the two names to `TOOL_NAMES` in `src/pi/runtime.ts`; do not alter search gate/coordinator/session/trace logic. Update policy wording to twelve tools, confirmed destructive administration, blocked legacy behavior, closed-world evidence, standard-tool host access, and no ambient resources.
 
@@ -1478,7 +1501,7 @@ npm run check
 npm run e2e
 ```
 
-State that all three are offline and the first is the Layer 2 lifecycle demo, while `npm run e2e` intentionally remains the Layer 1 secure vertical slice. Document exact v2 chunk rules, three health values, stable blocked codes, 25/50 startup bounds, no provider spending during recovery, confirmation behavior, old-pointer replacement safety, immediate/durable cleanup, interrupted rebuild restart rule, twelve tools, standard-tool host access, redaction, and out-of-scope later query features. Do not add a new CLI command.
+State that all three are offline and the first is the Layer 2 lifecycle demo, while `npm run e2e` intentionally remains the Layer 1 secure vertical slice. Document exact v2 chunk rules, three health values, stable blocked codes, one 25-item startup bound applied independently to versions and cleanup, no provider spending during recovery, confirmation behavior, old-pointer replacement safety, immediate/durable cleanup, interrupted rebuild restart rule, twelve tools, standard-tool host access, redaction, and out-of-scope later query features. Do not add a new CLI command.
 
 Update README from ten to twelve active tools, link both layer documents, and explain that valid v1 opens blocked until confirmed rebuild. Add `"docs/layer-2.md"` to `package.json.files`; do not change scripts, versions, dependencies, package lock, or `npm run e2e`.
 
@@ -1488,7 +1511,7 @@ Extend release tests so package dry-run allows exactly package metadata, README,
 
 Run: `npm test -- test/pi/tools.test.ts test/pi/runtime.test.ts test/pi/resources.test.ts test/pi/session-compat.test.ts test/e2e/durable-ingestion.test.ts test/release/layer-1-contract.test.ts`
 
-Expected: PASS; exact custom list has eight names, exact runtime/policy list has twelve, old session fixtures remain readable, docs/package contract includes Layer 2, and the demo uses no network.
+Expected: PASS; exact custom list has eight names, exact runtime/policy list has twelve, previews are nonterminal, confirmed administration and handled failures are terminal, cleanup-pending imports render safely, old session fixtures remain readable, docs/package contract includes Layer 2, and the demo uses no network.
 
 - [ ] **Step 8: Typecheck modified tests explicitly**
 
@@ -1547,12 +1570,12 @@ git commit -m "feat: ship layer 2 durable ingestion"
 - **Section 20, `markdown-atomic-v2`:** Task 4 implements target 1,800, overlap 0, headings, atomic fences/tables, oversized blocks, deterministic normalization, IDs, and coordinates. Task 5 makes it the only production import format.
 - **Section 21, exact integrity:** Tasks 1-3 cover exact three-store fingerprints, exact chunk/row sets, counts, dimensions, finite values, and L2 norm. Tasks 5, 7, and 8 require checks before activation, evidence, and rebuild completion.
 - **Section 22, replacement:** Task 5 keeps the old pointer searchable through new-version verification, switches/records cleanup in one SQLite transaction, performs immediate cleanup, and preserves the pointer on every pre-activation failure.
-- **Section 23, removal/cleanup:** Tasks 2, 5, 6, and 8 persist vector/source/metadata cleanup steps, make absence safe, inactivate before deletion, retain failed work, serialize removal against rebuild in SQLite, and preserve unrelated active-ready search during recovering health.
+- **Section 23, removal/cleanup:** Tasks 2, 5, 6, and 8 persist vector/source/metadata cleanup steps in that order, make absence safe, report committed replacement with safe cleanup-pending state, inactivate before deletion, retain failed work, serialize removal against rebuild in SQLite, and preserve unrelated active-ready search during recovering health.
 - **Section 24, existing-corpus rebuild:** Tasks 1, 2, 5, 7, and 8 open unanimous valid v1 as blocked, expose administration, prohibit search/import/mixing, require confirmation, establish a transactional mutation gate before reading sources or changing target data, rebuild the one target from managed sources, and require fresh confirmation after failure/interruption.
-- **Section 25, bounded startup recovery:** Task 6 fixes limits at 25 versions and 50 cleanup records, calls no provider, resumes local indexed verification/finalization/activation only under unanimous current-v2 state without a rebuild operation, limits blocked/legacy startup to unrelated cleanup, fails other current-v2 incomplete work, and never continues rebuild target changes.
+- **Section 25, bounded startup recovery:** Task 6 applies one fixed limit of 25 independently to versions and cleanup records, calls no provider, resumes local indexed verification/finalization/activation only under unanimous current-v2 state without a rebuild operation, limits blocked/legacy startup to unrelated cleanup, fails other current-v2 incomplete work, and never continues rebuild target changes.
 - **Section 26, status/administration:** Tasks 1, 7, 8, and 9 keep status to four fields, add only removal/rebuild, use stable public codes, and produce eight corpus plus four standard tools.
 - **Current query contract (Sections 12-15):** Task 7 starts run/trace before preflight, keeps the exact `kind` discriminant and queryRunId on failures, distinguishes successful empty search, preserves candidate/evidence/read/deadline limits, issues no partial evidence, and leaves live terminal trace mapping to Task 9’s unchanged Pi boundary.
-- **Current runtime/tools (Sections 7, 13, 14, 16):** Task 9 preserves normal prose, standard tools, terminal import, historical session loading, isolated resources, redaction, three-search gate/reset, and the current dormant modules while changing only tool counts/allowlists/policy. Completed confirmed administration is reported truthfully even if cancellation arrives after irreversible work starts.
+- **Current runtime/tools (Sections 7, 13, 14, 16):** Task 9 preserves normal prose, standard tools, terminal import, historical session loading, isolated resources, redaction, three-search gate/reset, and the current dormant modules while changing only tool counts/allowlists/policy. Previews remain nonterminal; completed or handled-failure confirmed administration is terminal and reported truthfully even if cancellation arrives after irreversible work starts.
 - **Testing and delivery (Sections 29, 31):** Every task has focused RED/GREEN tests and a separate commit. Task 9 runs full tests, source and modified-test TypeScript checks, build, package dry-run, LSP diagnostics, diff check, security scans, redaction tests, and the offline Layer 2 demo.
 
 ### Interface reconciliation
