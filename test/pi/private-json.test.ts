@@ -358,14 +358,24 @@ it("bounds private lock acquisition when another owner holds the lock", async ()
 	const file = privateAuth(layout);
 	const lockPath = `${file.path}.lock`;
 	await mkdir(lockPath, { mode: 0o700 });
-	const startedAt = Date.now();
+	vi.useFakeTimers();
 
 	try {
-		await expect(withPrivateLock(file, async () => "unreachable")).rejects.toThrow(
+		const attempt = withPrivateLock(file, async () => "unreachable");
+		let state: "pending" | "resolved" | "rejected" = "pending";
+		void attempt.then(
+			() => { state = "resolved"; },
+			() => { state = "rejected"; },
+		);
+
+		await vi.advanceTimersByTimeAsync(29_990);
+		expect(state).toBe("pending");
+		await vi.advanceTimersByTimeAsync(20);
+		await expect(attempt).rejects.toThrow(
 			expect.objectContaining({ code: file.invalidCode }),
 		);
-		expect(Date.now() - startedAt).toBeGreaterThanOrEqual(50);
 	} finally {
+		vi.useRealTimers();
 		await rm(lockPath, { recursive: true, force: true });
 	}
 });

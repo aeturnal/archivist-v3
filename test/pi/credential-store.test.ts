@@ -388,7 +388,13 @@ it("serializes same-provider OAuth refresh modifications", async () => {
 			expires: 1_900_000_000_000,
 		};
 	});
-	await Promise.resolve();
+	let secondState: "pending" | "resolved" | "rejected" = "pending";
+	void second.then(
+		() => { secondState = "resolved"; },
+		() => { secondState = "rejected"; },
+	);
+	await new Promise((resolve) => setTimeout(resolve, 150));
+	expect(secondState).toBe("pending");
 	expect(secondObserved).toBeUndefined();
 
 	releaseFirst();

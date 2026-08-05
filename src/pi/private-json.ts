@@ -134,7 +134,7 @@ export function replacePrivateJsonObject(
 	}
 }
 
-const LOCK_TIMEOUT_MS = 100;
+const LOCK_TIMEOUT_MS = 30_000;
 const LOCK_RETRY_MS = 10;
 const lockWaitBuffer = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 
