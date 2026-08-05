@@ -1,7 +1,10 @@
 import { expect, it } from "vitest";
 import {
 	assertSameFingerprint,
+	classifyFingerprintAgreement,
 	createFingerprint,
+	createLayer1Fingerprint,
+	createLayer2Fingerprint,
 } from "../../src/config/fingerprint.js";
 import { temporaryLayout } from "../helpers.js";
 
@@ -21,6 +24,31 @@ const EXPECTED_FINGERPRINT = {
 
 it("creates the complete fingerprint from canonical bytes", () => {
 	expect(createFingerprint()).toEqual(EXPECTED_FINGERPRINT);
+});
+
+const EXPECTED_LAYER_2_FINGERPRINT = {
+	...EXPECTED_FINGERPRINT,
+	value: "eb6de14a4cf1d3f515624edfff69a49fff4574b2737b3a091d8670c11972397f",
+	chunkingVersion: "markdown-atomic-v2",
+	schemaVersion: 2,
+} as const;
+
+it("creates the exact v1 and v2 canonical fingerprints", () => {
+	expect(createLayer1Fingerprint()).toEqual(EXPECTED_FINGERPRINT);
+	expect(createLayer2Fingerprint()).toEqual(EXPECTED_LAYER_2_FINGERPRINT);
+});
+
+it("classifies unanimous v1 separately from store disagreement", () => {
+	const v1 = createLayer1Fingerprint();
+	const v2 = createLayer2Fingerprint();
+
+	expect(classifyFingerprintAgreement({ profile: v1, registry: v1, lance: v1 }))
+		.toEqual({ kind: "legacy", fingerprint: v1 });
+	expect(classifyFingerprintAgreement({ profile: v2, registry: v1, lance: v2 }))
+		.toMatchObject({
+			kind: "integrity_error",
+			error: { code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN" },
+		});
 });
 
 const MISMATCH_ERROR = {

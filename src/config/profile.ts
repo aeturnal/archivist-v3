@@ -6,25 +6,38 @@ import {
 	lstat,
 	open,
 	readdir,
+	rename,
 	unlink,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Value } from "typebox/value";
 import {
 	IndexFingerprintSchema,
+	IndexFingerprintV2Schema,
 	type IndexFingerprint,
+	type IndexFingerprintV2,
 	type StableError,
 } from "../domain/contracts.js";
-import { assertSameFingerprint } from "./fingerprint.js";
+import {
+	assertSameFingerprint,
+	isCanonicalFingerprint,
+} from "./fingerprint.js";
 import { assertContained, type ArchivistLayout } from "./layout.js";
 
 const MAX_PROFILE_BYTES = 16 * 1024;
 const NO_FOLLOW = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
 
-function fingerprintMismatch(): StableError {
+function integrityError(): StableError {
 	return {
-		code: "ARCHIVIST_FINGERPRINT_MISMATCH",
-		message: "The index fingerprint does not match the required values.",
+		code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+		message: "The corpus profile could not be verified.",
+	};
+}
+
+function securityError(): StableError {
+	return {
+		code: "ARCHIVIST_PROFILE_SECURITY_ERROR",
+		message: "The corpus profile could not be securely accessed.",
 	};
 }
 
@@ -34,6 +47,13 @@ function hasCode(error: unknown, code: string): boolean {
 		error !== null &&
 		"code" in error &&
 		error.code === code
+	);
+}
+
+function isProfileError(error: unknown): error is StableError {
+	return (
+		hasCode(error, "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN") ||
+		hasCode(error, "ARCHIVIST_PROFILE_SECURITY_ERROR")
 	);
 }
 
@@ -55,7 +75,7 @@ async function verifyProfileHandle(
 		openedDetails.ino !== pathDetails.ino ||
 		(process.platform !== "win32" && (openedDetails.mode & 0o777) !== 0o600)
 	) {
-		throw fingerprintMismatch();
+		throw securityError();
 	}
 }
 
@@ -72,27 +92,47 @@ async function readBoundedUtf8(handle: FileHandle): Promise<string> {
 		if (bytesRead === 0) break;
 		offset += bytesRead;
 	}
-	if (offset > MAX_PROFILE_BYTES) throw fingerprintMismatch();
-	return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, offset));
+	if (offset > MAX_PROFILE_BYTES) throw integrityError();
+	try {
+		return new TextDecoder("utf-8", { fatal: true }).decode(
+			buffer.subarray(0, offset),
+		);
+	} catch {
+		throw integrityError();
+	}
 }
 
-async function readProfile(
+export async function readCorpusProfile(
 	layout: ArchivistLayout,
-	expected: IndexFingerprint,
-): Promise<void> {
-	const path = assertContained(layout, layout.profilePath);
-	const handle = await open(path, constants.O_RDONLY | NO_FOLLOW);
+): Promise<IndexFingerprint> {
+	let source: string;
 	try {
-		await verifyProfileHandle(layout, path, handle);
-		const source = await readBoundedUtf8(handle);
-		await verifyProfileHandle(layout, path, handle);
-		const value: unknown = JSON.parse(source);
-		if (!Value.Check(IndexFingerprintSchema, value)) {
-			throw fingerprintMismatch();
+		const path = assertContained(layout, layout.profilePath);
+		const handle = await open(path, constants.O_RDONLY | NO_FOLLOW);
+		try {
+			await verifyProfileHandle(layout, path, handle);
+			source = await readBoundedUtf8(handle);
+			await verifyProfileHandle(layout, path, handle);
+		} finally {
+			await handle.close();
 		}
-		assertSameFingerprint(value, expected);
-	} finally {
-		await handle.close();
+	} catch (error) {
+		if (hasCode(error, "ENOENT") || isProfileError(error)) throw error;
+		throw securityError();
+	}
+
+	try {
+		const value: unknown = JSON.parse(source);
+		if (
+			!Value.Check(IndexFingerprintSchema, value) ||
+			!isCanonicalFingerprint(value)
+		) {
+			throw integrityError();
+		}
+		return value;
+	} catch (error) {
+		if (isProfileError(error)) throw error;
+		throw integrityError();
 	}
 }
 
@@ -124,39 +164,45 @@ async function corpusIsFresh(layout: ArchivistLayout): Promise<boolean> {
 	return (await readdir(layout.lanceDbDir)).length === 0;
 }
 
-async function createProfile(
+async function writeTemporaryProfile(
 	layout: ArchivistLayout,
 	fingerprint: IndexFingerprint,
-): Promise<void> {
+): Promise<string> {
 	const temporaryPath = assertContained(
 		layout,
 		join(dirname(layout.profilePath), `.profile.${process.pid}.${randomUUID()}.tmp`),
 	);
-	let created = false;
+	const handle = await open(
+		temporaryPath,
+		constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW,
+		0o600,
+	);
 	try {
-		const handle = await open(
-			temporaryPath,
-			constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW,
-			0o600,
-		);
-		created = true;
-		try {
-			if (process.platform !== "win32") await handle.chmod(0o600);
-			await verifyProfileHandle(layout, temporaryPath, handle);
-			await handle.writeFile(`${JSON.stringify(fingerprint, null, 2)}\n`, "utf8");
-			await handle.sync();
-			await verifyProfileHandle(layout, temporaryPath, handle);
-		} finally {
-			await handle.close();
-		}
+		if (process.platform !== "win32") await handle.chmod(0o600);
+		await verifyProfileHandle(layout, temporaryPath, handle);
+		await handle.writeFile(`${JSON.stringify(fingerprint, null, 2)}\n`, "utf8");
+		await handle.sync();
+		await verifyProfileHandle(layout, temporaryPath, handle);
+	} finally {
+		await handle.close();
+	}
+	return temporaryPath;
+}
 
+async function createProfileWithoutReplacement(
+	layout: ArchivistLayout,
+	fingerprint: IndexFingerprint,
+): Promise<void> {
+	let temporaryPath: string | undefined;
+	try {
+		temporaryPath = await writeTemporaryProfile(layout, fingerprint);
 		try {
-			await link(temporaryPath, layout.profilePath);
+			await link(temporaryPath, assertContained(layout, layout.profilePath));
 		} catch (error) {
 			if (!hasCode(error, "EEXIST")) throw error;
 		}
 	} finally {
-		if (created) {
+		if (temporaryPath !== undefined) {
 			try {
 				await unlink(temporaryPath);
 			} catch (error) {
@@ -166,22 +212,104 @@ async function createProfile(
 	}
 }
 
+async function verifyReplacementDestination(
+	layout: ArchivistLayout,
+	path: string,
+): Promise<void> {
+	assertContained(layout, path);
+	const details = await lstat(path);
+	if (
+		!details.isFile() ||
+		details.isSymbolicLink() ||
+		(process.platform !== "win32" && (details.mode & 0o777) !== 0o600)
+	) {
+		throw securityError();
+	}
+}
+
+async function syncParentDirectory(
+	layout: ArchivistLayout,
+	path: string,
+): Promise<void> {
+	const parent = assertContained(layout, dirname(path));
+	const handle = await open(
+		parent,
+		constants.O_RDONLY | constants.O_DIRECTORY | NO_FOLLOW,
+	);
+	try {
+		await handle.sync();
+	} finally {
+		await handle.close();
+	}
+}
+
 export async function ensureCorpusProfile(
 	layout: ArchivistLayout,
-	fingerprint: IndexFingerprint,
-): Promise<void> {
+	fresh: IndexFingerprint,
+): Promise<IndexFingerprint> {
 	try {
-		await readProfile(layout, fingerprint);
-		return;
+		return await readCorpusProfile(layout);
 	} catch (error) {
-		if (!hasCode(error, "ENOENT")) throw fingerprintMismatch();
+		if (!hasCode(error, "ENOENT")) throw error;
 	}
 
 	try {
-		if (!(await corpusIsFresh(layout))) throw fingerprintMismatch();
-		await createProfile(layout, fingerprint);
-		await readProfile(layout, fingerprint);
-	} catch {
-		throw fingerprintMismatch();
+		if (
+			!Value.Check(IndexFingerprintSchema, fresh) ||
+			!isCanonicalFingerprint(fresh)
+		) {
+			throw integrityError();
+		}
+		if (!(await corpusIsFresh(layout))) throw integrityError();
+		await createProfileWithoutReplacement(layout, fresh);
+		return await readCorpusProfile(layout);
+	} catch (error) {
+		if (isProfileError(error)) throw error;
+		throw securityError();
+	}
+}
+
+export async function replaceCorpusProfileForConfirmedRebuild(
+	layout: ArchivistLayout,
+	expected: IndexFingerprint,
+	replacement: IndexFingerprintV2,
+): Promise<void> {
+	try {
+		const current = await readCorpusProfile(layout);
+		try {
+			assertSameFingerprint(current, expected);
+		} catch {
+			throw integrityError();
+		}
+		if (
+			!Value.Check(IndexFingerprintV2Schema, replacement) ||
+			!isCanonicalFingerprint(replacement)
+		) {
+			throw integrityError();
+		}
+
+		const destination = assertContained(layout, layout.profilePath);
+		const temporaryPath = await writeTemporaryProfile(layout, replacement);
+		try {
+			await verifyReplacementDestination(layout, destination);
+			await rename(temporaryPath, destination);
+			await syncParentDirectory(layout, destination);
+		} finally {
+			try {
+				await unlink(temporaryPath);
+			} catch (error) {
+				if (!hasCode(error, "ENOENT")) throw error;
+			}
+		}
+
+		const replaced = await readCorpusProfile(layout);
+		try {
+			assertSameFingerprint(replaced, replacement);
+		} catch {
+			throw integrityError();
+		}
+	} catch (error) {
+		if (isProfileError(error)) throw error;
+		throw securityError();
 	}
 }

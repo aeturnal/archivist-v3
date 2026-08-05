@@ -318,9 +318,9 @@ export const TraceEventSchema = Type.Object(
 );
 export type TraceEvent = Static<typeof TraceEventSchema>;
 
-export const IndexFingerprintSchema = Type.Object(
+export const IndexFingerprintV1Schema = Type.Object(
 	{
-		value: Type.String({ minLength: 1 }),
+		value: Type.Literal("ce83bf9c99fdd02ebceb9cbee3f873c8599d480e92fed0849f066323375cbdff"),
 		provider: Type.Literal("openai"),
 		model: Type.Literal("text-embedding-3-small"),
 		dimensions: Type.Literal(1536),
@@ -334,7 +334,32 @@ export const IndexFingerprintSchema = Type.Object(
 	},
 	{ additionalProperties: false },
 );
+export type IndexFingerprintV1 = Static<typeof IndexFingerprintV1Schema>;
+
+export const IndexFingerprintV2Schema = Type.Object(
+	{
+		value: Type.Literal("eb6de14a4cf1d3f515624edfff69a49fff4574b2737b3a091d8670c11972397f"),
+		provider: Type.Literal("openai"),
+		model: Type.Literal("text-embedding-3-small"),
+		dimensions: Type.Literal(1536),
+		normalization: Type.Literal("l2-v1"),
+		metric: Type.Literal("cosine"),
+		embeddingImplementation: Type.Literal("openai-v1"),
+		chunkingVersion: Type.Literal("markdown-atomic-v2"),
+		targetChunkCharacters: Type.Literal(1800),
+		overlapCharacters: Type.Literal(0),
+		schemaVersion: Type.Literal(2),
+	},
+	{ additionalProperties: false },
+);
+export type IndexFingerprintV2 = Static<typeof IndexFingerprintV2Schema>;
+
+export const IndexFingerprintSchema = Type.Union([
+	IndexFingerprintV1Schema,
+	IndexFingerprintV2Schema,
+]);
 export type IndexFingerprint = Static<typeof IndexFingerprintSchema>;
+export type ChunkingVersion = IndexFingerprint["chunkingVersion"];
 
 export const StableErrorSchema = Type.Object(
 	{
@@ -344,6 +369,97 @@ export const StableErrorSchema = Type.Object(
 	{ additionalProperties: false },
 );
 export type StableError = Static<typeof StableErrorSchema>;
+
+export type FingerprintAgreement =
+	| { readonly kind: "current"; readonly fingerprint: IndexFingerprintV2 }
+	| { readonly kind: "legacy"; readonly fingerprint: IndexFingerprintV1 }
+	| { readonly kind: "integrity_error"; readonly error: StableError };
+
+export type CorpusHealth = "ready" | "blocked" | "recovering";
+
+export const CorpusStatusCodeSchema = Type.Union([
+	Type.Literal("ARCHIVIST_REBUILD_REQUIRED"),
+	Type.Literal("ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN"),
+	Type.Literal("ARCHIVIST_REBUILD_IN_PROGRESS"),
+	Type.Literal("ARCHIVIST_REBUILD_INTERRUPTED"),
+	Type.Literal("ARCHIVIST_REBUILD_FAILED"),
+	Type.Literal("ARCHIVIST_RECOVERY_PENDING"),
+	Type.Literal("ARCHIVIST_CLEANUP_PENDING"),
+]);
+export type CorpusStatusCode = Static<typeof CorpusStatusCodeSchema>;
+
+export const CorpusStatusSchema = Type.Object(
+	{
+		health: Type.Union([
+			Type.Literal("ready"),
+			Type.Literal("blocked"),
+			Type.Literal("recovering"),
+		]),
+		incompleteVersionCount: Type.Integer({ minimum: 0 }),
+		pendingCleanupCount: Type.Integer({ minimum: 0 }),
+		codes: Type.Immutable(Type.Array(CorpusStatusCodeSchema, { uniqueItems: true })),
+	},
+	{ additionalProperties: false },
+);
+export type CorpusStatus = Static<typeof CorpusStatusSchema>;
+
+export const RemovalRequestSchema = Type.Object(
+	{
+		documentIds: Type.Immutable(
+			Type.Array(DocumentIdSchema, { minItems: 1, maxItems: 50, uniqueItems: true }),
+		),
+		confirmed: Type.Boolean(),
+	},
+	{ additionalProperties: false },
+);
+export type RemovalRequest = Static<typeof RemovalRequestSchema>;
+
+export const RebuildRequestSchema = Type.Object(
+	{ confirmed: Type.Boolean() },
+	{ additionalProperties: false },
+);
+export type RebuildRequest = Static<typeof RebuildRequestSchema>;
+
+export const RemovalReportSchema = Type.Object(
+	{
+		outcome: Type.Union([
+			Type.Literal("confirmation_required"),
+			Type.Literal("removed"),
+			Type.Literal("failed"),
+		]),
+		documentCount: Type.Integer({ minimum: 0 }),
+		displayNames: Type.Immutable(Type.Array(Type.String({ minLength: 1 }))),
+		errors: Type.Immutable(Type.Array(StableErrorSchema)),
+	},
+	{ additionalProperties: false },
+);
+export type RemovalReport = Static<typeof RemovalReportSchema>;
+
+export const RebuildReportSchema = Type.Object(
+	{
+		outcome: Type.Union([
+			Type.Literal("confirmation_required"),
+			Type.Literal("rebuilt"),
+			Type.Literal("failed"),
+		]),
+		documentCount: Type.Integer({ minimum: 0 }),
+		errors: Type.Immutable(Type.Array(StableErrorSchema)),
+	},
+	{ additionalProperties: false },
+);
+export type RebuildReport = Static<typeof RebuildReportSchema>;
+
+export interface CorpusHealthServiceLike {
+	status(): Promise<CorpusStatus>;
+	assertImportable(): Promise<void>;
+	preflightSearch(): Promise<CorpusStatus>;
+}
+
+export interface CorpusAdminServiceLike {
+	status(): Promise<CorpusStatus>;
+	remove(request: RemovalRequest): Promise<RemovalReport>;
+	rebuild(request: RebuildRequest): Promise<RebuildReport>;
+}
 
 export function validateGroundedAnswer(
 	input: unknown,

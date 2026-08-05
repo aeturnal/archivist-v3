@@ -6,6 +6,7 @@ import {
 	AnswerSchema,
 	AnswerSectionSchema,
 	CitationSchema,
+	CorpusStatusSchema,
 	DocumentSummarySchema,
 	EvidenceReadRequestSchema,
 	ImportRequestSchema,
@@ -33,7 +34,7 @@ const documentSummary = {
 	chunkCount: 1,
 } as const;
 const fingerprint = {
-	value: "openai:text-embedding-3-small:heading-v1",
+	value: "ce83bf9c99fdd02ebceb9cbee3f873c8599d480e92fed0849f066323375cbdff",
 	provider: "openai",
 	model: "text-embedding-3-small",
 	dimensions: 1536,
@@ -44,6 +45,12 @@ const fingerprint = {
 	targetChunkCharacters: 1800,
 	overlapCharacters: 0,
 	schemaVersion: 1,
+} as const;
+const layer2Fingerprint = {
+	...fingerprint,
+	value: "eb6de14a4cf1d3f515624edfff69a49fff4574b2737b3a091d8670c11972397f",
+	chunkingVersion: "markdown-atomic-v2",
+	schemaVersion: 2,
 } as const;
 
 const validSchemas: readonly [string, TSchema, unknown][] = [
@@ -188,7 +195,41 @@ describe("import bounds", () => {
 	});
 });
 
-describe("fixed fingerprint literals", () => {
+describe("exact fingerprint union", () => {
+	it("accepts only the two canonical fingerprint objects", () => {
+		expect(Value.Check(IndexFingerprintSchema, fingerprint)).toBe(true);
+		expect(Value.Check(IndexFingerprintSchema, layer2Fingerprint)).toBe(true);
+		expect(
+			Value.Check(IndexFingerprintSchema, {
+				...layer2Fingerprint,
+				value: "not-a-canonical-hash",
+			}),
+		).toBe(false);
+		expect(
+			Value.Check(IndexFingerprintSchema, {
+				...layer2Fingerprint,
+				chunkingVersion: "heading-v1",
+			}),
+		).toBe(false);
+		expect(
+			Value.Check(IndexFingerprintSchema, { ...layer2Fingerprint, unknown: true }),
+		).toBe(false);
+	});
+
+	it("keeps corpus status limited to readiness counts and public codes", () => {
+		const status = {
+			health: "recovering",
+			incompleteVersionCount: 2,
+			pendingCleanupCount: 1,
+			codes: ["ARCHIVIST_RECOVERY_PENDING", "ARCHIVIST_CLEANUP_PENDING"],
+		} as const;
+
+		expect(Value.Check(CorpusStatusSchema, status)).toBe(true);
+		for (const field of ["fingerprint", "registry", "lance", "matches", "unknown"]) {
+			expect(Value.Check(CorpusStatusSchema, { ...status, [field]: true })).toBe(false);
+		}
+	});
+
 	it.each([
 		["provider", "fake"],
 		["model", "text-embedding-3-large"],
