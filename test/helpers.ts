@@ -33,6 +33,7 @@ import type {
 import { CorpusHealthService } from "../src/app/corpus-health.js";
 import { CleanupService } from "../src/documents/cleanup-service.js";
 import { ImportService } from "../src/documents/import-service.js";
+import { RecoveryService } from "../src/documents/recovery-service.js";
 import { ManagedSourceStore } from "../src/documents/managed-source.js";
 import { DeterministicFakeEmbeddingProvider } from "../src/embeddings/fake.js";
 import { AnswerPublicationService } from "../src/evidence/publication.js";
@@ -375,6 +376,7 @@ export interface Layer2ImportService {
 	readonly index: LanceChunkIndex;
 	readonly health: CorpusHealthService;
 	readonly cleanup: CleanupService;
+	readonly recovery: RecoveryService;
 	readonly imports: ImportService;
 	readonly search: SearchService;
 	makeImportService(overrides?: Partial<ConstructorParameters<typeof ImportService>[0]>): ImportService;
@@ -393,6 +395,7 @@ export async function makeLayer2Container(options: {
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
 	const health = new CorpusHealthService({ layout, registry, index });
 	const cleanup = new CleanupService({ registry, index, sources });
+	const recovery = new RecoveryService({ layout, registry, index, sources, cleanup });
 	const makeImportService = (
 		overrides: Partial<ConstructorParameters<typeof ImportService>[0]> = {},
 	): ImportService => new ImportService({
@@ -428,6 +431,7 @@ export async function makeLayer2Container(options: {
 		index,
 		health,
 		cleanup,
+		recovery,
 		imports,
 		search,
 		makeImportService,

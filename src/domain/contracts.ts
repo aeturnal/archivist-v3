@@ -64,11 +64,6 @@ export interface ReadyDocumentVersion extends PendingDocumentVersion {
 export interface DocumentInspection extends DocumentSummary {
 	state: DocumentVersionState;
 }
-export interface RecoveryReport {
-	resumed: readonly VersionId[];
-	failed: readonly VersionId[];
-	cleanupRequired: readonly VersionId[];
-}
 export interface ExpectedChunkIdentity {
 	readonly chunkId: ChunkId;
 	readonly rowId: string;
@@ -219,7 +214,6 @@ export interface CorpusRegistry {
 		normalizedName: string,
 	): Promise<DocumentSummary | undefined>;
 	inspect(documentId: DocumentId): Promise<DocumentInspection | undefined>;
-	recover(): Promise<RecoveryReport>;
 }
 export interface VectorIndex {
 	readFingerprint(): Promise<IndexFingerprint>;

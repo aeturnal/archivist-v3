@@ -19,6 +19,7 @@ import {
 import { ensureCorpusProfile } from "../../src/config/profile.js";
 import type { EmbeddingProvider } from "../../src/domain/contracts.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
+import { RECOVERY_ITEM_LIMIT } from "../../src/documents/recovery-service.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
 import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
 import {
@@ -311,6 +312,35 @@ it.skipIf(process.platform === "win32")(
 		);
 	},
 );
+
+it("runs one bounded local recovery pass on startup without embedding", async () => {
+	const layout = await temporaryLayout();
+	const fingerprint = createLayer2Fingerprint();
+	await ensureCorpusProfile(layout, fingerprint);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
+	await registry.createPending({
+		documentId: "doc_startup_recovery",
+		versionId: "ver_startup_recovery",
+		normalizedName: "startup-recovery.md",
+		displayName: "startup-recovery.md",
+		contentHash: "hash",
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: fingerprint.value,
+	});
+	await registry.markState("ver_startup_recovery", "copied");
+	registry.close();
+	index.close();
+	const embeddings = new CountingFakeEmbeddingProvider();
+
+	const app = await createArchivistContainer({ home: layout.home, embeddingProvider: embeddings });
+
+	expect(embeddings.calls).toBe(0);
+	expect(await app.registry.listIncomplete(RECOVERY_ITEM_LIMIT)).toEqual([]);
+	expect(await app.health.status()).toMatchObject({ health: "ready" });
+	await app.dispose();
+});
 
 it("uses injected fake embeddings and reports redacted isolated health", async () => {
 	const layout = await temporaryLayout();

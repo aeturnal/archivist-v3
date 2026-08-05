@@ -1,0 +1,273 @@
+import { expect, it } from "vitest";
+import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
+import { CleanupService } from "../../src/documents/cleanup-service.js";
+import {
+	RECOVERY_ITEM_LIMIT,
+	RecoveryService,
+} from "../../src/documents/recovery-service.js";
+import type { VersionId } from "../../src/domain/contracts.js";
+import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
+import {
+	indexedChunk,
+	makeLayer2Container,
+	temporaryLayout,
+	writeFixture,
+} from "../helpers.js";
+import { ensureCorpusProfile } from "../../src/config/profile.js";
+import { createLayer1Fingerprint, createLayer2Fingerprint } from "../../src/config/fingerprint.js";
+import { DatabaseSync } from "node:sqlite";
+import { ManagedSourceStore } from "../../src/documents/managed-source.js";
+import { LanceChunkIndex } from "../../src/storage/lance-index.js";
+import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
+
+class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
+	public calls = 0;
+
+	override async embed(texts: readonly string[]): Promise<Float32Array[]> {
+		this.calls += 1;
+		return super.embed(texts);
+	}
+}
+
+function recoveryFor(app: Awaited<ReturnType<typeof makeLayer2Container>>): RecoveryService {
+	return app.recovery;
+}
+
+async function seedIndexedNeverActive(
+	app: Awaited<ReturnType<typeof makeLayer2Container>>,
+	name: string,
+	contents: string,
+	finalize = false,
+): Promise<{ readonly documentId: string; readonly versionId: VersionId }> {
+	const documentId = `doc_${name.replace(/\W/g, "_")}`;
+	const versionId = `ver_${name.replace(/\W/g, "_")}` as VersionId;
+	const original = await writeFixture(app.layout.home, `original/${name}`, contents);
+	const copy = await app.sources.stageFromOriginal({
+		originalPath: original,
+		documentId,
+		versionId,
+		mediaType: "text/markdown",
+	});
+	await app.registry.createPending({
+		documentId,
+		versionId,
+		normalizedName: name,
+		displayName: name,
+		contentHash: copy.contentHash,
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: app.layout.fingerprint.value,
+	});
+	await app.registry.markState(versionId, "copied");
+	await app.registry.markState(versionId, "chunking");
+	const chunks = chunkMarkdownAtomicV2(contents, versionId);
+	const expected = chunks.map((chunk) => ({
+		chunkId: chunk.chunkId,
+		rowId: `${versionId}_${chunk.chunkId}`,
+	}));
+	await app.registry.recordExpectedChunks(versionId, expected);
+	await app.registry.markState(versionId, "embedding");
+	await app.index.index(chunks.map((chunk) => ({
+		rowId: `${versionId}_${chunk.chunkId}`,
+		documentId,
+		versionId,
+		chunkId: chunk.chunkId,
+		text: chunk.text,
+		vector: new Float32Array([1, ...Array(1535).fill(0)]),
+		headingPath: chunk.headingPath,
+		characterStart: chunk.characterStart,
+		characterEnd: chunk.characterEnd,
+		lineStart: chunk.lineStart,
+		lineEnd: chunk.lineEnd,
+		contentHash: copy.contentHash,
+		chunkingVersion: chunk.chunkingVersion,
+		indexFingerprint: app.layout.fingerprint.value,
+	})));
+	await app.registry.markState(versionId, "indexed", { actualChunkCount: chunks.length });
+	if (finalize) await app.sources.finalize(documentId, versionId);
+	return { documentId, versionId };
+}
+
+it("processes at most 25 incomplete versions and makes no embedding call", async () => {
+	const embeddings = new CountingFakeEmbeddingProvider();
+	const app = await makeLayer2Container({ embeddings });
+	for (let index = 0; index < RECOVERY_ITEM_LIMIT + 1; index += 1) {
+		const versionId = `ver_incomplete_${index}` as VersionId;
+		await app.registry.createPending({
+			documentId: `doc_incomplete_${index}`,
+			versionId,
+			normalizedName: `incomplete-${index}.md`,
+			displayName: `incomplete-${index}.md`,
+			contentHash: "hash",
+			mediaType: "text/markdown",
+			expectedChunkCount: 0,
+			indexFingerprint: app.layout.fingerprint.value,
+		});
+		await app.registry.markState(versionId, "copied");
+	}
+
+	const report = await recoveryFor(app).recover();
+
+	expect(report.inspectedVersions).toBe(RECOVERY_ITEM_LIMIT);
+	expect(report.failedVersions).toBe(RECOVERY_ITEM_LIMIT);
+	expect(report.workRemaining).toBe(true);
+	expect(embeddings.calls).toBe(0);
+});
+
+it("locally verifies and activates staged and finalized indexed versions", async () => {
+	const app = await makeLayer2Container();
+	const staged = await seedIndexedNeverActive(app, "staged.md", "# Staged\ncomplete");
+	const finalized = await seedIndexedNeverActive(app, "final.md", "# Final\ncomplete", true);
+
+	const report = await recoveryFor(app).recover();
+
+	expect(report.activatedVersions).toBe(2);
+	expect((await app.registry.getActive(staged.documentId))?.versionId).toBe(staged.versionId);
+	expect((await app.registry.getActive(finalized.documentId))?.versionId).toBe(finalized.versionId);
+	expect(Buffer.from(await app.sources.readFinal(staged.documentId, staged.versionId)).toString()).toBe("# Staged\ncomplete");
+});
+
+it("fails unsafe indexed work and retains idempotent cleanup", async () => {
+	const app = await makeLayer2Container();
+	const unsafe = await seedIndexedNeverActive(app, "missing.md", "# Missing\nsource");
+	await app.sources.discard(unsafe.documentId, unsafe.versionId);
+
+	const report = await recoveryFor(app).recover();
+
+	expect(report.failedVersions).toBe(1);
+	expect(await app.registry.getActive(unsafe.documentId)).toBeUndefined();
+	expect((await app.registry.counts()).pendingCleanupCount).toBe(0);
+	await expect(recoveryFor(app).recover()).resolves.toMatchObject({ failedVersions: 0 });
+});
+
+it("processes no more than 25 cleanup records independently", async () => {
+	const app = await makeLayer2Container();
+	await expect(app.cleanup.runPending(0)).rejects.toThrow(RangeError);
+	await expect(app.cleanup.runPending(RECOVERY_ITEM_LIMIT + 1)).rejects.toThrow(RangeError);
+	for (let index = 0; index < RECOVERY_ITEM_LIMIT + 1; index += 1) {
+		const versionId = `ver_cleanup_${index}` as VersionId;
+		await app.registry.createPending({
+			documentId: `doc_cleanup_${index}`,
+			versionId,
+			normalizedName: `cleanup-${index}.md`,
+			displayName: `cleanup-${index}.md`,
+			contentHash: "hash",
+			mediaType: "text/markdown",
+			expectedChunkCount: 0,
+			indexFingerprint: app.layout.fingerprint.value,
+		});
+		await app.registry.failAndScheduleCleanup(versionId, {
+			code: "ARCHIVIST_RECOVERY_FAILED",
+			message: "Recovery could not complete this document version.",
+		});
+	}
+
+	const report = await recoveryFor(app).recover();
+
+	expect(report.completedCleanupRecords).toBe(RECOVERY_ITEM_LIMIT);
+	expect((await app.registry.counts()).pendingCleanupCount).toBe(1);
+	expect(report.workRemaining).toBe(true);
+});
+
+it("does not delete source or vectors for an active cleanup target", async () => {
+	const app = await makeLayer2Container();
+	const contents = "# Active\nevidence";
+	await app.seedActive("active.md", contents);
+	const active = (await app.registry.listActive())[0];
+	if (active === undefined) throw new Error("Expected an active document.");
+	const cleanupId = "cleanup_active_target";
+	const database = new DatabaseSync(app.layout.registryPath);
+	try {
+		database.prepare(`INSERT INTO cleanup_records (
+			cleanup_id, kind, document_id, version_id, step, created_at, updated_at
+		) VALUES (?, 'failed_version', ?, ?, 'pending', 1, 1)`).run(
+			cleanupId,
+			active.documentId,
+			active.activeVersionId,
+		);
+	} finally {
+		database.close();
+	}
+
+	await expect(app.cleanup.run(cleanupId)).rejects.toThrow("active document version");
+	expect(Buffer.from(await app.sources.readFinal(active.documentId, active.activeVersionId)).toString()).toBe(contents);
+	await expect(app.index.verify(active.activeVersionId, chunkMarkdownAtomicV2(contents, active.activeVersionId).map((chunk) => ({
+		chunkId: chunk.chunkId,
+		rowId: `${active.activeVersionId}_${chunk.chunkId}`,
+	})), app.layout.fingerprint)).resolves.toBeDefined();
+	expect(await app.registry.getCleanup(cleanupId)).toMatchObject({ step: "pending" });
+});
+
+it("persists each cleanup boundary and resumes after a source failure", async () => {
+	const app = await makeLayer2Container();
+	const versionId = "ver_cleanup_resume" as VersionId;
+	await app.registry.createPending({
+		documentId: "doc_cleanup_resume",
+		versionId,
+		normalizedName: "cleanup-resume.md",
+		displayName: "cleanup-resume.md",
+		contentHash: "hash",
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: app.layout.fingerprint.value,
+	});
+	const cleanupId = await app.registry.failAndScheduleCleanup(versionId, {
+		code: "ARCHIVIST_RECOVERY_FAILED",
+		message: "Recovery could not complete this document version.",
+	});
+	let fail = true;
+	const cleanup = new CleanupService({
+		registry: app.registry,
+		index: app.index,
+		sources: new Proxy(app.sources, {
+			get(source, property, receiver) {
+				const value = Reflect.get(source, property, receiver);
+				if (property !== "discard" || typeof value !== "function") return value;
+				return (...args: unknown[]) => {
+					if (fail) {
+						fail = false;
+						return Promise.reject(new Error("injected source failure"));
+					}
+					return Reflect.apply(value, source, args);
+				};
+			},
+		}),
+	});
+
+	await expect(cleanup.run(cleanupId)).rejects.toThrow("injected source failure");
+	expect(await app.registry.getCleanup(cleanupId)).toMatchObject({ step: "vectors_deleted" });
+	await new RecoveryService({
+		layout: app.layout,
+		registry: app.registry,
+		index: app.index,
+		sources: app.sources,
+		cleanup,
+	}).recover();
+	expect(await app.registry.getCleanup(cleanupId)).toBeUndefined();
+});
+
+it("fails an interrupted rebuild without touching index data or calling embeddings", async () => {
+	const layout = await temporaryLayout();
+	const fingerprint = createLayer1Fingerprint();
+	await ensureCorpusProfile(layout, fingerprint);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
+	const target = indexedChunk(fingerprint, "ver_target", "target", {
+		documentId: "doc_target",
+	});
+	await index.index([target]);
+	const sources = new ManagedSourceStore(layout.sourcesDir);
+	const cleanup = new CleanupService({ registry, index, sources });
+	await registry.beginRebuild(createLayer2Fingerprint());
+
+	const report = await new RecoveryService({ layout, registry, index, sources, cleanup }).recover();
+
+	expect((await registry.readRebuildOperation())?.state).toBe("failed");
+	expect(report.inspectedVersions).toBe(0);
+	await expect(index.verify("ver_target", [{
+		chunkId: "chunk_target",
+		rowId: "ver_target_chunk_target",
+	}], fingerprint)).resolves.toMatchObject({ actualChunkCount: 1 });
+	index.close();
+	registry.close();
+});

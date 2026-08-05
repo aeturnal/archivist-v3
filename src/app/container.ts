@@ -15,6 +15,7 @@ import type {
 import { CorpusHealthService } from "./corpus-health.js";
 import { CleanupService } from "../documents/cleanup-service.js";
 import { ImportService } from "../documents/import-service.js";
+import { RecoveryService } from "../documents/recovery-service.js";
 import { ManagedSourceStore } from "../documents/managed-source.js";
 import {
 	DeferredOpenAiEmbeddingProvider,
@@ -57,6 +58,7 @@ export interface ArchivistContainer {
 	readonly registry: CorpusRegistry;
 	readonly health: CorpusHealthService;
 	readonly cleanup: CleanupService;
+	readonly recovery: RecoveryService;
 	readonly imports: ImportService;
 	readonly search: SearchService;
 	readonly evidence: RunEvidenceStore;
@@ -137,6 +139,7 @@ class ComposedArchivistContainer implements ArchivistContainer {
 		private readonly index: LanceChunkIndex,
 		readonly health: CorpusHealthService,
 		readonly cleanup: CleanupService,
+		readonly recovery: RecoveryService,
 		readonly imports: ImportService,
 		readonly search: SearchService,
 		readonly evidence: RunEvidenceStore,
@@ -271,6 +274,14 @@ export async function createArchivistContainer(
 			...(initialIntegrityError === undefined ? {} : { initialIntegrityError }),
 		});
 		const cleanup = new CleanupService({ registry, index, sources });
+		const recovery = new RecoveryService({
+			layout,
+			registry,
+			index,
+			sources,
+			cleanup,
+		});
+		await recovery.recover();
 		const imports = new ImportService({
 			registry,
 			sources,
@@ -297,6 +308,7 @@ export async function createArchivistContainer(
 			index,
 			health,
 			cleanup,
+			recovery,
 			imports,
 			search,
 			evidence,

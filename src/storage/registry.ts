@@ -26,7 +26,6 @@ import {
 	type PendingDocumentVersion,
 	type ReadyDocumentVersion,
 	type RebuildOperation,
-	type RecoveryReport,
 	type RegistryCounts,
 	type StableError,
 	type VersionId,
@@ -467,8 +466,6 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		this.database.prepare("DELETE FROM rebuild_operation WHERE id = 1").run();
 		});
 	} catch (error) { throw publicError(error); } }
-
-	async recover(): Promise<RecoveryReport> { return { resumed: [], failed: [], cleanupRequired: [] }; }
 
 	private profileFingerprint(): IndexFingerprint { const row = this.database.prepare("SELECT fingerprint_json FROM profile_fingerprint WHERE id = 1").get() as SqlRow | undefined; if (row === undefined) throw registryError(); return parseFingerprint(row.fingerprint_json as string | null); }
 	private assertNoRunningRebuild(): void { const row = this.database.prepare("SELECT state FROM rebuild_operation WHERE id = 1").get() as SqlRow | undefined; if (row !== undefined && requiredString(row, "state") === "running") throw rebuildInProgress(); }
