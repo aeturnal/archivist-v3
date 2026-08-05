@@ -522,10 +522,10 @@ Layer 2 includes:
 - safe confirmed replacement;
 - `markdown-atomic-v2` chunking;
 - fingerprint agreement plus exact chunk identity/count and vector verification before activation;
-- bounded startup recovery;
+- local-only startup recovery bounded to 25 incomplete versions and 25 cleanup records;
 - durable idempotent cleanup;
 - readiness reporting through `corpus_status`; and
-- confirmed `remove_documents` and `rebuild_corpus`.
+- confirmed `remove_documents` and `rebuild_corpus` that terminate the agent turn after execution.
 
 Layer 2 excludes query expansion, ranking changes, answer synthesis, citation repair, grounding review, durable query history, and changes to how a public assistant response completes.
 
@@ -592,13 +592,15 @@ Replacement requires explicit confirmation. The old active-ready version remains
 
 A crash before that activation transaction leaves the old version active. A crash after it leaves the new version active with cleanup that recovery can finish. Search never intentionally sees a half-built version.
 
-The superseded version exists only as temporary cleanup state. Cleanup deletes its vector rows, managed source data, and eligible metadata idempotently after activation. Layer 2 provides no rollback command and retains no version history after cleanup succeeds.
+The superseded version exists only as temporary cleanup state. Cleanup deletes its vector rows first, then its managed source, then eligible registry metadata, persisting progress after each boundary. Layer 2 provides no rollback command and retains no version history after cleanup succeeds.
+
+Once activation commits, the replacement is successful even if immediate cleanup fails. The operation reports success with a safe cleanup-pending indication, and `corpus_status` remains `recovering` until idempotent cleanup completes.
 
 ## 23. Layer 2 durable removal and cleanup
 
 `remove_documents` is a new confirmed corpus tool. It accepts opaque logical document identities, shows only safe confirmation information, and performs no deletion without explicit confirmation.
 
-Confirmed removal atomically makes the selected document inactive and records durable cleanup intent before external deletion begins. Search stops issuing its rows after the transaction. Cleanup then removes vector rows and managed sources, verifies absence, and finally removes eligible registry metadata.
+Confirmed removal atomically makes the selected document inactive and records durable cleanup intent before external deletion begins. Search stops issuing its rows after the transaction. Cleanup then removes vector rows, removes the managed source, verifies absence, and finally removes eligible registry metadata, persisting progress after each boundary.
 
 Cleanup operations are idempotent:
 
@@ -624,13 +626,15 @@ There is:
 
 Inspection, redacted status, confirmed removal, and confirmed rebuild remain available while blocked.
 
-`rebuild_corpus` is the second new corpus tool. After explicit confirmation, it records durable rebuild-operation state before changing index target data, reads only authoritative managed sources, and permits search only after the rebuilt corpus verifies successfully. Search remains blocked throughout the operation. If rebuilding fails or is interrupted, the authoritative managed sources remain available and the corpus stays blocked until a fresh explicit confirmation starts another rebuild. Startup never resumes or continues a rebuild operation that changes index target data.
+`rebuild_corpus` is the second new corpus tool. After explicit confirmation, it records durable rebuild-operation state before changing index target data, rebuilds the single existing index target in place from authoritative managed sources, and permits search only after the rebuilt corpus verifies successfully. Search remains blocked throughout the operation. If rebuilding fails or is interrupted, the authoritative managed sources remain available and the corpus stays blocked until a fresh explicit confirmation starts another rebuild. Startup never resumes or continues a rebuild operation that changes index target data.
 
 ## 25. Layer 2 bounded startup recovery
 
-Startup performs a bounded amount of recovery work and never scans or mutates without bounds. It validates storage and fingerprint agreement, identifies a bounded batch of incomplete lifecycle and cleanup work, resumes only work whose durable identities prove that it is safe, and otherwise fails a never-active version and records cleanup.
+Startup examines at most 25 incomplete versions and 25 cleanup records per launch. It performs no embedding or other provider call. When all stores already agree on v2 and no rebuild operation exists, it may locally verify, finalize, and activate a fully indexed version. It marks earlier or unsafe never-active stages failed and records cleanup rather than repeating chunking or embedding.
 
-Startup may resume durable cleanup created by completed activation or removal. It cannot resume or continue a rebuild operation that changes index target data. A failed or interrupted rebuild remains blocked until a fresh explicit confirmation starts another rebuild. Startup never performs an implicit migration, broad destructive cleanup, or rebuild. Recovery uncertainty blocks affected search rather than returning unverified candidates. Work left after the startup bound remains durable and visible through health reporting.
+Startup may resume durable cleanup created by completed activation or removal. It cannot resume or continue a rebuild operation that changes index target data. In legacy, blocked, or rebuild state it performs only unrelated idempotent cleanup and never activates incomplete work. A failed or interrupted rebuild remains blocked until a fresh explicit confirmation starts another rebuild. Startup never performs an implicit migration, broad destructive cleanup, or rebuild. Work beyond either 25-item bound remains durable and visible through health reporting.
+
+A `recovering` corpus may search verified active-ready versions, but it cannot start a new import. A `blocked` corpus cannot search or import.
 
 ## 26. Layer 2 status and administration surface
 
@@ -640,6 +644,8 @@ Layer 2 adds only these corpus tools:
 
 - `remove_documents`
 - `rebuild_corpus`
+
+An unconfirmed preview is nonterminal. After a confirmed removal or rebuild begins, cancellation cannot roll back committed storage work, so the tool reports the actual service outcome and terminates the agent turn on success or handled failure. Invalid input and cancellation before execution remain nonterminal.
 
 The Layer 2 tool count is therefore eight corpus tools plus the same four standard Pi tools, for twelve active tools total.
 
@@ -799,13 +805,19 @@ Layer 2 adds focused tests for:
 - safe replacement failure before activation;
 - atomic active-pointer switch plus durable cleanup intent;
 - restart before and after activation;
-- idempotent source, vector, metadata, and removal cleanup;
-- bounded recovery with work remaining, including resumable cleanup after completed activation or removal;
+- vector-then-source-then-metadata cleanup with persisted idempotent progress;
+- replacement success with a safe cleanup-pending result after committed activation;
+- fixed 25-version and 25-cleanup recovery bounds with work remaining;
+- no provider calls during startup recovery;
+- local activation only for fully indexed, verified v2 work;
+- verified active-ready search but no new import while recovering;
 - blocked `heading-v1` search and indexing;
 - no implicit migration or automatic rebuild;
 - interrupted rebuild remains blocked and cannot continue at startup without fresh confirmation;
 - successful confirmed rebuild;
 - confirmed removal and cancellation before confirmation;
+- truthful completed administration results when cancellation arrives after work starts;
+- terminal confirmed administration and nonterminal previews;
 - `corpus_status` readiness, safe-count, stable-code, and redaction behavior;
 - exactly twelve Layer 2 active tools; and
 - no change to the current public query, evidence, redaction, or trace contracts.
@@ -898,15 +910,18 @@ Layer 2 is accepted only when:
 1. new imports use `markdown-atomic-v2` with target 1,800, overlap 0, atomic fenced code and tables, and allowed oversized indivisible blocks;
 2. no version activates before exact source, fingerprint, chunk identity, row identity, and vector verification succeeds;
 3. confirmed replacement leaves the old version active until verified atomic activation;
-4. superseded versions are deleted through durable idempotent cleanup and are not kept for rollback or history;
-5. startup recovery is bounded, resumes only safe idempotent work, and reports remaining work;
+4. superseded versions are deleted in vector/source/metadata order through durable idempotent cleanup and are not kept for rollback or history;
+5. startup recovery examines at most 25 incomplete versions and 25 cleanup records, makes no provider call, locally resumes only fully indexed verifiable v2 work, and reports remaining work;
 6. confirmed removal is durable and cannot expose inactive rows through search;
 7. any existing `heading-v1` corpus is blocked until an explicit confirmed rebuild succeeds;
 8. there is no compatibility mode, implicit migration, automatic destructive rebuild, or mixed-fingerprint search;
-9. failed or interrupted rebuild preserves authoritative managed sources, leaves the corpus blocked, and cannot continue at startup; a fresh explicit confirmation is required to start another rebuild;
-10. `corpus_status` reports only `ready`, `blocked`, or `recovering`, safe counts needed to explain outstanding work, and stable public codes with required redaction;
-11. the only new corpus tools are `remove_documents` and `rebuild_corpus`, producing eight corpus tools and twelve tools total; and
-12. Layer 1's public query, evidence, failure, redaction, and trace contracts remain unchanged.
+9. failed or interrupted in-place rebuild preserves authoritative managed sources, leaves the corpus blocked, and cannot continue at startup; a fresh explicit confirmation is required to start another rebuild;
+10. a recovering corpus permits search of verified active-ready versions but blocks new import;
+11. committed activation remains successful when cleanup is pending and reports that state safely;
+12. confirmed removal/rebuild reports the actual result and terminates the agent turn even if cancellation arrives after work begins, while previews remain nonterminal;
+13. `corpus_status` reports only `ready`, `blocked`, or `recovering`, safe counts needed to explain outstanding work, and stable public codes with required redaction;
+14. the only new corpus tools are `remove_documents` and `rebuild_corpus`, producing eight corpus tools and twelve tools total; and
+15. Layer 1's public query, evidence, failure, redaction, and trace contracts remain unchanged.
 
 ## 34. Deferred decisions
 
