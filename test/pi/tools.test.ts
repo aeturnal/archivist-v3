@@ -202,12 +202,20 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 		heading: "Heading",
 		text: "# Heading\nExact complete evidence text.",
 	});
+	expect(searched.content).toEqual([{
+		type: "text",
+		text: expect.stringContaining(`Evidence ID: ${search.evidence[0]!.evidenceId}`),
+	}]);
 	expect(JSON.stringify(searched)).not.toMatch(/score|vector|rowId|chunkId|documentId|versionId|hash|path/i);
 
 	const read = await executeTool(tools, "read_evidence", {
 		queryRunId: search.queryRunId,
 		evidenceId: search.evidence[0]!.evidenceId,
 	});
+	expect(read.content).toEqual([{
+		type: "text",
+		text: expect.stringContaining(`Evidence ID: ${search.evidence[0]!.evidenceId}`),
+	}]);
 	expect(read.details).toMatchObject({ kind: "evidence", evidence: search.evidence[0] });
 
 	const status = await executeTool(tools, "corpus_status", {});

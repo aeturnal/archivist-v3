@@ -94,7 +94,7 @@ function renderEvidence(evidence: {
 	readonly heading: string;
 	readonly text: string;
 }): string {
-	return `${evidence.displayName}\n${evidence.heading}\n${evidence.text}`;
+	return `Evidence ID: ${evidence.evidenceId}\n${evidence.displayName}\n${evidence.heading}\n${evidence.text}`;
 }
 
 function stableCode(value: unknown): string {
