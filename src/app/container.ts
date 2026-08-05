@@ -18,6 +18,8 @@ import { RunEvidenceStore } from "../evidence/run-store.js";
 import { SearchService } from "../retrieval/search-service.js";
 import { LanceChunkIndex } from "../storage/lance-index.js";
 import { SqliteCorpusRegistry } from "../storage/registry.js";
+import { IsolatedCredentialStore } from "../pi/credential-store.js";
+import { createIsolatedPiSettingsManager } from "../pi/isolated-config.js";
 import { ProcessTraceStore } from "../trace/trace.js";
 
 export interface ContainerOptions {
@@ -28,6 +30,8 @@ export interface ContainerOptions {
 export type HealthStatus = "ready" | "unavailable";
 export type CredentialState = "missing" | "ready" | "unsupported" | "not_required";
 
+export type ConfigurationHealth = "ready" | "missing" | "invalid";
+
 export interface HealthReport {
 	readonly home: "archivist-home";
 	readonly embeddingProvider: EmbeddingProvider["provider"];
@@ -36,6 +40,9 @@ export interface HealthReport {
 	readonly index: HealthStatus;
 	readonly fingerprint: string;
 	readonly credential: CredentialState;
+	readonly embeddingCredential: ConfigurationHealth;
+	readonly conversationalSelection: ConfigurationHealth;
+	readonly conversationalCredential: ConfigurationHealth;
 }
 
 export interface ArchivistContainer {
@@ -56,6 +63,30 @@ function safeEmbeddingModel(provider: EmbeddingProvider["provider"]): string {
 
 async function credentialState(authPath: string): Promise<CredentialState> {
 	return (await hasUsableIsolatedOpenAiApiKey(authPath)) ? "ready" : "missing";
+}
+
+function isKnownConfigurationError(error: unknown): boolean {
+	return (
+		typeof error === "object" &&
+		error !== null &&
+		"code" in error &&
+		((error.code === "ARCHIVIST_PI_AUTH_INVALID") ||
+			(error.code === "ARCHIVIST_PI_SETTINGS_INVALID"))
+	);
+}
+
+function isLiteralApiKey(credential: unknown): boolean {
+	return (
+		typeof credential === "object" &&
+		credential !== null &&
+		"type" in credential &&
+		credential.type === "api_key" &&
+		"key" in credential &&
+		typeof credential.key === "string" &&
+		credential.key.trim() !== "" &&
+		!credential.key.startsWith("!") &&
+		!credential.key.includes("$")
+	);
 }
 
 async function healthStatus(operation: () => Promise<void>): Promise<HealthStatus> {
@@ -85,6 +116,48 @@ class ComposedArchivistContainer implements ArchivistContainer {
 	) {}
 
 	async check(): Promise<HealthReport> {
+		let credentials: IsolatedCredentialStore | undefined;
+		let authState: ConfigurationHealth;
+		try {
+			credentials = IsolatedCredentialStore.load(this.layout);
+			authState = "ready";
+		} catch (error) {
+			if (!isKnownConfigurationError(error)) throw error;
+			authState = "invalid";
+		}
+
+		let selectedProvider: string | undefined;
+		let selectionState: ConfigurationHealth;
+		try {
+			const settings = await createIsolatedPiSettingsManager(this.layout);
+			const provider = settings.getDefaultProvider();
+			const model = settings.getDefaultModel();
+			if (typeof provider === "string" && typeof model === "string") {
+				selectedProvider = provider;
+				selectionState = "ready";
+			} else {
+				selectionState = "missing";
+			}
+		} catch (error) {
+			if (!isKnownConfigurationError(error)) throw error;
+			selectionState = "invalid";
+		}
+
+		const embeddingCredential = this.injectedEmbeddings
+			? "missing"
+			: authState === "invalid"
+				? "invalid"
+				: isLiteralApiKey(await credentials?.read("openai"))
+					? "ready"
+					: "missing";
+		const conversationalCredential =
+			authState === "invalid"
+				? "invalid"
+				: selectedProvider === undefined
+					? "missing"
+					: (await credentials?.hasUsableCredential(selectedProvider))
+						? "ready"
+						: "missing";
 		const [registry, index, credential] = await Promise.all([
 			healthStatus(async () => {
 				await this.registry.listActive();
@@ -102,6 +175,9 @@ class ComposedArchivistContainer implements ArchivistContainer {
 			index,
 			fingerprint: this.fingerprint.value,
 			credential,
+			embeddingCredential,
+			conversationalSelection: selectionState,
+			conversationalCredential,
 		};
 	}
 

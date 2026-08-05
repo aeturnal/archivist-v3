@@ -378,6 +378,127 @@ it("reports OAuth and ambient environment credentials as missing", async () => {
 	await app.dispose();
 });
 
+it("reports missing redacted configuration health without reading ambient credentials", async () => {
+	const layout = await temporaryLayout();
+	vi.stubEnv("OPENAI_API_KEY", "ambient-secret");
+	const app = await createArchivistContainer({ home: layout.home });
+
+	const health = await app.check();
+
+	expect(health).toMatchObject({
+		embeddingCredential: "missing",
+		conversationalSelection: "missing",
+		conversationalCredential: "missing",
+	});
+	expect(JSON.stringify(health)).not.toContain("ambient-secret");
+	await app.dispose();
+});
+
+it("reports ready redacted configuration health for matching isolated credentials", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(
+		layout.piAuth,
+		JSON.stringify({
+			openai: { type: "api_key", key: "isolated-secret" },
+			"private-provider": { type: "api_key", key: "conversational-secret" },
+		}),
+		{ mode: 0o600 },
+	);
+	await writeFile(
+		layout.piSettings,
+		JSON.stringify({ defaultProvider: "private-provider", defaultModel: "private-model-id" }),
+		{ mode: 0o600 },
+	);
+	const app = await createArchivistContainer({ home: layout.home });
+
+	const health = await app.check();
+
+	expect(health).toMatchObject({
+		embeddingCredential: "ready",
+		conversationalSelection: "ready",
+		conversationalCredential: "ready",
+	});
+	const serialized = JSON.stringify(health);
+	expect(serialized).not.toContain("isolated-secret");
+	expect(serialized).not.toContain("conversational-secret");
+	expect(serialized).not.toContain("private-provider");
+	expect(serialized).not.toContain("private-model-id");
+	expect(serialized).not.toContain(layout.piAuth);
+	expect(serialized).not.toContain(layout.piSettings);
+	await app.dispose();
+});
+
+it.each([
+	["malformed auth", async (layout: Awaited<ReturnType<typeof temporaryLayout>>) => {
+		await writeFile(layout.piAuth, "{", { mode: 0o600 });
+	}, { embeddingCredential: "invalid", conversationalSelection: "missing", conversationalCredential: "invalid" }],
+	["wrong-mode auth", async (layout: Awaited<ReturnType<typeof temporaryLayout>>) => {
+		await writeFile(
+			layout.piAuth,
+			JSON.stringify({ openai: { type: "api_key", key: "isolated-secret" } }),
+			{ mode: 0o600 },
+		);
+		await chmod(layout.piAuth, 0o644);
+	}, { embeddingCredential: "invalid", conversationalSelection: "missing", conversationalCredential: "invalid" }],
+	["malformed settings", async (layout: Awaited<ReturnType<typeof temporaryLayout>>) => {
+		await writeFile(layout.piSettings, "{", { mode: 0o600 });
+	}, { embeddingCredential: "missing", conversationalSelection: "invalid", conversationalCredential: "missing" }],
+	["wrong-mode settings", async (layout: Awaited<ReturnType<typeof temporaryLayout>>) => {
+		await writeFile(layout.piSettings, "{}", { mode: 0o600 });
+		await chmod(layout.piSettings, 0o644);
+	}, { embeddingCredential: "missing", conversationalSelection: "invalid", conversationalCredential: "missing" }],
+] as const)("reports %s as invalid redacted configuration health", async (_label, prepare, expected) => {
+	const layout = await temporaryLayout();
+	await prepare(layout);
+	const app = await createArchivistContainer({ home: layout.home });
+
+	const health = await app.check();
+
+	expect(health).toMatchObject(expected);
+	const serialized = JSON.stringify(health);
+	expect(serialized).not.toContain(layout.home);
+	expect(serialized).not.toContain("isolated-secret");
+	expect(serialized).not.toContain("private-model-id");
+	expect(serialized).not.toContain("ARCHIVIST_PI_");
+	await app.dispose();
+});
+
+it.skipIf(process.platform === "win32")(
+	"reports auth and settings symlinks as invalid configuration without touching targets",
+	async () => {
+		const layout = await temporaryLayout();
+		const external = await temporaryDirectory("archivist-external-configuration-");
+		const authTarget = join(external, "auth.json");
+		const settingsTarget = join(external, "settings.json");
+		const authContents = JSON.stringify({ openai: { type: "api_key", key: "external-secret" } });
+		const settingsContents = JSON.stringify({
+			defaultProvider: "external-provider",
+			defaultModel: "external-model",
+		});
+		await writeFile(authTarget, authContents, { mode: 0o600 });
+		await writeFile(settingsTarget, settingsContents, { mode: 0o600 });
+		const app = await createArchivistContainer({ home: layout.home });
+		await symlink(authTarget, layout.piAuth);
+		await symlink(settingsTarget, layout.piSettings);
+
+		const health = await app.check();
+
+		expect(health).toMatchObject({
+			embeddingCredential: "invalid",
+			conversationalSelection: "invalid",
+			conversationalCredential: "invalid",
+		});
+		expect(await readFile(authTarget, "utf8")).toBe(authContents);
+		expect(await readFile(settingsTarget, "utf8")).toBe(settingsContents);
+		const serialized = JSON.stringify(health);
+		expect(serialized).not.toContain(external);
+		expect(serialized).not.toContain("external-secret");
+		expect(serialized).not.toContain("external-provider");
+		expect(serialized).not.toContain("external-model");
+		await app.dispose();
+	},
+);
+
 it("redacts health dependency failures", async () => {
 	const app = await makeOfflineContainer();
 	const failure = new Error("private index failure");
