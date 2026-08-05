@@ -2,7 +2,10 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ArchivistContainer } from "../app/container.js";
-import type { SearchTurnGateLike } from "./search-turn-gate.js";
+import {
+	SEARCHES_PER_USER_MESSAGE,
+	type SearchTurnGateLike,
+} from "./search-turn-gate.js";
 import {
 	AnswerSchema,
 	EvidenceReadRequestSchema,
@@ -95,6 +98,10 @@ function renderEvidence(evidence: {
 	readonly text: string;
 }): string {
 	return `Evidence ID: ${evidence.evidenceId}\n${evidence.displayName}\n${evidence.heading}\n${evidence.text}`;
+}
+
+function searchHeader(used: number, limit: number, queryRunId: string): string {
+	return `Search ${used} of ${limit}\nQuery Run ID: ${queryRunId}`;
 }
 
 function stableCode(value: unknown): string {
@@ -280,8 +287,21 @@ export function createArchivistTools(
 				const stopped = cancelled(signal);
 				if (stopped !== undefined) return stopped;
 				if (!Value.Check(SearchRequestSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
-				if (searchGate !== undefined && !searchGate.consume()) {
-					return error("ARCHIVIST_SEARCH_LIMIT");
+				const allowance = searchGate?.consume() ?? {
+					allowed: true,
+					used: 1,
+					limit: SEARCHES_PER_USER_MESSAGE,
+				};
+				if (!allowance.allowed) {
+					return result(
+						`Search budget exhausted: ${allowance.used} searches used for this request (ARCHIVIST_SEARCH_LIMIT).`,
+						{
+							kind: "error" as const,
+							code: "ARCHIVIST_SEARCH_LIMIT",
+							searchCount: allowance.used,
+							searchLimit: allowance.limit,
+						},
+					);
 				}
 				try {
 					const searched = await container.search.search(params.question);
@@ -291,22 +311,29 @@ export function createArchivistTools(
 						return stoppedAfterCall;
 					}
 					if (searched.kind === "retrieval_error") {
+						const code = publicCode(searched.error.code);
 						return result(
-							"Corpus retrieval failed. Submit a claim-free retrieval_error answer now.",
+							`${searchHeader(allowance.used, allowance.limit, searched.queryRunId)}\nCorpus retrieval failed: ${code}.`,
 							{
 								kind: "search" as const,
 								outcome: "retrieval_error" as const,
 								queryRunId: searched.queryRunId,
+								searchCount: allowance.used,
+								searchLimit: allowance.limit,
 								evidence: [],
-								code: publicCode(searched.error.code),
+								code,
 							},
 						);
 					}
 					const evidence = searched.results.slice(0, 8).map(({ evidenceId, displayName, heading, text }) => ({ evidenceId, displayName, heading, text }));
-					return result(evidence.map(renderEvidence).join("\n\n"), {
+					const header = searchHeader(allowance.used, allowance.limit, searched.queryRunId);
+					const body = evidence.map(renderEvidence).join("\n\n");
+					return result(body.length === 0 ? header : `${header}\n\n${body}`, {
 						kind: "search" as const,
 						outcome: "success" as const,
 						queryRunId: searched.queryRunId,
+						searchCount: allowance.used,
+						searchLimit: allowance.limit,
 						evidence,
 					});
 				} catch (cause) {

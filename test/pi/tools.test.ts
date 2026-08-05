@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
+import { SearchTurnGate } from "../../src/pi/search-turn-gate.js";
 import { createArchivistTools } from "../../src/pi/tools.js";
 import type { HealthReport } from "../../src/app/container.js";
 import type { TrustedIssuedEvidence } from "../../src/evidence/run-store.js";
@@ -166,7 +167,7 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
-	const tools = createArchivistTools(app);
+	const tools = createArchivistTools(app, new SearchTurnGate());
 	const originalPath = await writeFixture(
 		app.layout.home,
 		"private/source.md",
@@ -204,7 +205,11 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	});
 	expect(searched.content).toEqual([{
 		type: "text",
-		text: expect.stringContaining(`Evidence ID: ${search.evidence[0]!.evidenceId}`),
+		text: expect.stringMatching(
+			new RegExp(
+				`^Search 1 of 3\\nQuery Run ID: ${search.queryRunId}\\n\\nEvidence ID: ${search.evidence[0]!.evidenceId}`,
+			),
+		),
 	}]);
 	expect(JSON.stringify(searched)).not.toMatch(/score|vector|rowId|chunkId|documentId|versionId|hash|path/i);
 
@@ -255,12 +260,14 @@ it("returns retrieval failures as redacted non-error search results with a usabl
 		kind: "search",
 		outcome: "retrieval_error",
 		queryRunId: "run_failed",
+		searchCount: 1,
+		searchLimit: 3,
 		evidence: [],
 		code: "ARCHIVIST_RETRIEVAL_FAILED",
 	});
 	expect(failed.content).toEqual([{
 		type: "text",
-		text: "Corpus retrieval failed. Submit a claim-free retrieval_error answer now.",
+		text: "Search 1 of 3\nQuery Run ID: run_failed\nCorpus retrieval failed: ARCHIVIST_RETRIEVAL_FAILED.",
 	}]);
 	expect(failed).not.toHaveProperty("terminate");
 	expect(JSON.stringify(failed)).not.toMatch(/private path|secret|private cause|private question/);
@@ -519,46 +526,60 @@ it("terminates with redacted failure message when import fails", async () => {
 	expect(JSON.stringify(report)).not.toMatch(/private message|private\.md/);
 });
 
-it("atomically limits parallel search calls when a shared turn gate is injected", async () => {
+it("atomically permits three parallel searches and visibly rejects the fourth", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
-	let consumed = false;
-	const gate = {
-		consume() {
-			if (consumed) return false;
-			consumed = true;
-			return true;
-		},
-		reset() {
-			consumed = false;
-		},
-	};
-	const tools = createArchivistTools(app, gate);
-	const entered = createDeferred<void>();
-	const deferredSearch = createDeferred<SearchResponse>();
-	let calls = 0;
+	const tools = createArchivistTools(app, new SearchTurnGate());
+	let serviceCalls = 0;
 	app.search.search = async () => {
-		calls += 1;
-		entered.resolve();
-		return deferredSearch.promise;
+		serviceCalls += 1;
+		return { kind: "success", queryRunId: `run_${serviceCalls}`, results: [] };
 	};
 
-	const firstPromise = executeTool(tools, "search_corpus", { question: "first" });
-	await entered.promise;
-	const secondPromise = executeTool(tools, "search_corpus", { question: "parallel" });
-	await Promise.resolve();
-	deferredSearch.resolve({ kind: "success", queryRunId: "run_first", results: [] });
-	const [first, second] = await Promise.all([firstPromise, secondPromise]);
+	const results = await Promise.all(
+		["one", "two", "three", "four"].map((question) =>
+			executeTool(tools, "search_corpus", { question }),
+		),
+	);
 
-	expect(second.details).toEqual({
+	expect(serviceCalls).toBe(3);
+	expect(results.slice(0, 3).map((value) => value.content[0])).toEqual([
+		{ type: "text", text: expect.stringContaining("Search 1 of 3") },
+		{ type: "text", text: expect.stringContaining("Search 2 of 3") },
+		{ type: "text", text: expect.stringContaining("Search 3 of 3") },
+	]);
+	expect(results[3]).toMatchObject({
+		content: [{
+			type: "text",
+			text: "Search budget exhausted: 3 searches used for this request (ARCHIVIST_SEARCH_LIMIT).",
+		}],
+		details: {
+			kind: "error",
+			code: "ARCHIVIST_SEARCH_LIMIT",
+			searchCount: 3,
+			searchLimit: 3,
+		},
+	});
+});
+
+it("does not spend search budget on invalid input", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const consume = vi.fn(() => ({ allowed: true, used: 1, limit: 3 }));
+	const tools = createArchivistTools(app, { consume, reset: vi.fn() });
+
+	const invalid = await executeTool(tools, "search_corpus", {
+		question: "",
+		extra: true,
+	});
+
+	expect(invalid.details).toEqual({
 		kind: "error",
-		code: "ARCHIVIST_SEARCH_LIMIT",
+		code: "ARCHIVIST_TOOL_INPUT_INVALID",
 	});
-	expect(calls).toBe(1);
-	expect(first).toMatchObject({
-		details: { kind: "search", outcome: "success", queryRunId: "run_first" },
-	});
+	expect(consume).not.toHaveBeenCalled();
 });
 
 it("returns canceled nonterminal when awaited work resolves after abort for representative tools", async () => {
