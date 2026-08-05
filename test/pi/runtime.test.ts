@@ -2,6 +2,7 @@ import { chmod, lstat, mkdir, readFile, symlink, unlink, writeFile } from "node:
 import { dirname, resolve } from "node:path";
 import type {
 	AgentSession,
+	AgentToolResult,
 	AgentSessionEvent,
 	CreateAgentSessionRuntimeFactory,
 	CreateModelRuntimeOptions,
@@ -161,6 +162,12 @@ function searchEvent(
 		},
 		isError: false,
 	};
+}
+
+function firstTextContent(result: AgentToolResult<unknown>): string {
+	const content = result.content[0];
+	if (content?.type !== "text") throw new Error("Expected text tool content.");
+	return content.text;
 }
 
 function userMessageEvent(text: string): AgentSessionEvent {
@@ -1492,7 +1499,7 @@ it("resets the shared three-search gate for new questions and replacement sessio
 		executeTool(productionTools, "search_corpus", { question: "second search" }),
 		executeTool(productionTools, "search_corpus", { question: "third search" }),
 	]);
-	expect(firstThree.map((result) => result.content[0]?.text)).toEqual([
+	expect(firstThree.map(firstTextContent)).toEqual([
 		expect.stringMatching(/^Search 1 of 3/),
 		expect.stringMatching(/^Search 2 of 3/),
 		expect.stringMatching(/^Search 3 of 3/),
@@ -1510,13 +1517,13 @@ it("resets the shared three-search gate for new questions and replacement sessio
 	const nextQuestion = await executeTool(productionTools, "search_corpus", {
 		question: "next question search",
 	});
-	expect(nextQuestion.content[0]?.text).toMatch(/^Search 1 of 3/);
+	expect(firstTextContent(nextQuestion)).toMatch(/^Search 1 of 3/);
 
 	await capturedFactory(factoryOptions);
 	const replacementFirst = await executeTool(productionTools, "search_corpus", {
 		question: "replacement search",
 	});
-	expect(replacementFirst.content[0]?.text).toMatch(/^Search 1 of 3/);
+	expect(firstTextContent(replacementFirst)).toMatch(/^Search 1 of 3/);
 });
 
 it("waits once per run without pending follow-up work", async () => {
