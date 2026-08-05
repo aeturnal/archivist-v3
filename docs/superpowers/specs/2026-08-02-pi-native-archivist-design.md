@@ -552,7 +552,7 @@ A version manifest records at least:
 - media type and content hash;
 - exact fingerprint;
 - expected chunk count;
-- the exact ordered chunk and row identities;
+- the exact chunk and row identity set;
 - source coordinates and chunk-content identity;
 - required vector dimensions and normalization policy; and
 - activation and cleanup state.
@@ -858,7 +858,7 @@ Layer 2 adds focused tests for:
 - blocked `heading-v1` search and indexing;
 - no implicit migration or automatic rebuild;
 - failed rebuild preserving authoritative managed sources while corpus health remains blocked;
-- successful confirmed rebuild and superseded-generation cleanup;
+- successful confirmed rebuild and cleanup of incompatible vector rows;
 - confirmed removal and cancellation before confirmation;
 - redacted `corpus_status` and `archivist --status` output;
 - exactly twelve Layer 2 active tools; and
