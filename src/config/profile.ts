@@ -105,10 +105,23 @@ async function readBoundedUtf8(handle: FileHandle): Promise<string> {
 export async function readCorpusProfile(
 	layout: ArchivistLayout,
 ): Promise<IndexFingerprint> {
+	let path: string;
+	try {
+		path = assertContained(layout, layout.profilePath);
+	} catch {
+		throw securityError();
+	}
+
+	let handle: FileHandle;
+	try {
+		handle = await open(path, constants.O_RDONLY | NO_FOLLOW);
+	} catch (error) {
+		if (hasCode(error, "ENOENT")) throw error;
+		throw securityError();
+	}
+
 	let source: string;
 	try {
-		const path = assertContained(layout, layout.profilePath);
-		const handle = await open(path, constants.O_RDONLY | NO_FOLLOW);
 		try {
 			await verifyProfileHandle(layout, path, handle);
 			source = await readBoundedUtf8(handle);
@@ -117,7 +130,7 @@ export async function readCorpusProfile(
 			await handle.close();
 		}
 	} catch (error) {
-		if (hasCode(error, "ENOENT") || isProfileError(error)) throw error;
+		if (isProfileError(error)) throw error;
 		throw securityError();
 	}
 
@@ -177,14 +190,33 @@ async function writeTemporaryProfile(
 		constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW,
 		0o600,
 	);
+	let failed = false;
+	let failure: unknown;
 	try {
 		if (process.platform !== "win32") await handle.chmod(0o600);
 		await verifyProfileHandle(layout, temporaryPath, handle);
 		await handle.writeFile(`${JSON.stringify(fingerprint, null, 2)}\n`, "utf8");
 		await handle.sync();
 		await verifyProfileHandle(layout, temporaryPath, handle);
-	} finally {
+	} catch (error) {
+		failed = true;
+		failure = error;
+	}
+	try {
 		await handle.close();
+	} catch (error) {
+		if (!failed) {
+			failed = true;
+			failure = error;
+		}
+	}
+	if (failed) {
+		try {
+			await unlink(temporaryPath);
+		} catch {
+			// Preserve the failure that made the temporary file unsafe to retain.
+		}
+		throw failure;
 	}
 	return temporaryPath;
 }

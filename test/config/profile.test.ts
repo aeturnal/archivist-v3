@@ -1,6 +1,32 @@
+import * as fs from "node:fs/promises";
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+
+const profileLstat = vi.hoisted(() => ({
+	profilePath: "",
+	calls: 0,
+	mutation: undefined as undefined | (() => Promise<void>),
+	failure: undefined as unknown,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	return {
+		...actual,
+		lstat: async (...arguments_: Parameters<typeof actual.lstat>) => {
+			if (
+				arguments_[0] === profileLstat.profilePath &&
+				++profileLstat.calls === 2
+			) {
+				if (profileLstat.failure !== undefined) throw profileLstat.failure;
+				await profileLstat.mutation?.();
+			}
+			return actual.lstat(...arguments_);
+		},
+	};
+});
+
 import {
 	createLayer1Fingerprint,
 	createLayer2Fingerprint,
@@ -11,6 +37,14 @@ import {
 	replaceCorpusProfileForConfirmedRebuild,
 } from "../../src/config/profile.js";
 import { temporaryDirectory, temporaryLayout } from "../helpers.js";
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	profileLstat.profilePath = "";
+	profileLstat.calls = 0;
+	profileLstat.mutation = undefined;
+	profileLstat.failure = undefined;
+});
 
 async function expectRedactedFailure(
 	operation: Promise<unknown>,
@@ -139,4 +173,82 @@ it("reports an outside profile path as a redacted security failure", async () =>
 		"ARCHIVIST_PROFILE_SECURITY_ERROR",
 		outside,
 	);
+});
+
+it("fails closed when the profile disappears after a successful open", async () => {
+	const layout = await temporaryLayout();
+	const v1 = createLayer1Fingerprint();
+	await writeFile(layout.profilePath, JSON.stringify(v1), { mode: 0o600 });
+
+	profileLstat.profilePath = layout.profilePath;
+	profileLstat.mutation = async () => fs.unlink(layout.profilePath);
+
+	await expectRedactedFailure(
+		ensureCorpusProfile(layout, createLayer2Fingerprint()),
+		"ARCHIVIST_PROFILE_SECURITY_ERROR",
+		layout.profilePath,
+	);
+});
+
+it("fails closed when the profile identity changes after a successful open", async () => {
+	const layout = await temporaryLayout();
+	const v1 = createLayer1Fingerprint();
+	await writeFile(layout.profilePath, JSON.stringify(v1), { mode: 0o600 });
+
+	const replacementPath = join(dirname(layout.profilePath), "replacement-profile.json");
+	const replacement = createLayer2Fingerprint();
+	profileLstat.profilePath = layout.profilePath;
+	profileLstat.mutation = async () => {
+		await writeFile(replacementPath, JSON.stringify(replacement), { mode: 0o600 });
+		await fs.rename(replacementPath, layout.profilePath);
+	};
+
+	await expectRedactedFailure(
+		readCorpusProfile(layout),
+		"ARCHIVIST_PROFILE_SECURITY_ERROR",
+		layout.profilePath,
+	);
+});
+
+it("fails closed for unsafe I/O after a successful profile open", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.profilePath, JSON.stringify(createLayer1Fingerprint()), {
+		mode: 0o600,
+	});
+
+	const privateFailure = "private profile I/O failure";
+	profileLstat.profilePath = layout.profilePath;
+	profileLstat.failure = Object.assign(new Error(privateFailure), { code: "EIO" });
+
+	await expectRedactedFailure(
+		readCorpusProfile(layout),
+		"ARCHIVIST_PROFILE_SECURITY_ERROR",
+		privateFailure,
+	);
+});
+
+it("removes an exclusively created temporary profile after a write failure", async () => {
+	const layout = await temporaryLayout();
+	const parent = dirname(layout.profilePath);
+	const probePath = join(parent, "profile-write-probe");
+	const probe = await fs.open(probePath, "w", 0o600);
+	const handlePrototype = Object.getPrototypeOf(probe) as {
+		writeFile(data: string, options: string): Promise<void>;
+	};
+	await probe.close();
+	await fs.unlink(probePath);
+
+	const privateFailure = "private profile write failure";
+	vi.spyOn(handlePrototype, "writeFile").mockRejectedValueOnce(
+		Object.assign(new Error(privateFailure), { code: "EIO" }),
+	);
+
+	await expectRedactedFailure(
+		ensureCorpusProfile(layout, createLayer2Fingerprint()),
+		"ARCHIVIST_PROFILE_SECURITY_ERROR",
+		privateFailure,
+	);
+	await expect(
+		(await fs.readdir(parent)).filter((name) => name.startsWith(".profile.")),
+	).toEqual([]);
 });
