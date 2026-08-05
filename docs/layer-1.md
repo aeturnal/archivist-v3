@@ -40,7 +40,7 @@ Embeddings need a literal OpenAI API-key credential in the isolated auth file. C
 
 Evidence is run-scoped evidence. Citations use exact quotes, and Archivist computes application line citations. The corpus uses managed copies and process-local traces. A retrieval error is distinct from a successful empty search: this is the error/no-evidence distinction.
 
-The only tools are `ingest_documents`, `list_documents`, `inspect_document`, `search_corpus`, `read_evidence`, `corpus_status`, and `submit_grounded_answer`. There are no general tools, including general filesystem, shell, or coding tools. There is no general-knowledge fallback.
+Archivist uses the directory where Archivist was launched as its working directory. The `read`, `bash`, `edit`, and `write` tools are available alongside Archivist's seven corpus tools: `ingest_documents`, `list_documents`, `inspect_document`, `search_corpus`, `read_evidence`, `corpus_status`, and `submit_grounded_answer`. Private application state and sessions remain under `ARCHIVIST_HOME`. These standard tools give the selected model broader local-file access, which is currently accepted for natural-language control. There is no general-knowledge fallback.
 
 ## Offline verification
 

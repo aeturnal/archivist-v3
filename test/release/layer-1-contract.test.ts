@@ -85,6 +85,11 @@ it("documents the Layer 1 install, isolated runtime, and publication boundary", 
 		expect(readme).toContain(command);
 	}
 	for (const document of [readme, layerOne]) {
+		for (const tool of ["read", "bash", "edit", "write"]) {
+			expect(document).toContain(tool);
+		}
+		expect(document).toContain("directory where Archivist was launched");
+		expect(document).toContain("ARCHIVIST_HOME");
 		expect(document).toContain("auth.json");
 		expect(document).toContain("settings.json");
 		expect(document).toContain("openai");
@@ -106,7 +111,6 @@ it("documents the Layer 1 install, isolated runtime, and publication boundary", 
 	expect(readme).toContain("UTF-8 Markdown/text only");
 	expect(readme).toContain("private managed copies");
 	expect(readme).toContain("citation-grounded");
-	expect(readme).toContain("No general filesystem, shell, or coding tools");
 	expect(readme).toContain("No general-knowledge fallback");
 	expect(readme).toContain("docs/layer-1.md");
 });
@@ -146,7 +150,6 @@ it("documents exact Layer 1 limits, operations, recovery, and omissions", async 
 		"read_evidence",
 		"corpus_status",
 		"submit_grounded_answer",
-		"no general tools",
 		"npm test",
 		"npm run e2e",
 		"npm run check",
