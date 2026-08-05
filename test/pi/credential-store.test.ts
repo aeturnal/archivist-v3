@@ -332,10 +332,18 @@ it("delete of a missing provider is a no-op", async () => {
 	});
 });
 
-it("supports Pi login and logout through the credential store", async () => {
+it("supports Pi login and logout through the credential store without model network access", async () => {
 	const layout = await temporaryLayout();
 	const store = IsolatedCredentialStore.load(layout);
-	const models = await ModelRuntime.create({ credentials: store, modelsPath: null });
+	const previousOffline = process.env.PI_OFFLINE;
+	process.env.PI_OFFLINE = "1";
+	let models: ModelRuntime;
+	try {
+		models = await ModelRuntime.create({ credentials: store, modelsPath: null });
+	} finally {
+		if (previousOffline === undefined) delete process.env.PI_OFFLINE;
+		else process.env.PI_OFFLINE = previousOffline;
+	}
 
 	await models.login("openai", "api_key", {
 		prompt: async () => "sk-from-pi-login",
