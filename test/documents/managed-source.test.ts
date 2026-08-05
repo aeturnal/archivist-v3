@@ -378,8 +378,10 @@ it.each(["staged", "final"] as const)(
 	async (state) => {
 		const fixture = await managedReadFixture(state);
 
-		expect((await stat(fixture.documentDir)).mode & 0o777).toBe(0o700);
-		expect((await stat(fixture.entryPath)).mode & 0o777).toBe(0o600);
+		if (process.platform !== "win32") {
+			expect((await stat(fixture.documentDir)).mode & 0o777).toBe(0o700);
+			expect((await stat(fixture.entryPath)).mode & 0o777).toBe(0o600);
+		}
 		expect(Array.from(await readExact(fixture, state))).toEqual(
 			Array.from(Buffer.from("managed")),
 		);
