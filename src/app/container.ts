@@ -19,7 +19,7 @@ import { SearchService } from "../retrieval/search-service.js";
 import { LanceChunkIndex } from "../storage/lance-index.js";
 import { SqliteCorpusRegistry } from "../storage/registry.js";
 import { IsolatedCredentialStore } from "../pi/credential-store.js";
-import { createIsolatedPiSettingsManager } from "../pi/isolated-config.js";
+import { readIsolatedPiSettingsSelection } from "../pi/isolated-config.js";
 import { ProcessTraceStore } from "../trace/trace.js";
 
 export interface ContainerOptions {
@@ -129,11 +129,9 @@ class ComposedArchivistContainer implements ArchivistContainer {
 		let selectedProvider: string | undefined;
 		let selectionState: ConfigurationHealth;
 		try {
-			const settings = await createIsolatedPiSettingsManager(this.layout);
-			const provider = settings.getDefaultProvider();
-			const model = settings.getDefaultModel();
-			if (typeof provider === "string" && typeof model === "string") {
-				selectedProvider = provider;
+			const selection = readIsolatedPiSettingsSelection(this.layout);
+			if (selection !== undefined) {
+				selectedProvider = selection.provider;
 				selectionState = "ready";
 			} else {
 				selectionState = "missing";

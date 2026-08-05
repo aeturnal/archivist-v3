@@ -41,6 +41,22 @@ function privateSettings(layout: ArchivistLayout): PrivateJsonFile {
 	};
 }
 
+export interface IsolatedPiSettingsSelection {
+	readonly provider: string;
+	readonly model: string;
+}
+
+/** Reads the saved selection without taking the settings write lock. */
+export function readIsolatedPiSettingsSelection(
+	layout: ArchivistLayout,
+): IsolatedPiSettingsSelection | undefined {
+	const settings = readPrivateJsonObject(privateSettings(layout));
+	const provider = settings?.defaultProvider;
+	const model = settings?.defaultModel;
+	if (typeof provider !== "string" || typeof model !== "string") return undefined;
+	return { provider, model };
+}
+
 class IsolatedSettingsStorage implements SettingsStorage {
 	constructor(private readonly settingsFile: PrivateJsonFile) {}
 

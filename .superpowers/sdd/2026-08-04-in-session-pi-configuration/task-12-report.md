@@ -25,3 +25,20 @@ Implemented.
 - The existing `--check` formatter currently emits its pre-existing allowlist and does not yet serialize the three new `HealthReport` fields. Task 13 already owns `src/bin/archivist.ts` and its CLI tests; this task intentionally kept its specified scope to the container interface and tests.
 - The test runner emits the repository's existing Node SQLite experimental warnings. They did not cause failures.
 - The harness has no subagent-dispatch tool, so an independent subagent review could not be requested.
+
+## Fix Round 1
+
+### Changes
+- Replaced the health probe's settings-manager construction with `readIsolatedPiSettingsSelection`, a verified private JSON read that never takes the settings write lock.
+- Preserved the existing `ready`, `missing`, and `invalid` redacted health states.
+- Added container and isolated-settings regressions. The isolated test records `mkdirSync` calls and verifies the probe creates neither a lock nor another file.
+
+### Verification
+- `npm test -- test/app/container.test.ts test/pi/isolated-config.test.ts` — 45 passed.
+- `npm run typecheck` — passed.
+- `npm run build` — passed.
+- Denied network: `ARCHIVIST_HOME="$home" sandbox-exec -p '(version 1) (allow default) (deny network*)' node dist/bin/archivist.js --check` — passed.
+- `git diff --check` — passed.
+
+### Concerns
+- The focused tests and build emit the repository's existing Node SQLite experimental warning; no command failed.

@@ -3,6 +3,7 @@ import {
 	lstat,
 	mkdir,
 	readFile,
+	readdir,
 	symlink,
 	writeFile,
 } from "node:fs/promises";
@@ -391,6 +392,34 @@ it("reports missing redacted configuration health without reading ambient creden
 		conversationalCredential: "missing",
 	});
 	expect(JSON.stringify(health)).not.toContain("ambient-secret");
+	await app.dispose();
+});
+
+it("probes ready configuration without creating a settings lock or other files", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(
+		layout.piAuth,
+		JSON.stringify({
+			openai: { type: "api_key", key: "isolated-secret" },
+			"private-provider": { type: "api_key", key: "conversational-secret" },
+		}),
+		{ mode: 0o600 },
+	);
+	await writeFile(
+		layout.piSettings,
+		JSON.stringify({ defaultProvider: "private-provider", defaultModel: "private-model-id" }),
+		{ mode: 0o600 },
+	);
+	const app = await createArchivistContainer({ home: layout.home });
+	const before = await readdir(`${layout.home}/pi`);
+	const health = await app.check();
+
+	expect(health).toMatchObject({
+		embeddingCredential: "ready",
+		conversationalSelection: "ready",
+		conversationalCredential: "ready",
+	});
+	expect(await readdir(`${layout.home}/pi`)).toEqual(before);
 	await app.dispose();
 });
 
