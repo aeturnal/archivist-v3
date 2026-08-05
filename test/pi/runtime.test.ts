@@ -413,7 +413,19 @@ it("opens unconfigured for a partial selection", async () => {
 	}
 });
 
-it("returns the stable unavailable-model error for a complete unavailable restored selection", async () => {
+it("opens unconfigured when a saved provider is not a string", async () => {
+	const app = await appWithCredential();
+	await writeFile(app.layout.piSettings, JSON.stringify({
+		defaultProvider: 7,
+		defaultModel: "gpt-5",
+		defaultThinkingLevel: "medium",
+	}), { mode: 0o600 });
+
+	const runtime = await createArchivistRuntime(app);
+	await runtime.dispose();
+});
+
+it("opens unconfigured when a saved provider and model are unavailable", async () => {
 	const app = await appWithCredential();
 	await writeFile(app.layout.piSettings, JSON.stringify({
 		defaultProvider: "openai",
@@ -421,9 +433,15 @@ it("returns the stable unavailable-model error for a complete unavailable restor
 		defaultThinkingLevel: "medium",
 	}), { mode: 0o600 });
 
-	await expect(createArchivistRuntime(app)).rejects.toMatchObject({
-		code: "ARCHIVIST_PI_MODEL_UNAVAILABLE",
-	});
+	const runtime = await createArchivistRuntime(app);
+	try {
+		expect(runtime.session.model).not.toMatchObject({
+			provider: "openai",
+			id: "not-a-real-model",
+		});
+	} finally {
+		await runtime.dispose();
+	}
 });
 
 async function expectSettingsFailureBeforeRuntime(
@@ -817,7 +835,7 @@ it.each([
 	expect(fixture.session.subscribeCount).toBe(1);
 });
 
-it("rejects missing models and invalid selection strings or thinking levels with stable errors", async () => {
+it("keeps explicit unavailable models and invalid selections strict", async () => {
 	const app = await appWithCredential();
 	await expect(createArchivistRuntime(app, {
 		...selection,
@@ -913,14 +931,19 @@ it("rejects symlinked session files even when their lexical path is under the se
 	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_SESSION_INVALID" });
 });
 
-it("rejects a Pi session whose thinking level was clamped", async () => {
+it("retains Pi's clamped thinking level after passing a valid saved level", async () => {
 	const app = await appWithCredential();
+	await writeFile(app.layout.piSettings, JSON.stringify({
+		defaultProvider: "openai",
+		defaultModel: "gpt-5",
+		defaultThinkingLevel: "medium",
+	}), { mode: 0o600 });
 	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
 	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
 		capturedFactory = factory;
 		return fakeRuntimeFixture().runtime;
 	});
-	await createArchivistRuntime(app, selection);
+	await createArchivistRuntime(app);
 	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
 	const created = fakeRuntimeFixture();
 	Object.defineProperty(created.session, "thinkingLevel", { value: "low" });
@@ -929,12 +952,16 @@ it("rejects a Pi session whose thinking level was clamped", async () => {
 		extensionsResult: {} as never,
 	});
 
-	await expect(capturedFactory({
+	const rebound = await capturedFactory({
 		cwd: app.layout.home,
 		agentDir: dirname(app.layout.piAuth),
 		sessionManager: SessionManager.create(app.layout.home, app.layout.sessionsDir),
-	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_THINKING_UNSUPPORTED" });
-	expect(created.session.dispose).toHaveBeenCalledOnce();
+	});
+	expect(vi.mocked(createAgentSessionFromServices)).toHaveBeenLastCalledWith(
+		expect.objectContaining({ thinkingLevel: "medium" }),
+	);
+	expect(rebound.session.thinkingLevel).toBe("low");
+	expect(created.session.dispose).not.toHaveBeenCalled();
 });
 
 it("keeps the current session usable when runtime resume or import targets an external path", async () => {

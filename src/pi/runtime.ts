@@ -82,6 +82,12 @@ function validSelectionString(value: unknown): value is string {
 	);
 }
 
+function validThinkingLevel(
+	value: unknown,
+): value is RuntimeSelection["thinking"] {
+	return typeof value === "string" && THINKING_LEVELS.has(value);
+}
+
 function validateSelection(
 	selection: unknown,
 ): asserts selection is RuntimeSelection {
@@ -95,10 +101,7 @@ function validateSelection(
 			"The Archivist runtime selection is invalid.",
 		);
 	}
-	if (
-		typeof selection.thinking !== "string" ||
-		!THINKING_LEVELS.has(selection.thinking)
-	) {
+	if (!validThinkingLevel(selection.thinking)) {
 		throw stableError(
 			"ARCHIVIST_PI_THINKING_INVALID",
 			"The Archivist thinking level is invalid.",
@@ -610,21 +613,19 @@ export async function createArchivistRuntime(
 ): Promise<AgentSessionRuntime> {
 	const piDir = dirname(container.layout.piAuth);
 	const settingsManager = await createIsolatedPiSettingsManager(container.layout);
-	const settingsSelection = {
-		provider: settingsManager.getDefaultProvider(),
-		modelId: settingsManager.getDefaultModel(),
-		thinking: settingsManager.getDefaultThinkingLevel(),
-	};
-	const resolvedSelection = selection === undefined
-		? (
-			settingsSelection.provider === undefined ||
-			settingsSelection.modelId === undefined ||
-			settingsSelection.thinking === undefined
-				? undefined
-				: settingsSelection
-		)
-		: selection;
-	if (resolvedSelection !== undefined) validateSelection(resolvedSelection);
+	const savedProvider = settingsManager.getDefaultProvider();
+	const savedModelId = settingsManager.getDefaultModel();
+	const savedThinking = settingsManager.getDefaultThinkingLevel();
+	const savedSelection =
+		typeof savedProvider === "string" && typeof savedModelId === "string"
+			? {
+				provider: savedProvider,
+				modelId: savedModelId,
+				...(validThinkingLevel(savedThinking) ? { thinking: savedThinking } : {}),
+			}
+			: undefined;
+	if (selection !== undefined) validateSelection(selection);
+	const resolvedSelection = selection ?? savedSelection;
 	const credentials = IsolatedCredentialStore.load(container.layout);
 	const models = await readVerifiedModels(container.layout);
 	let snapshot: ModelSnapshot | undefined;
@@ -644,7 +645,7 @@ export async function createArchivistRuntime(
 			resolvedSelection.provider,
 			resolvedSelection.modelId,
 		);
-	if (resolvedSelection !== undefined && model === undefined) {
+	if (selection !== undefined && model === undefined) {
 		throw stableError(
 			"ARCHIVIST_PI_MODEL_UNAVAILABLE",
 			"The selected Archivist model is unavailable.",
@@ -689,25 +690,12 @@ export async function createArchivistRuntime(
 			sessionManager,
 			...(sessionStartEvent === undefined ? {} : { sessionStartEvent }),
 			...(model === undefined ? {} : { model }),
-			...(resolvedSelection === undefined
+			...(model === undefined || resolvedSelection?.thinking === undefined
 				? {}
 				: { thinkingLevel: resolvedSelection.thinking }),
 			tools: [...TOOL_NAMES],
 			customTools,
 		});
-		if (
-			resolvedSelection !== undefined &&
-			created.session.thinkingLevel !== resolvedSelection.thinking
-		) {
-			try {
-				created.session.dispose();
-			} finally {
-				throw stableError(
-					"ARCHIVIST_PI_THINKING_UNSUPPORTED",
-					"The selected Archivist thinking level is unsupported.",
-				);
-			}
-		}
 		coordinator.bind(created.session);
 		return { ...created, services, diagnostics: [] };
 	};
