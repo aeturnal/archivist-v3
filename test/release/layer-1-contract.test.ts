@@ -66,7 +66,7 @@ async function releaseText(): Promise<{ readonly readme: string; readonly layerO
 	return { readme, layerOne };
 }
 
-it("documents the Layer 1 install, isolated runtime, and publication boundary", async () => {
+it("documents the Layer 1 install, isolated runtime, and retrieval boundary", async () => {
 	const { readme, layerOne } = await releaseText();
 
 	for (const command of ["npm install", "npm run build", "npm link", "archivist"]) {
@@ -110,8 +110,9 @@ it("documents the Layer 1 install, isolated runtime, and publication boundary", 
 	expect(readme).toContain("normal or project Pi fallback");
 	expect(readme).toContain("UTF-8 Markdown/text only");
 	expect(readme).toContain("private managed copies");
-	expect(readme).toContain("citation-grounded");
+	expect(readme).toContain("bounded corpus evidence");
 	expect(readme).toContain("No general-knowledge fallback");
+	for (const document of [readme, layerOne]) expect(document).not.toContain("submit_grounded_answer");
 	expect(readme).toContain("docs/layer-1.md");
 });
 
@@ -127,21 +128,23 @@ it("documents exact Layer 1 limits, operations, recovery, and omissions", async 
 		"ARCHIVIST_EMBEDDING_AUTH_REQUIRED",
 		"ARCHIVIST_FINGERPRINT_MISMATCH",
 		"credentials, original paths, managed paths, raw hashes, or evidence text",
-		"one search/run",
+		"three `search_corpus` calls per user message",
+		"one bounded service search per query run",
 		"max 12 candidates",
 		"max 8 complete exact search chunks",
 		"max 8 explicit rereads",
-		"24 total answer claims",
-		"max 4 citations/claim",
-		"one correction",
 		"120-second query deadline excluding user interaction",
 		"no aggregate evidence-character limit",
 		"~1,800-char chunks/~14,400 automatic exposure",
 		"run-scoped evidence",
-		"exact quotes",
-		"application line citations",
+		"query-run and evidence IDs",
+		"normal assistant response",
+		"six corpus tools",
+		"retrieval_complete",
+		"retrieval_error",
+		"retrieval_cancelled",
 		"managed copies",
-		"process-local traces",
+		"process-local retrieval trace",
 		"error/no-evidence distinction",
 		"ingest_documents",
 		"list_documents",
@@ -149,7 +152,6 @@ it("documents exact Layer 1 limits, operations, recovery, and omissions", async 
 		"search_corpus",
 		"read_evidence",
 		"corpus_status",
-		"submit_grounded_answer",
 		"npm test",
 		"npm run e2e",
 		"npm run check",

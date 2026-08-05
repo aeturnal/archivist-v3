@@ -25,22 +25,20 @@ Embeddings need a literal OpenAI API-key credential in the isolated auth file. C
 
 `ARCHIVIST_FINGERPRINT_MISMATCH` means the local registry or index does not match the Layer 1 embedding and chunking fingerprint. Stop indexing and searching, preserve the existing corpus state, and use a compatible corpus or supported future recovery procedure. Layer 1 makes no automatic rebuild or destructive repair claim.
 
-## Query and publication limits
+## Query and retrieval limits
 
-- one search/run;
+- exactly three `search_corpus` calls per user message;
+- one bounded service search per query run;
 - max 12 candidates;
 - max 8 complete exact search chunks;
 - max 8 explicit rereads;
-- 24 total answer claims;
-- max 4 citations/claim;
-- one correction;
 - 120-second query deadline excluding user interaction;
 - no aggregate evidence-character limit;
 - ~1,800-char chunks/~14,400 automatic exposure.
 
-Evidence is run-scoped evidence. Citations use exact quotes, and Archivist computes application line citations. The corpus uses managed copies and process-local traces. A retrieval error is distinct from a successful empty search: this is the error/no-evidence distinction.
+Evidence is run-scoped evidence. Search output visibly contains query-run and evidence IDs. Final prose is a normal assistant response rather than an application-validated publication. The corpus uses managed copies. The three process-local retrieval trace outcomes are `retrieval_complete`, `retrieval_error`, and `retrieval_cancelled`. A retrieval error is distinct from a successful empty search: this is the error/no-evidence distinction.
 
-Archivist uses the directory where Archivist was launched as its working directory. The `read`, `bash`, `edit`, and `write` tools are available alongside Archivist's seven corpus tools: `ingest_documents`, `list_documents`, `inspect_document`, `search_corpus`, `read_evidence`, `corpus_status`, and `submit_grounded_answer`. Private application state and sessions remain under `ARCHIVIST_HOME`. These standard tools give the selected model broader local-file access, which is currently accepted for natural-language control. There is no general-knowledge fallback.
+Archivist uses the directory where Archivist was launched as its working directory. The `read`, `bash`, `edit`, and `write` tools are available alongside Archivist's six corpus tools: `ingest_documents`, `list_documents`, `inspect_document`, `search_corpus`, `read_evidence`, and `corpus_status`. Private application state and sessions remain under `ARCHIVIST_HOME`. These standard tools give the selected model broader local-file access, which is currently accepted for natural-language control. There is no general-knowledge fallback.
 
 ## Offline verification
 
