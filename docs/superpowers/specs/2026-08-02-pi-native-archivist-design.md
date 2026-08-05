@@ -319,7 +319,7 @@ The gate follows these rules:
 - a fourth valid call does not invoke retrieval and returns `ARCHIVIST_SEARCH_LIMIT` with safe used and limit counts;
 - a limit result does not inject advice, a correction, or a follow-up message.
 
-No separate hidden cap exists in this design.
+This specification records the current visible behavior; any change to its disclosure requires its own design.
 
 Each successful or retrieval-error result begins with safe public control data:
 
@@ -518,23 +518,20 @@ Layer 2 is future work. It changes storage and ingestion behavior only. It prese
 
 Layer 2 includes:
 
-- a complete durable document-version lifecycle;
+- persisted lifecycle stages, active-version pointers, cleanup intent, and rebuild-operation state;
 - safe confirmed replacement;
 - `markdown-atomic-v2` chunking;
-- exact cross-store fingerprint enforcement;
-- exact chunk identity and vector verification;
+- fingerprint agreement plus exact chunk identity/count and vector verification before activation;
 - bounded startup recovery;
 - durable idempotent cleanup;
-- expanded `corpus_status` health reporting;
-- a redacted `archivist --status` operation;
-- confirmed `remove_documents`; and
-- confirmed `rebuild_corpus`.
+- readiness reporting through `corpus_status`; and
+- confirmed `remove_documents` and `rebuild_corpus`.
 
 Layer 2 excludes query expansion, ranking changes, answer synthesis, citation repair, grounding review, durable query history, and changes to how a public assistant response completes.
 
 ## 19. Layer 2 durable lifecycle
 
-SQLite remains authoritative. LanceDB and managed source storage remain separate stores, so Layer 2 does not claim a cross-store transaction. It obtains correctness from immutable version identities, durable intent records, exact manifests, atomic SQLite pointer changes, idempotent operations, and bounded recovery.
+SQLite remains authoritative. LanceDB and managed source storage remain separate stores, so Layer 2 does not claim a cross-store transaction. It obtains correctness from immutable version identities, persisted lifecycle stages, active-version pointers, cleanup intent, rebuild-operation state, atomic SQLite pointer changes, idempotent operations, and bounded recovery.
 
 A document version advances through durable stages:
 
@@ -543,19 +540,7 @@ pending -> copied -> chunking -> embedding -> indexed -> ready
      \-------------------------------------------------> failed
 ```
 
-Each transition is persisted only after its stage output is durable. A stage can be retried only when its inputs and prior output identity are sufficient to prove that retry is safe. Otherwise recovery marks the version failed and schedules safe cleanup.
-
-A version manifest records at least:
-
-- document and version identity;
-- normalized and display names;
-- media type and content hash;
-- exact fingerprint;
-- expected chunk count;
-- the exact chunk and row identity set;
-- source coordinates and chunk-content identity;
-- required vector dimensions and normalization policy; and
-- activation and cleanup state.
+Each transition is persisted only after its stage output is durable. Durable records retain enough document and version identity, fingerprint, expected chunk count, and chunk identity information to verify activation and to resume a stage safely or fail it safely. A stage can be retried only when those durable inputs and prior output identity prove retry is safe. Otherwise recovery marks the version failed and schedules safe cleanup.
 
 Only a ready version selected by the document's active-version pointer is searchable.
 
@@ -585,44 +570,29 @@ The chunker name and all parameters are part of the corpus fingerprint. `heading
 
 ## 21. Layer 2 exact integrity verification
 
-Before activation, Layer 2 verifies all stores against the durable manifest.
+Before activation, Layer 2 verifies the durable version records and all relevant stores.
 
 ### 21.1 Fingerprint verification
 
-The profile, registry, version manifest, and LanceDB metadata must contain the same exact fingerprint value and fields. Provider, model, dimensions, normalization, metric, embedding implementation, chunker name, target, overlap, and schema version must all match. A partial or semantically similar match is not accepted.
+The profile, registry, and LanceDB metadata must agree on the exact fingerprint. A partial or semantically similar match is not accepted.
 
 ### 21.2 Identity verification
 
-For the pending version, verification compares exact sets and associations:
-
-- expected and actual chunk counts are equal;
-- every expected row ID and chunk ID exists exactly once;
-- no unexpected row for the version exists;
-- every row has the expected document ID, version ID, chunk ID, source coordinates, text identity, content hash, chunking version, and fingerprint; and
-- the managed source has the expected content identity.
+For the pending version, verification requires the expected and actual chunk counts to be equal and the exact expected chunk and row identities to exist once each, with no unexpected row for that version. The managed source must agree with the persisted version identity.
 
 ### 21.3 Vector verification
 
-Every expected chunk has exactly one vector attached to its row. Its dimensions are exact, every component is finite, and normalization requirements hold. Missing, duplicate, extra, or malformed vector rows fail verification.
+Every expected chunk has exactly one vector attached to its row. Vector dimensions must be exact, every component finite, and the required normalization must hold. Missing, duplicate, extra, or malformed vector rows fail verification.
 
-Verification failure cannot activate the version. It records a stable failure and leaves the prior active version unchanged.
+Verification failure cannot activate the version. It records a stable public failure code and leaves the prior active version unchanged.
 
 ## 22. Layer 2 safe replacement
 
-Replacement requires explicit confirmation. It follows this order:
+Replacement requires explicit confirmation. The old active-ready version remains searchable while a new immutable version is built and verified. Only after verification succeeds may one SQLite transaction mark the replacement ready, switch the active-version pointer, and record durable cleanup intent for the superseded version.
 
-1. identify the active logical document by normalized replacement key;
-2. keep the old active-ready version searchable;
-3. create a new immutable version and managed source;
-4. chunk, embed, index, and verify the new version completely;
-5. finalize the new managed source;
-6. in one SQLite transaction, mark the new version ready, change the active-version pointer, and create a durable cleanup task for the superseded version;
-7. after commit, make the cleanup worker delete superseded LanceDB rows and managed source data idempotently; and
-8. remove superseded version metadata only after cleanup is verified complete.
+A crash before that activation transaction leaves the old version active. A crash after it leaves the new version active with cleanup that recovery can finish. Search never intentionally sees a half-built version.
 
-A crash before the activation transaction leaves the old version active. A crash after it leaves the new version active and a durable cleanup task that startup recovery can finish. Search never intentionally sees a half-built version.
-
-The superseded version exists only as temporary cleanup state. Layer 2 provides no rollback command and retains no version history after cleanup succeeds.
+The superseded version exists only as temporary cleanup state. Cleanup deletes its vector rows, managed source data, and eligible metadata idempotently after activation. Layer 2 provides no rollback command and retains no version history after cleanup succeeds.
 
 ## 23. Layer 2 durable removal and cleanup
 
@@ -654,41 +624,17 @@ There is:
 
 Inspection, redacted status, confirmed removal, and confirmed rebuild remain available while blocked.
 
-`rebuild_corpus` is the second new corpus tool. After explicit confirmation, it records a durable rebuild operation before changing index state, reads only authoritative managed sources, replaces the incompatible vector rows with verified `markdown-atomic-v2` rows, and updates the profile, registry, and LanceDB fingerprint only after every active document verifies successfully. Search remains blocked throughout the operation. If rebuilding fails or is interrupted, the authoritative managed sources remain available, health remains blocked, and a later explicitly confirmed rebuild can restart the work. Startup never resumes this destructive operation automatically.
+`rebuild_corpus` is the second new corpus tool. After explicit confirmation, it records durable rebuild-operation state before changing index target data, reads only authoritative managed sources, and permits search only after the rebuilt corpus verifies successfully. Search remains blocked throughout the operation. If rebuilding fails or is interrupted, the authoritative managed sources remain available and the corpus stays blocked until a fresh explicit confirmation starts another rebuild. Startup never resumes or continues a rebuild operation that changes index target data.
 
 ## 25. Layer 2 bounded startup recovery
 
-Startup performs a fixed, configured amount of recovery work and never scans or mutates without bounds. It:
+Startup performs a bounded amount of recovery work and never scans or mutates without bounds. It validates storage and fingerprint agreement, identifies a bounded batch of incomplete lifecycle and cleanup work, resumes only work whose durable identities prove that it is safe, and otherwise fails a never-active version and records cleanup.
 
-1. validates path containment and configuration;
-2. opens and checks SQLite, LanceDB, profile, and managed-source storage;
-3. compares the exact cross-store fingerprint;
-4. identifies a bounded batch of incomplete versions and cleanup tasks;
-5. resumes only idempotent stages whose durable inputs and identities are complete;
-6. otherwise marks an incomplete never-active version failed and records cleanup;
-7. completes a bounded batch of post-activation replacement, removal, or rebuild cleanup;
-8. verifies active-ready manifests and row identities; and
-9. reports remaining work or blocking integrity failures.
-
-Startup never performs an implicit migration, broad destructive cleanup, or rebuild. Recovery uncertainty blocks affected search rather than returning unverified candidates. Work left after the startup bound remains durable and visible through health reporting.
+Startup may resume durable cleanup created by completed activation or removal. It cannot resume or continue a rebuild operation that changes index target data. A failed or interrupted rebuild remains blocked until a fresh explicit confirmation starts another rebuild. Startup never performs an implicit migration, broad destructive cleanup, or rebuild. Recovery uncertainty blocks affected search rather than returning unverified candidates. Work left after the startup bound remains durable and visible through health reporting.
 
 ## 26. Layer 2 status and administration surface
 
-Layer 2 expands the existing `corpus_status` tool to report safe health information for:
-
-- profile and fingerprint agreement;
-- current chunking version;
-- registry and LanceDB availability;
-- active-ready document and version counts;
-- incomplete or failed version counts;
-- pending cleanup counts;
-- blocked legacy-corpus state;
-- rebuild requirement or progress; and
-- stable public error codes.
-
-It reports counts and state, not paths, hashes, vectors, evidence text, credentials, private database identities, or exception text.
-
-Layer 2 also adds `archivist --status`, a redacted non-interactive administrative health operation. It does not start a conversation or make a conversational provider request. It follows the same redaction boundary as `corpus_status` and exits nonzero for blocked or unhealthy state.
+Layer 2 expands the existing `corpus_status` tool to report only a readiness value of `ready`, `blocked`, or `recovering`; safe counts needed to explain outstanding work; and stable public codes. It does not report paths, hashes, vectors, evidence text, credentials, private database identities, or exception text.
 
 Layer 2 adds only these corpus tools:
 
@@ -853,14 +799,14 @@ Layer 2 adds focused tests for:
 - safe replacement failure before activation;
 - atomic active-pointer switch plus durable cleanup intent;
 - restart before and after activation;
-- idempotent source, vector, metadata, removal, and rebuild cleanup;
-- bounded recovery with work remaining;
+- idempotent source, vector, metadata, and removal cleanup;
+- bounded recovery with work remaining, including resumable cleanup after completed activation or removal;
 - blocked `heading-v1` search and indexing;
 - no implicit migration or automatic rebuild;
-- failed rebuild preserving authoritative managed sources while corpus health remains blocked;
-- successful confirmed rebuild and cleanup of incompatible vector rows;
+- interrupted rebuild remains blocked and cannot continue at startup without fresh confirmation;
+- successful confirmed rebuild;
 - confirmed removal and cancellation before confirmation;
-- redacted `corpus_status` and `archivist --status` output;
+- `corpus_status` readiness, safe-count, stable-code, and redaction behavior;
 - exactly twelve Layer 2 active tools; and
 - no change to the current public query, evidence, redaction, or trace contracts.
 
@@ -899,7 +845,7 @@ Real-provider connectivity or evaluation is explicit and opt-in because it trans
 - bounded startup recovery;
 - durable idempotent cleanup;
 - blocked legacy corpus until confirmed successful rebuild;
-- expanded corpus health and redacted CLI status;
+- corpus readiness reporting;
 - confirmed removal and rebuild tools; and
 - unchanged query contract.
 
@@ -957,8 +903,8 @@ Layer 2 is accepted only when:
 6. confirmed removal is durable and cannot expose inactive rows through search;
 7. any existing `heading-v1` corpus is blocked until an explicit confirmed rebuild succeeds;
 8. there is no compatibility mode, implicit migration, automatic destructive rebuild, or mixed-fingerprint search;
-9. failed rebuild preserves authoritative managed sources, leaves health blocked, and requires a later explicitly confirmed retry;
-10. `corpus_status` and `archivist --status` report useful health with required redaction;
+9. failed or interrupted rebuild preserves authoritative managed sources, leaves the corpus blocked, and cannot continue at startup; a fresh explicit confirmation is required to start another rebuild;
+10. `corpus_status` reports only `ready`, `blocked`, or `recovering`, safe counts needed to explain outstanding work, and stable public codes with required redaction;
 11. the only new corpus tools are `remove_documents` and `rebuild_corpus`, producing eight corpus tools and twelve tools total; and
 12. Layer 1's public query, evidence, failure, redaction, and trace contracts remain unchanged.
 
