@@ -2,6 +2,8 @@ import { dirname } from "node:path";
 import type { ArchivistLayout } from "../config/layout.js";
 import {
 	readPrivateJsonObject,
+	replacePrivateJsonObject,
+	withPrivateLock,
 	type PrivateJsonFile,
 } from "./private-json.js";
 
@@ -108,24 +110,71 @@ function validateCredential(value: unknown): IsolatedCredential {
 	return copyAndFreeze(value) as IsolatedCredential;
 }
 
+function loadCredentials(authFile: PrivateJsonFile): Map<string, IsolatedCredential> {
+	const auth = readPrivateJsonObject(authFile) ?? {};
+	const credentials = new Map<string, IsolatedCredential>();
+	for (const [providerId, credential] of Object.entries(auth)) {
+		requireProviderId(providerId);
+		credentials.set(providerId, validateCredential(credential));
+	}
+	return credentials;
+}
+
 export class IsolatedCredentialStore {
 	private constructor(
-		private readonly credentials: ReadonlyMap<string, IsolatedCredential>,
+		private readonly authFile: PrivateJsonFile,
+		private credentials: ReadonlyMap<string, IsolatedCredential>,
 	) {}
 
 	static load(layout: ArchivistLayout): IsolatedCredentialStore {
-		const auth = readPrivateJsonObject(privateAuth(layout)) ?? {};
-		const credentials = new Map<string, IsolatedCredential>();
-		for (const [providerId, credential] of Object.entries(auth)) {
-			requireProviderId(providerId);
-			credentials.set(providerId, validateCredential(credential));
-		}
-		return new IsolatedCredentialStore(credentials);
+		const authFile = privateAuth(layout);
+		return new IsolatedCredentialStore(authFile, loadCredentials(authFile));
 	}
 
 	async read(providerId: string): Promise<IsolatedCredential | undefined> {
 		requireProviderId(providerId);
 		return this.credentials.get(providerId);
+	}
+
+	private async mutate<T>(
+		providerId: string,
+		fn: (
+			current: IsolatedCredential | undefined,
+			credentials: Map<string, IsolatedCredential>,
+		) => Promise<{ readonly changed: boolean; readonly result: T }>,
+	): Promise<T> {
+		requireProviderId(providerId);
+		return withPrivateLock(this.authFile, async () => {
+			const credentials = loadCredentials(this.authFile);
+			const mutation = await fn(credentials.get(providerId), credentials);
+			if (mutation.changed) {
+				replacePrivateJsonObject(this.authFile, Object.fromEntries(credentials));
+			}
+			this.credentials = credentials;
+			return mutation.result;
+		});
+	}
+
+	async modify(
+		providerId: string,
+		fn: (current: IsolatedCredential | undefined) => Promise<IsolatedCredential | undefined>,
+	): Promise<IsolatedCredential | undefined> {
+		return this.mutate(providerId, async (current, credentials) => {
+			const returned = await fn(current);
+			if (returned === undefined) return { changed: false, result: current };
+
+			const next = validateCredential(returned);
+			credentials.set(providerId, next);
+			return { changed: true, result: next };
+		});
+	}
+
+	async delete(providerId: string): Promise<void> {
+		await this.mutate(providerId, async (current, credentials) => {
+			if (current === undefined) return { changed: false, result: undefined };
+			credentials.delete(providerId);
+			return { changed: true, result: undefined };
+		});
 	}
 
 	async list(): Promise<readonly CredentialInfo[]> {

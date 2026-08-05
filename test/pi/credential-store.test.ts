@@ -1,4 +1,5 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import { IsolatedCredentialStore } from "../../src/pi/credential-store.js";
 import { temporaryLayout } from "../helpers.js";
@@ -136,6 +137,283 @@ it("keeps command, interpolated, and empty API keys stored but unusable", async 
 	await expect(store.hasUsableCredential("interpolated")).resolves.toBe(false);
 	await expect(store.hasUsableCredential("empty")).resolves.toBe(false);
 	await expect(store.hasUsableCredential("configured")).resolves.toBe(false);
+});
+
+it("modify creates and durably persists a first credential", async () => {
+	const layout = await temporaryLayout();
+	const store = IsolatedCredentialStore.load(layout);
+
+	await expect(store.modify("openai", async () => ({
+		type: "api_key",
+		key: "sk-created",
+	}))).resolves.toEqual({ type: "api_key", key: "sk-created" });
+	await expect(store.read("openai")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-created",
+	});
+	await expect(IsolatedCredentialStore.load(layout).read("openai")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-created",
+	});
+});
+
+it("modify replaces only the same provider", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.piAuth, JSON.stringify({
+		openai: { type: "api_key", key: "sk-before" },
+		anthropic: { type: "api_key", key: "sk-anthropic" },
+	}), { mode: 0o600 });
+	const store = IsolatedCredentialStore.load(layout);
+
+	await store.modify("openai", async () => ({ type: "api_key", key: "sk-after" }));
+
+	await expect(store.read("openai")).resolves.toEqual({ type: "api_key", key: "sk-after" });
+	await expect(store.read("anthropic")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-anthropic",
+	});
+	await expect(IsolatedCredentialStore.load(layout).read("openai")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-after",
+	});
+});
+
+it("modify reloads disk so stale store instances preserve other providers", async () => {
+	const layout = await temporaryLayout();
+	const firstStore = IsolatedCredentialStore.load(layout);
+	const staleStore = IsolatedCredentialStore.load(layout);
+
+	await firstStore.modify("openai", async () => ({
+		type: "api_key",
+		key: "sk-openai",
+	}));
+	await staleStore.modify("openai-codex", async () => ({
+		type: "oauth",
+		access: "access-codex",
+		refresh: "refresh-codex",
+		expires: 1_800_000_000_000,
+	}));
+
+	const reloaded = IsolatedCredentialStore.load(layout);
+	await expect(reloaded.read("openai")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-openai",
+	});
+	await expect(reloaded.read("openai-codex")).resolves.toEqual({
+		type: "oauth",
+		access: "access-codex",
+		refresh: "refresh-codex",
+		expires: 1_800_000_000_000,
+	});
+});
+
+it("modify callback receives the current credential", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.piAuth, JSON.stringify({
+		openai: { type: "api_key", key: "sk-current" },
+	}), { mode: 0o600 });
+	const store = IsolatedCredentialStore.load(layout);
+	let observed: unknown;
+
+	await store.modify("openai", async (current) => {
+		observed = current;
+		return { type: "api_key", key: "sk-next" };
+	});
+
+	expect(observed).toEqual({ type: "api_key", key: "sk-current" });
+});
+
+it("modify returning undefined preserves the current credential", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.piAuth, JSON.stringify({
+		openai: { type: "api_key", key: "sk-current" },
+	}), { mode: 0o600 });
+	const store = IsolatedCredentialStore.load(layout);
+	const before = await readFile(layout.piAuth, "utf8");
+
+	await expect(store.modify("openai", async () => undefined)).resolves.toEqual({
+		type: "api_key",
+		key: "sk-current",
+	});
+
+	await expect(readFile(layout.piAuth, "utf8")).resolves.toBe(before);
+	await expect(store.read("openai")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-current",
+	});
+});
+
+it("modify rejects an invalid returned credential without changing state", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.piAuth, JSON.stringify({
+		openai: { type: "api_key", key: "sk-current" },
+	}), { mode: 0o600 });
+	const store = IsolatedCredentialStore.load(layout);
+	const before = await readFile(layout.piAuth, "utf8");
+
+	await expect(store.modify("openai", async () => ({
+		type: "api_key",
+		key: 42,
+	} as never))).rejects.toMatchObject({ code: "ARCHIVIST_PI_AUTH_INVALID" });
+
+	await expect(readFile(layout.piAuth, "utf8")).resolves.toBe(before);
+	await expect(store.read("openai")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-current",
+	});
+});
+
+it("modify persistence failure preserves disk and memory", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.piAuth, JSON.stringify({
+		openai: { type: "api_key", key: "sk-current" },
+	}), { mode: 0o600 });
+	const store = IsolatedCredentialStore.load(layout);
+	const before = await readFile(layout.piAuth, "utf8");
+
+	await expect(store.modify("openai", async () => ({
+		type: "oauth",
+		access: "access-next",
+		refresh: "refresh-next",
+		expires: 1_800_000_000_000,
+		oversized: "x".repeat(64 * 1024),
+	}))).rejects.toMatchObject({ code: "ARCHIVIST_PI_AUTH_INVALID" });
+
+	await expect(readFile(layout.piAuth, "utf8")).resolves.toBe(before);
+	await expect(store.read("openai")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-current",
+	});
+});
+
+it("delete removes openai-codex without changing openai", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.piAuth, JSON.stringify({
+		openai: { type: "api_key", key: "sk-openai" },
+		"openai-codex": {
+			type: "oauth",
+			access: "access-codex",
+			refresh: "refresh-codex",
+			expires: 1_800_000_000_000,
+			accountId: "acct_codex",
+		},
+	}), { mode: 0o600 });
+	const store = IsolatedCredentialStore.load(layout);
+
+	await store.delete("openai-codex");
+
+	await expect(store.read("openai-codex")).resolves.toBeUndefined();
+	await expect(store.read("openai")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-openai",
+	});
+	const reloaded = IsolatedCredentialStore.load(layout);
+	await expect(reloaded.read("openai-codex")).resolves.toBeUndefined();
+	await expect(reloaded.read("openai")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-openai",
+	});
+});
+
+it("delete of a missing provider is a no-op", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.piAuth, JSON.stringify({
+		openai: { type: "api_key", key: "sk-openai" },
+	}), { mode: 0o600 });
+	const store = IsolatedCredentialStore.load(layout);
+	const before = await readFile(layout.piAuth, "utf8");
+
+	await expect(store.delete("openai-codex")).resolves.toBeUndefined();
+
+	await expect(readFile(layout.piAuth, "utf8")).resolves.toBe(before);
+	await expect(store.read("openai")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-openai",
+	});
+});
+
+it("supports Pi login and logout through the credential store", async () => {
+	const layout = await temporaryLayout();
+	const store = IsolatedCredentialStore.load(layout);
+	const models = await ModelRuntime.create({ credentials: store, modelsPath: null });
+
+	await models.login("openai", "api_key", {
+		prompt: async () => "sk-from-pi-login",
+		notify: () => {},
+	});
+	await expect(store.read("openai")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-from-pi-login",
+	});
+
+	await models.logout("openai");
+	await expect(store.read("openai")).resolves.toBeUndefined();
+});
+
+it("serializes same-provider OAuth refresh modifications", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.piAuth, JSON.stringify({
+		openai: { type: "api_key", key: "sk-openai" },
+		"openai-codex": {
+			type: "oauth",
+			access: "access-initial",
+			refresh: "refresh-initial",
+			expires: 1_700_000_000_000,
+		},
+	}), { mode: 0o600 });
+	const store = IsolatedCredentialStore.load(layout);
+	let releaseFirst!: () => void;
+	const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve; });
+	let announceFirst!: () => void;
+	const firstEntered = new Promise<void>((resolve) => { announceFirst = resolve; });
+	let secondObserved: unknown;
+
+	const first = store.modify("openai-codex", async () => {
+		announceFirst();
+		await firstHeld;
+		return {
+			type: "oauth",
+			access: "access-first",
+			refresh: "refresh-first",
+			expires: 1_800_000_000_000,
+		};
+	});
+	await firstEntered;
+	const second = store.modify("openai-codex", async (current) => {
+		secondObserved = current;
+		return {
+			type: "oauth",
+			access: "access-second",
+			refresh: "refresh-second",
+			expires: 1_900_000_000_000,
+		};
+	});
+	await Promise.resolve();
+	expect(secondObserved).toBeUndefined();
+
+	releaseFirst();
+	await Promise.all([first, second]);
+
+	expect(secondObserved).toEqual({
+		type: "oauth",
+		access: "access-first",
+		refresh: "refresh-first",
+		expires: 1_800_000_000_000,
+	});
+	await expect(store.read("openai-codex")).resolves.toEqual({
+		type: "oauth",
+		access: "access-second",
+		refresh: "refresh-second",
+		expires: 1_900_000_000_000,
+	});
+	await expect(store.read("openai")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-openai",
+	});
+	await expect(IsolatedCredentialStore.load(layout).read("openai")).resolves.toEqual({
+		type: "api_key",
+		key: "sk-openai",
+	});
 });
 
 it("preserves and freezes OAuth extensions and provider-scoped environment fields", async () => {
