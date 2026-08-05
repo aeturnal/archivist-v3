@@ -278,23 +278,45 @@ async function disposeModelSnapshot(snapshot: ModelSnapshot): Promise<void> {
 	await rmdir(snapshot.directory).catch(() => {});
 }
 
-function installModelSnapshotCleanup(
+async function flushSettings(settingsManager: SettingsManager): Promise<void> {
+	try {
+		await settingsManager.flush();
+		if (settingsManager.drainErrors().length > 0) {
+			throw new Error("Pi settings persistence failed.");
+		}
+	} catch {
+		throw stableError(
+			"ARCHIVIST_PI_SETTINGS_INVALID",
+			"The isolated Pi settings are invalid.",
+		);
+	}
+}
+
+function installRuntimeDisposal(
 	runtime: AgentSessionRuntime,
+	settingsManager: SettingsManager,
 	snapshot: ModelSnapshot | undefined,
 ): void {
-	if (snapshot === undefined) return;
 	const dispose = runtime.dispose.bind(runtime);
 	let disposal: Promise<void> | undefined;
 	runtime.dispose = () => {
 		if (disposal === undefined) {
 			disposal = (async () => {
+				let piError: unknown;
+				let settingsError: unknown;
 				try {
 					await dispose();
 				} catch (error) {
-					await disposeModelSnapshot(snapshot);
-					throw error;
+					piError = error;
 				}
-				await disposeModelSnapshot(snapshot);
+				try {
+					await flushSettings(settingsManager);
+				} catch (error) {
+					settingsError = error;
+				}
+				if (snapshot !== undefined) await disposeModelSnapshot(snapshot);
+				if (piError !== undefined) throw piError;
+				if (settingsError !== undefined) throw settingsError;
 			})();
 		}
 		return disposal;
@@ -443,6 +465,7 @@ class ArchivistCoordinator {
 		private readonly container: ArchivistContainer,
 		private readonly searchGate: SearchTurnGate,
 		private readonly credentials: IsolatedCredentialStore,
+		private readonly settingsManager: SettingsManager,
 	) {}
 
 	bind(session: AgentSession): void {
@@ -458,7 +481,7 @@ class ArchivistCoordinator {
 		this.pending = new Set<Promise<void>>();
 		this.searchGate.reset();
 		this.session = session;
-		installPromptGuard(session, this.credentials);
+		installPromptGuard(session, this.credentials, this.settingsManager);
 		this.unsubscribe = session.subscribe((event) => this.observe(event));
 	}
 
@@ -614,12 +637,14 @@ const promptGuards = new WeakSet<AgentSession>();
 function installPromptGuard(
 	session: AgentSession,
 	credentials: IsolatedCredentialStore,
+	settingsManager: SettingsManager,
 ): void {
 	if (promptGuards.has(session)) return;
 	promptGuards.add(session);
 	const prompt = session.prompt.bind(session);
 	session.prompt = async (text, options) => {
 		if (text.startsWith("/")) return prompt(text, options);
+		await flushSettings(settingsManager);
 		const model = session.model;
 		if (model === undefined || !await credentials.hasUsableCredential(model.provider)) {
 			options?.preflightResult?.(false);
@@ -679,7 +704,12 @@ export async function createArchivistRuntime(
 	const resourceLoader = await createArchivistResourceLoader(BUNDLED_POLICY_ID);
 	const searchGate = new SearchTurnGate();
 	const customTools = [...createArchivistTools(container, searchGate)];
-	const coordinator = new ArchivistCoordinator(container, searchGate, credentials);
+	const coordinator = new ArchivistCoordinator(
+		container,
+		searchGate,
+		credentials,
+		settingsManager,
+	);
 	const services: AgentSessionServices = {
 		cwd: container.layout.home,
 		agentDir: piDir,
@@ -735,7 +765,7 @@ export async function createArchivistRuntime(
 	});
 	coordinator.bind(runtime.session);
 	installSessionBoundary(runtime, container.layout);
-		installModelSnapshotCleanup(runtime, snapshot);
+		installRuntimeDisposal(runtime, settingsManager, snapshot);
 		coordinators.set(runtime, coordinator);
 		return runtime;
 	} catch (error) {

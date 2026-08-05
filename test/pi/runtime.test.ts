@@ -402,6 +402,110 @@ it("restores a complete built-in provider, model, and thinking selection", async
 	}
 });
 
+it("persists model selection before disposal and changes the current session immediately", async () => {
+	const app = await appWithCredential();
+	const runtime = await createArchivistRuntime(app, selection);
+	const selected = runtime.services.modelRuntime.getModel("openai", "gpt-5.5");
+	if (selected === undefined) throw new Error("Expected a second authenticated model.");
+	try {
+		await runtime.session.setModel(selected);
+		expect(runtime.session.model).toMatchObject({ provider: "openai", id: "gpt-5.5" });
+	} finally {
+		await runtime.dispose();
+	}
+
+	const restored = await createArchivistRuntime(app);
+	try {
+		expect(restored.session.model).toMatchObject({ provider: "openai", id: "gpt-5.5" });
+		expect(restored.services.settingsManager.getDefaultProvider()).toBe("openai");
+		expect(restored.services.settingsManager.getDefaultModel()).toBe("gpt-5.5");
+	} finally {
+		await restored.dispose();
+	}
+});
+
+it("persists thinking selection before disposal and changes the current session immediately", async () => {
+	const app = await appWithCredential();
+	const runtime = await createArchivistRuntime(app, selection);
+	try {
+		runtime.session.setThinkingLevel("low");
+		expect(runtime.session.thinkingLevel).toBe("low");
+	} finally {
+		await runtime.dispose();
+	}
+
+	const restored = await createArchivistRuntime(app);
+	try {
+		expect(restored.session.thinkingLevel).toBe("low");
+		expect(restored.services.settingsManager.getDefaultThinkingLevel()).toBe("low");
+	} finally {
+		await restored.dispose();
+	}
+});
+
+it("reports settings failure before provider use on the next ordinary prompt", async () => {
+	const app = await appWithCredential();
+	const runtime = await createArchivistRuntime(app, selection);
+	const settings = runtime.services.settingsManager;
+	vi.spyOn(settings, "flush").mockResolvedValue();
+	vi.spyOn(settings, "drainErrors").mockReturnValueOnce([{
+		scope: "global",
+		error: new Error("private write failure"),
+	}]);
+
+	try {
+		await expect(runtime.session.prompt("ordinary question"))
+			.rejects.toMatchObject({ code: "ARCHIVIST_PI_SETTINGS_INVALID" });
+	} finally {
+		await runtime.dispose();
+	}
+});
+
+it("reports settings failure during disposal while still cleaning snapshots and sharing concurrent callers", async () => {
+	const app = await appWithCredential();
+	await writeFile(app.layout.piModels, '{"providers":{}}', { mode: 0o600 });
+	const runtime = await createArchivistRuntime(app, selection);
+	const settings = runtime.services.settingsManager;
+	vi.spyOn(settings, "flush").mockResolvedValue();
+	vi.spyOn(settings, "drainErrors").mockReturnValueOnce([{
+		scope: "global",
+		error: new Error("private write failure"),
+	}]);
+
+	const first = runtime.dispose();
+	const second = runtime.dispose();
+	await expect(first).rejects.toMatchObject({ code: "ARCHIVIST_PI_SETTINGS_INVALID" });
+	await expect(second).rejects.toMatchObject({ code: "ARCHIVIST_PI_SETTINGS_INVALID" });
+	expect(second).toBe(first);
+});
+
+it("keeps Pi disposal failure primary while draining settings errors and cleaning the model snapshot", async () => {
+	const app = await appWithCredential();
+	await writeFile(app.layout.piModels, '{"providers":{}}', { mode: 0o600 });
+	let modelsPath: string | null | undefined;
+	const originalCreate = ModelRuntime.create.bind(ModelRuntime);
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
+		modelsPath = options?.modelsPath;
+		return originalCreate(options);
+	});
+	const primary = Object.assign(new Error("Pi disposal failed"), {
+		code: "ARCHIVIST_PI_DISPOSAL_FAILED",
+	});
+	vi.spyOn(AgentSessionRuntime.prototype, "dispose").mockRejectedValueOnce(primary);
+	const runtime = await createArchivistRuntime(app, selection);
+	const settings = runtime.services.settingsManager;
+	vi.spyOn(settings, "flush").mockResolvedValue();
+	vi.spyOn(settings, "drainErrors").mockReturnValueOnce([{
+		scope: "global",
+		error: new Error("private write failure"),
+	}]);
+
+	await expect(runtime.dispose()).rejects.toBe(primary);
+	if (modelsPath === null || modelsPath === undefined) throw new Error("Expected snapshot path.");
+	await expect(lstat(modelsPath)).rejects.toMatchObject({ code: "ENOENT" });
+	await expect(lstat(dirname(modelsPath))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("opens unconfigured for a partial selection", async () => {
 	const app = await appWithCredential();
 	await writeFile(app.layout.piSettings, JSON.stringify({
@@ -1017,7 +1121,9 @@ it("keeps the replacement prompt guard independent from pending old-session auth
 	const hasUsableCredential = vi.spyOn(credentials, "hasUsableCredential")
 		.mockImplementationOnce(async () => oldAuthorization.promise);
 	const oldPrompt = (fixture.session as unknown as AgentSession).prompt("old pending prompt");
-	expect(hasUsableCredential).toHaveBeenCalledExactlyOnceWith("openai");
+	await vi.waitFor(() => {
+		expect(hasUsableCredential).toHaveBeenCalledExactlyOnceWith("openai");
+	});
 
 	const replacement = new FakeSession();
 	vi.mocked(createAgentSessionFromServices).mockResolvedValueOnce({
