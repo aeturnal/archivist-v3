@@ -1,8 +1,8 @@
 import { Value } from "typebox/value";
 import {
-	AnswerStatusSchema,
+	ProcessTraceStatusSchema,
 	TraceEventSchema,
-	type AnswerStatus,
+	type ProcessTraceStatus,
 	type QueryRunId,
 	type StableError,
 	type TraceEvent,
@@ -10,13 +10,13 @@ import {
 
 export interface ProcessTrace {
 	readonly queryRunId: QueryRunId;
-	readonly status?: AnswerStatus;
+	readonly status?: ProcessTraceStatus;
 	readonly events: readonly TraceEvent[];
 }
 
 interface TraceState {
 	question?: string;
-	status?: AnswerStatus;
+	status?: ProcessTraceStatus;
 	readonly events: TraceEvent[];
 }
 
@@ -38,6 +38,7 @@ const safeEventTypes = new Set([
 	"answer_completed",
 	"query_completed",
 	"query_failed",
+	"query_cancelled",
 	"final_status",
 ]);
 
@@ -117,11 +118,11 @@ export class ProcessTraceStore {
 		};
 	}
 
-	finish(queryRunId: QueryRunId, status: AnswerStatus, input: unknown): void {
+	finish(queryRunId: QueryRunId, status: ProcessTraceStatus, input: unknown): void {
 		if (this.#traces.get(queryRunId)?.status !== undefined) {
 			throw stableError("ARCHIVIST_TRACE_FINISHED", "The trace is already finished.");
 		}
-		if (!Value.Check(AnswerStatusSchema, status)) {
+		if (!Value.Check(ProcessTraceStatusSchema, status)) {
 			throw stableError(
 				"ARCHIVIST_TRACE_STATUS_INVALID",
 				"The trace status is not recognized.",

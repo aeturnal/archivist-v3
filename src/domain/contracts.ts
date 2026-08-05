@@ -201,6 +201,19 @@ export const AnswerStatusSchema = Type.Union([
 ]);
 export type AnswerStatus = Static<typeof AnswerStatusSchema>;
 
+export const QueryTraceStatusSchema = Type.Union([
+	Type.Literal("retrieval_complete"),
+	Type.Literal("retrieval_error"),
+	Type.Literal("retrieval_cancelled"),
+]);
+export type QueryTraceStatus = Static<typeof QueryTraceStatusSchema>;
+
+export const ProcessTraceStatusSchema = Type.Union([
+	AnswerStatusSchema,
+	QueryTraceStatusSchema,
+]);
+export type ProcessTraceStatus = Static<typeof ProcessTraceStatusSchema>;
+
 export const CitationSchema = Type.Object(
 	{
 		evidenceId: EvidenceIdSchema,

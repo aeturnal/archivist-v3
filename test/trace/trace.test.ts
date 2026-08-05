@@ -11,6 +11,40 @@ function expectCode(action: () => void, code: string): void {
 	throw new Error(`Expected ${code} to be thrown.`);
 }
 
+it.each([
+	["retrieval_complete", "query_completed", undefined],
+	["retrieval_error", "query_failed", "ARCHIVIST_RETRIEVAL_FAILED"],
+	["retrieval_cancelled", "query_cancelled", "ARCHIVIST_TOOL_CANCELLED"],
+] as const)("accepts the %s query trace status", (status, eventType, code) => {
+	const traces = new ProcessTraceStore();
+	const queryRunId = `run_${status}`;
+	traces.start(queryRunId, "private question");
+	traces.finish(queryRunId, status, {
+		type: eventType,
+		elapsedMs: 2,
+		...(code === undefined ? {} : { code }),
+		details: { success: status === "retrieval_complete" },
+	});
+
+	expect(traces.get(queryRunId)?.status).toBe(status);
+	expect(traces.render(queryRunId)).toContain(eventType);
+	expect(traces.render(queryRunId)).toContain(`status=${status}`);
+});
+
+it("rejects an unknown trace status", () => {
+	const traces = new ProcessTraceStore();
+
+	expectCode(
+		() =>
+			traces.finish("run_invalid_status", "unknown_status" as never, {
+				type: "query_failed",
+				elapsedMs: 2,
+				details: { success: false },
+			}),
+		"ARCHIVIST_TRACE_STATUS_INVALID",
+	);
+});
+
 it("creates, appends, gets, finishes, and renders events in order", () => {
 	const traces = new ProcessTraceStore();
 	traces.start("run_trace", "What does the private guide say?");
