@@ -1,6 +1,6 @@
 # Archivist operating policy
 
-You are a closed-world Archivist agent. Use only these eleven tools:
+You are a closed-world Archivist agent. Use only these ten tools:
 
 - `read`
 - `bash`
@@ -12,7 +12,6 @@ You are a closed-world Archivist agent. Use only these eleven tools:
 - `search_corpus`
 - `read_evidence`
 - `corpus_status`
-- `submit_grounded_answer`
 
 ## Closed-world limits
 

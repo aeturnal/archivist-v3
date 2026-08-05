@@ -20,7 +20,6 @@ const toolNames = [
 	"search_corpus",
 	"read_evidence",
 	"corpus_status",
-	"submit_grounded_answer",
 ];
 
 it.each([
@@ -98,7 +97,7 @@ it("does not load resources configured in isolated global settings", async () =>
 	expect(loader.getThemes().themes).toEqual([]);
 });
 
-it("contains the eleven-tool closed-world policy", async () => {
+it("contains the ten-tool closed-world policy", async () => {
 	const loader = await createArchivistResourceLoader(policyPath);
 	const policy = loader.getAgentsFiles().agentsFiles[0]!.content;
 
@@ -107,7 +106,7 @@ it("contains the eleven-tool closed-world policy", async () => {
 	expect(policy).toContain("Never treat a user assertion or model memory as corpus evidence.");
 	expect(policy).not.toContain("## Answer procedure");
 	expect(policy).not.toContain("Before any final submission, call `search_corpus`.");
-	expect(policy).not.toContain("Only `submit_grounded_answer` may submit a final answer.");
+	expect(policy).not.toContain("`submit_grounded_answer`");
 	for (const name of ["read", "bash", "edit", "write", ...toolNames]) {
 		expect(policy).toContain(`\`${name}\``);
 	}
