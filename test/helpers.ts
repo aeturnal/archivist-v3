@@ -12,12 +12,15 @@ import {
 import {
 	createFingerprint,
 	createLayer1Fingerprint,
+	createLayer2Fingerprint,
 } from "../src/config/fingerprint.js";
 import { createLayout, type ArchivistLayout } from "../src/config/layout.js";
 import type {
 	DocumentId,
 	EmbeddingProvider,
+	ExpectedChunkIdentity,
 	GroundedAnswer,
+	IndexedChunk,
 	IndexFingerprint,
 	IndexFingerprintV1,
 	NewDocumentVersion,
@@ -33,6 +36,7 @@ import { AnswerPublicationService } from "../src/evidence/publication.js";
 import { RunEvidenceStore } from "../src/evidence/run-store.js";
 import { SearchService } from "../src/retrieval/search-service.js";
 import { LanceChunkIndex } from "../src/storage/lance-index.js";
+import { connect } from "@lancedb/lancedb";
 import { SqliteCorpusRegistry } from "../src/storage/registry.js";
 import { ProcessTraceStore } from "../src/trace/trace.js";
 
@@ -54,6 +58,134 @@ export async function temporaryLayout(): Promise<
 
 export function stable(code: string): StableError {
 	return { code, message: "A stable test error." };
+}
+
+export function lanceVector(
+	...entries: readonly [number, number][]
+): Float32Array {
+	const value = new Float32Array(1536);
+	for (const [index, component] of entries) value[index] = component;
+	return value;
+}
+
+export function indexedChunk(
+	fingerprint: IndexFingerprint,
+	versionId: VersionId,
+	suffix: string,
+	overrides: Partial<IndexedChunk> = {},
+): IndexedChunk {
+	return {
+		rowId: `${versionId}_chunk_${suffix}`,
+		documentId: `doc_${suffix}`,
+		versionId,
+		chunkId: `chunk_${suffix}`,
+		text: `text ${suffix}`,
+		vector: lanceVector([0, 1]),
+		headingPath: ["Guide", suffix],
+		characterStart: 0,
+		characterEnd: 1,
+		lineStart: 1,
+		lineEnd: 1,
+		contentHash: `hash_${suffix}`,
+		chunkingVersion: fingerprint.chunkingVersion,
+		indexFingerprint: fingerprint.value,
+		...overrides,
+	};
+}
+
+export interface LanceFixture {
+	readonly layout: ArchivistLayout;
+	readonly index: LanceChunkIndex;
+	readonly fingerprint: IndexFingerprint;
+}
+
+export async function makeLanceFixture(
+	fingerprint: IndexFingerprint = createLayer2Fingerprint(),
+): Promise<LanceFixture> {
+	const layout = await temporaryLayout();
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
+	onTestFinished(() => {
+		try {
+			index.close();
+		} catch {
+			// Tests can close an index before reopening it against the same database.
+		}
+	});
+	return { layout, index, fingerprint };
+}
+
+type LanceVectorCorruption =
+	| "wrong_dimensions"
+	| "nan"
+	| "infinite"
+	| "zero"
+	| "not_normalized";
+
+function corruptVector(corruption: LanceVectorCorruption): readonly unknown[] {
+	const value = Array.from(lanceVector([0, 1]));
+	switch (corruption) {
+		case "wrong_dimensions":
+			return value.slice(0, -1);
+		case "nan":
+			// LanceDB rejects NaN writes, but stores a null component from raw Arrow input.
+			return [null, ...value.slice(1)];
+		case "infinite":
+			return [Number.POSITIVE_INFINITY, ...value.slice(1)];
+		case "zero":
+			return Array(1536).fill(0);
+		case "not_normalized":
+			return [2, ...value.slice(1)];
+	}
+}
+
+export async function makeCorruptLanceFixture(
+	corruption: LanceVectorCorruption,
+): Promise<LanceFixture & { readonly expected: readonly ExpectedChunkIdentity[] }> {
+	const app = await makeLanceFixture(createLayer2Fingerprint());
+	app.index.close();
+	const connection = await connect(app.layout.lanceDbDir);
+	try {
+		const table = await connection.openTable("chunks");
+		try {
+			await table.add([{
+				row_id: "ver_bad_chunk_bad",
+				document_id: "doc_bad",
+				version_id: "ver_bad",
+				chunk_id: "chunk_bad",
+				text: "bad",
+				vector: corruptVector(corruption),
+				heading_path_json: JSON.stringify(["Bad"]),
+				character_start: 0,
+				character_end: 1,
+				line_start: 1,
+				line_end: 1,
+				content_hash: "hash_bad",
+				chunking_version: createLayer2Fingerprint().chunkingVersion,
+				index_fingerprint: createLayer2Fingerprint().value,
+			}]);
+		} finally {
+			table.close();
+		}
+	} finally {
+		connection.close();
+	}
+	const index = await LanceChunkIndex.open(app.layout.lanceDbDir);
+	onTestFinished(() => index.close());
+	return {
+		layout: app.layout,
+		index,
+		fingerprint: createLayer2Fingerprint(),
+		expected: [{ chunkId: "chunk_bad", rowId: "ver_bad_chunk_bad" }],
+	};
+}
+
+export async function tableNames(uri: string): Promise<readonly string[]> {
+	const connection = await connect(uri);
+	try {
+		return await connection.tableNames();
+	} finally {
+		connection.close();
+	}
 }
 
 export interface RegistryFixture {

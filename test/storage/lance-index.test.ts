@@ -38,7 +38,7 @@ function indexedChunk(
 	overrides: Partial<IndexedChunk> = {},
 ): IndexedChunk {
 	return {
-		rowId: `row_${suffix}`,
+		rowId: `${versionId}_chunk_${suffix}`,
 		documentId: `doc_${suffix}`,
 		versionId,
 		chunkId: `chunk_${suffix}`,
@@ -204,19 +204,18 @@ it("persists the complete fingerprint on the single chunks table and rejects a m
 		connection.close();
 	}
 
-	const privateFingerprint = "private-reopen-fingerprint";
-	const error = await captureRejection(
-		LanceChunkIndex.open(layout.lanceDbDir, {
-			...layout.fingerprint,
-			value: privateFingerprint,
-		}),
-	);
-	expect(error).toMatchObject({ code: "ARCHIVIST_FINGERPRINT_MISMATCH" });
-	expect(JSON.stringify(error)).not.toContain(privateFingerprint);
-	expect(JSON.stringify(error)).not.toContain(layout.lanceDbDir);
+	const reopened = await LanceChunkIndex.open(layout.lanceDbDir, {
+		...layout.fingerprint,
+		value: "private-reopen-fingerprint",
+	});
+	try {
+		await expect(reopened.readFingerprint()).resolves.toEqual(layout.fingerprint);
+	} finally {
+		reopened.close();
+	}
 });
 
-it("rejects a malformed stored schema even when its fingerprint metadata matches", async () => {
+it("returns an integrity error from reads, search, and verify for a malformed stored schema", async () => {
 	const layout = await temporaryLayout();
 	const connection = await connect(layout.lanceDbDir);
 	try {
@@ -229,15 +228,24 @@ it("rejects a malformed stored schema even when its fingerprint metadata matches
 		connection.close();
 	}
 
-	const error = await captureRejection(
-		LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint),
-	);
-	expect(error).toEqual({
-		code: "ARCHIVIST_LANCE_INDEX_ERROR",
-		message: "The embedded chunk index operation failed.",
-	});
-	expect(JSON.stringify(error)).not.toContain(layout.lanceDbDir);
-	expect(JSON.stringify(error)).not.toContain(layout.fingerprint.value);
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
+	try {
+		for (const operation of [
+			() => index.readFingerprint(),
+			() => index.search(vector([0, 1]), 1),
+			() => index.verify("ver_schema", [], layout.fingerprint),
+		]) {
+			const error = await captureRejection(operation());
+			expect(error).toEqual({
+				code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+				message: "The index metadata could not be verified.",
+			});
+			expect(JSON.stringify(error)).not.toContain(layout.lanceDbDir);
+			expect(JSON.stringify(error)).not.toContain(layout.fingerprint.value);
+		}
+	} finally {
+		index.close();
+	}
 });
 
 it("appends one version, verifies exact IDs, and returns reconstructed cosine hits in caller-limited order", async () => {
@@ -312,7 +320,11 @@ it("rejects appending another batch for an existing version without changing its
 		});
 		await expect(
 			index.verify("ver_existing", [first.chunkId], layout.fingerprint),
-		).resolves.toBeUndefined();
+		).resolves.toEqual({
+			versionId: "ver_existing",
+			expectedChunkCount: 1,
+			actualChunkCount: 1,
+		});
 	} finally {
 		index.close();
 	}
@@ -443,7 +455,7 @@ it("rejects a persisted row fingerprint mismatch during verify and search", asyn
 			() =>
 				index.verify(
 					"ver_fingerprint",
-					["chunk_fingerprint"],
+					[{ chunkId: "chunk_fingerprint", rowId: "row_fingerprint" }],
 					layout.fingerprint,
 				),
 			() => index.search(vector([0, 1]), 1),
@@ -573,7 +585,11 @@ it("deletes only the named version and preserves every other version", async () 
 		).rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
 		await expect(
 			index.verify("ver_preserved", [preserved.chunkId], layout.fingerprint),
-		).resolves.toBeUndefined();
+		).resolves.toEqual({
+			versionId: "ver_preserved",
+			expectedChunkCount: 1,
+			actualChunkCount: 1,
+		});
 		expect(
 			(await index.search(vector([0, 1]), 10)).map(
 				(hit: VectorHit) => hit.chunkId,
@@ -603,7 +619,11 @@ it("rejects predicate-unsafe version IDs without deleting safe rows", async () =
 		}
 		await expect(
 			index.verify("ver_safe", [safe.chunkId], layout.fingerprint),
-		).resolves.toBeUndefined();
+		).resolves.toEqual({
+			versionId: "ver_safe",
+			expectedChunkCount: 1,
+			actualChunkCount: 1,
+		});
 	} finally {
 		index.close();
 	}

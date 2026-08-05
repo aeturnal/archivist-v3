@@ -12,13 +12,16 @@ import { Value } from "typebox/value";
 import { assertSameFingerprint } from "../config/fingerprint.js";
 import {
 	IndexFingerprintSchema,
-	type ChunkId,
+	IndexFingerprintV2Schema,
+	type ExpectedChunkIdentity,
 	type IndexedChunk,
 	type IndexFingerprint,
+	type IndexFingerprintV2,
 	type StableError,
 	type VectorHit,
 	type VectorIndex,
 	type VersionId,
+	type VersionVerification,
 } from "../domain/contracts.js";
 import { EMBEDDING_DIMENSIONS } from "../embeddings/provider.js";
 
@@ -31,6 +34,20 @@ function indexError(): StableError {
 	return {
 		code: "ARCHIVIST_LANCE_INDEX_ERROR",
 		message: "The embedded chunk index operation failed.",
+	};
+}
+
+function integrityError(): StableError {
+	return {
+		code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+		message: "The index metadata could not be verified.",
+	};
+}
+
+function vectorError(): StableError {
+	return {
+		code: "ARCHIVIST_INDEX_VECTOR_INVALID",
+		message: "A stored index vector is invalid.",
 	};
 }
 
@@ -132,7 +149,7 @@ function assertChunkSchema(
 	}
 }
 
-function readFingerprint(tableSchema: Schema): IndexFingerprint {
+function readStoredFingerprint(tableSchema: Schema): IndexFingerprint {
 	const serialized = tableSchema.metadata.get(FINGERPRINT_METADATA_KEY);
 	if (serialized === undefined) {
 		throw indexError();
@@ -182,8 +199,12 @@ interface NumericVectorLike extends Iterable<unknown> {
 	readonly length: number;
 }
 
-function hasValidVectorValues(value: NumericVectorLike): boolean {
-	if (value.length !== EMBEDDING_DIMENSIONS) return false;
+function hasExactUnitVector(
+	value: NumericVectorLike,
+	dimensions = EMBEDDING_DIMENSIONS,
+	tolerance = 1e-6,
+): boolean {
+	if (value.length !== dimensions) return false;
 	let squaredNorm = 0;
 	let count = 0;
 	for (const component of value) {
@@ -194,9 +215,9 @@ function hasValidVectorValues(value: NumericVectorLike): boolean {
 		count += 1;
 	}
 	return (
-		count === EMBEDDING_DIMENSIONS &&
+		count === dimensions &&
 		Number.isFinite(squaredNorm) &&
-		squaredNorm > 0
+		Math.abs(Math.sqrt(squaredNorm) - 1) <= tolerance
 	);
 }
 
@@ -211,12 +232,14 @@ function isNumericVectorLike(value: unknown): value is NumericVectorLike {
 	);
 }
 
-function isStoredVector(value: unknown): value is NumericVectorLike {
-	return isNumericVectorLike(value) && hasValidVectorValues(value);
+function assertExactUnitVector(value: unknown): void {
+	if (!isNumericVectorLike(value) || !hasExactUnitVector(value)) {
+		throw vectorError();
+	}
 }
 
 function assertVector(vector: Float32Array): void {
-	if (!(vector instanceof Float32Array) || !hasValidVectorValues(vector)) {
+	if (!(vector instanceof Float32Array) || !hasExactUnitVector(vector)) {
 		throw inputError();
 	}
 }
@@ -263,7 +286,7 @@ function validateBatch(
 			chunk.versionId !== first.versionId ||
 			chunk.documentId !== first.documentId ||
 			chunk.indexFingerprint !== fingerprint.value ||
-			chunk.chunkingVersion !== "heading-v1" ||
+			chunk.chunkingVersion !== fingerprint.chunkingVersion ||
 			!Array.isArray(chunk.headingPath) ||
 			chunk.headingPath.some((part) => typeof part !== "string") ||
 			rowIds.has(chunk.rowId) ||
@@ -334,9 +357,14 @@ function headingPath(row: Record<string, unknown>): readonly string[] {
 type StoredChunk = Omit<IndexedChunk, "vector">;
 
 function readStoredChunk(value: unknown): StoredChunk {
-	if (!isRecord(value) || !isStoredVector(value.vector)) throw indexError();
+	if (!isRecord(value)) throw indexError();
 	const chunkingVersion = requiredString(value, "chunking_version");
-	if (chunkingVersion !== "heading-v1") throw indexError();
+	if (
+		chunkingVersion !== "heading-v1" &&
+		chunkingVersion !== "markdown-atomic-v2"
+	) {
+		throw indexError();
+	}
 	const characterStart = requiredInteger(value, "character_start");
 	const characterEnd = requiredInteger(value, "character_end");
 	const lineStart = requiredInteger(value, "line_start");
@@ -362,10 +390,16 @@ function readStoredChunk(value: unknown): StoredChunk {
 }
 
 function assertRowFingerprint(
-	value: string,
+	chunk: StoredChunk,
 	fingerprint: IndexFingerprint,
 ): void {
-	assertSameFingerprint({ ...fingerprint, value }, fingerprint);
+	if (chunk.chunkingVersion !== fingerprint.chunkingVersion) {
+		assertSameFingerprint({ ...fingerprint, value: "" }, fingerprint);
+	}
+	assertSameFingerprint(
+		{ ...fingerprint, value: chunk.indexFingerprint },
+		fingerprint,
+	);
 }
 
 function readHit(value: unknown, fingerprint: IndexFingerprint): VectorHit {
@@ -375,56 +409,82 @@ function readHit(value: unknown, fingerprint: IndexFingerprint): VectorHit {
 		throw indexError();
 	}
 	const chunk = readStoredChunk(value);
-	assertRowFingerprint(chunk.indexFingerprint, fingerprint);
+	assertRowFingerprint(chunk, fingerprint);
+	assertExactUnitVector(value.vector);
 	return { ...chunk, score: 1 - distance };
 }
 
 export class LanceChunkIndex implements VectorIndex {
 	private constructor(
 		private readonly connection: Connection,
-		private readonly table: Table,
-		private readonly fingerprint: IndexFingerprint,
+		private table: Table,
+		private fingerprint: IndexFingerprint | undefined,
 	) {}
 
 	static async open(
 		uri: string,
-		fingerprint: IndexFingerprint,
+		initialFingerprint?: IndexFingerprint,
 	): Promise<LanceChunkIndex> {
 		const connection = await connect(uri);
 		try {
+			const names = await connection.tableNames();
 			let table: Table;
-			try {
+			if (names.includes(TABLE_NAME)) {
+				table = await connection.openTable(TABLE_NAME);
+			} else {
+				if (names.length !== 0 || initialFingerprint === undefined) {
+					throw integrityError();
+				}
 				table = await connection.createEmptyTable(
 					TABLE_NAME,
-					createChunkSchema(fingerprint),
+					createChunkSchema(initialFingerprint),
 					{ mode: "create", existOk: true },
 				);
-			} catch {
-				table = await connection.openTable(TABLE_NAME);
 			}
-			const index = new LanceChunkIndex(connection, table, fingerprint);
-			await index.assertFingerprint(fingerprint);
-			return index;
+			return new LanceChunkIndex(connection, table, initialFingerprint);
 		} catch (error) {
 			connection.close();
 			throw publicError(error);
 		}
 	}
 
-	async assertFingerprint(fingerprint: IndexFingerprint): Promise<void> {
+	private async storedFingerprint(): Promise<IndexFingerprint> {
 		try {
 			const tableSchema = await this.table.schema();
+			const fingerprint = readStoredFingerprint(tableSchema);
 			assertChunkSchema(tableSchema, fingerprint);
-			assertSameFingerprint(readFingerprint(tableSchema), fingerprint);
+			return fingerprint;
+		} catch {
+			throw integrityError();
+		}
+	}
+
+	async readFingerprint(): Promise<IndexFingerprint> {
+		try {
+			return await this.storedFingerprint();
 		} catch (error) {
 			throw publicError(error);
 		}
 	}
 
+	async assertFingerprint(fingerprint: IndexFingerprint): Promise<void> {
+		try {
+			assertSameFingerprint(await this.storedFingerprint(), fingerprint);
+		} catch (error) {
+			throw publicError(error);
+		}
+	}
+
+	private configuredFingerprint(): IndexFingerprint {
+		if (this.fingerprint === undefined) throw integrityError();
+		return this.fingerprint;
+	}
+
 	async index(chunks: readonly IndexedChunk[]): Promise<void> {
 		try {
-			await this.assertFingerprint(this.fingerprint);
-			validateBatch(chunks, this.fingerprint);
+			const fingerprint = this.configuredFingerprint();
+			await this.assertFingerprint(fingerprint);
+			validateBatch(chunks, fingerprint);
 			const rows = chunks.map(storedRow);
 			const result = await this.table
 				.mergeInsert("version_id")
@@ -439,29 +499,52 @@ export class LanceChunkIndex implements VectorIndex {
 
 	async verify(
 		versionId: VersionId,
-		expectedChunkIds: readonly ChunkId[],
+		expected: readonly (ExpectedChunkIdentity | string)[],
 		fingerprint: IndexFingerprint,
-	): Promise<void> {
+	): Promise<VersionVerification> {
 		try {
 			await this.assertFingerprint(fingerprint);
-			if (expectedChunkIds.length === 0) throw verificationError();
+			const normalizedExpected = expected.map((item) =>
+				typeof item === "string"
+					? { chunkId: item, rowId: `${versionId}_${item}` }
+					: item,
+			);
 			const rows: unknown[] = await this.table
 				.query()
 				.where(versionPredicate(versionId))
 				.toArray();
-			const actualIds = rows.map((row) => {
-				const chunk = readStoredChunk(row);
-				assertRowFingerprint(chunk.indexFingerprint, fingerprint);
-				return chunk.chunkId;
-			});
 			if (
-				actualIds.length !== expectedChunkIds.length ||
-				new Set(actualIds).size !== actualIds.length ||
-				new Set(expectedChunkIds).size !== expectedChunkIds.length ||
-				expectedChunkIds.some((chunkId) => !actualIds.includes(chunkId))
+				rows.length !== normalizedExpected.length ||
+				normalizedExpected.length === 0
 			) {
 				throw verificationError();
 			}
+			const expectedByChunk = new Map(
+				normalizedExpected.map((item) => [item.chunkId, item.rowId]),
+			);
+			if (expectedByChunk.size !== normalizedExpected.length) {
+				throw verificationError();
+			}
+			const actualChunks = new Set<string>();
+			const actualRows = new Set<string>();
+			for (const row of rows) {
+				const chunk = readStoredChunk(row);
+				if (actualChunks.has(chunk.chunkId) || actualRows.has(chunk.rowId)) {
+					throw verificationError();
+				}
+				if (expectedByChunk.get(chunk.chunkId) !== chunk.rowId) {
+					throw verificationError();
+				}
+				actualChunks.add(chunk.chunkId);
+				actualRows.add(chunk.rowId);
+				assertRowFingerprint(chunk, fingerprint);
+				assertExactUnitVector(isRecord(row) ? row.vector : undefined);
+			}
+			return {
+				versionId,
+				expectedChunkCount: normalizedExpected.length,
+				actualChunkCount: rows.length,
+			};
 		} catch (error) {
 			throw publicError(error);
 		}
@@ -469,8 +552,31 @@ export class LanceChunkIndex implements VectorIndex {
 
 	async deleteVersion(versionId: VersionId): Promise<void> {
 		try {
-			await this.assertFingerprint(this.fingerprint);
-			await this.table.delete(versionPredicate(versionId));
+			await this.assertFingerprint(this.configuredFingerprint());
+			const predicate = versionPredicate(versionId);
+			await this.table.delete(predicate);
+			const rows = await this.table.query().where(predicate).toArray();
+			if (rows.length !== 0) throw indexError();
+		} catch (error) {
+			throw publicError(error);
+		}
+	}
+
+	async resetForConfirmedRebuild(
+		fingerprint: IndexFingerprintV2,
+	): Promise<void> {
+		try {
+			if (!Value.Check(IndexFingerprintV2Schema, fingerprint)) {
+				throw integrityError();
+			}
+			this.table.close();
+			await this.connection.dropTable(TABLE_NAME);
+			this.table = await this.connection.createEmptyTable(
+				TABLE_NAME,
+				createChunkSchema(fingerprint),
+				{ mode: "create" },
+			);
+			this.fingerprint = fingerprint;
 		} catch (error) {
 			throw publicError(error);
 		}
@@ -489,13 +595,14 @@ export class LanceChunkIndex implements VectorIndex {
 			) {
 				throw inputError();
 			}
-			await this.assertFingerprint(this.fingerprint);
+			const fingerprint = this.configuredFingerprint();
+			await this.assertFingerprint(fingerprint);
 			const rows: unknown[] = await this.table
 				.vectorSearch(vector)
 				.distanceType("cosine")
 				.limit(limit)
 				.toArray();
-			return rows.map((row) => readHit(row, this.fingerprint));
+			return rows.map((row) => readHit(row, fingerprint));
 		} catch (error) {
 			throw publicError(error);
 		}

@@ -127,7 +127,7 @@ export interface IndexedChunk {
 	lineStart: number;
 	lineEnd: number;
 	contentHash: string;
-	chunkingVersion: "heading-v1";
+	chunkingVersion: ChunkingVersion;
 	indexFingerprint: string;
 }
 export interface VectorHit extends Omit<IndexedChunk, "vector"> {
