@@ -300,6 +300,74 @@ it("uses isolated managers, literal resources, explicit model/thinking, and exac
 	}
 });
 
+it("starts without configuration with the bundled policy and exactly seven Archivist tools", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+
+	const runtime = await createArchivistRuntime(app);
+	try {
+		expect(runtime.session.getActiveToolNames()).toEqual(toolNames);
+		expect(runtime.session.agent.state.tools.map((tool) => tool.name)).toEqual(toolNames);
+		expect(runtime.session.resourceLoader.getAgentsFiles().agentsFiles).toEqual([
+			expect.objectContaining({ path: resolve("resources/main-agent/AGENTS.md") }),
+		]);
+	} finally {
+		await runtime.dispose();
+	}
+});
+
+it("does not use ambient Pi files or environment credentials without configuration", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const projectPi = resolve(app.layout.home, ".pi");
+	const ambientHome = resolve(app.layout.home, "ambient-global-home");
+	const ambientAgent = resolve(ambientHome, ".pi", "agent");
+	await Promise.all([mkdir(projectPi), mkdir(ambientAgent, { recursive: true })]);
+	await Promise.all([
+		writeFile(resolve(projectPi, "settings.json"), JSON.stringify({
+			defaultProvider: "anthropic",
+			defaultModel: "claude-project",
+			defaultThinkingLevel: "high",
+		})),
+		writeFile(resolve(ambientAgent, "settings.json"), JSON.stringify({
+			defaultProvider: "openai",
+			defaultModel: "gpt-global",
+			defaultThinkingLevel: "low",
+		})),
+		writeFile(resolve(ambientAgent, "auth.json"), JSON.stringify({
+			openai: { type: "api_key", key: "ambient-file-secret" },
+		})),
+		writeFile(resolve(ambientAgent, "models.json"), JSON.stringify({ providers: {} })),
+		writeFile(resolve(app.layout.home, "AGENTS.md"), "ambient policy"),
+	]);
+	const oldHome = process.env.HOME;
+	const oldOpenAiKey = process.env.OPENAI_API_KEY;
+	const oldAnthropicKey = process.env.ANTHROPIC_API_KEY;
+	process.env.HOME = ambientHome;
+	process.env.OPENAI_API_KEY = "ambient-openai-secret";
+	process.env.ANTHROPIC_API_KEY = "ambient-anthropic-secret";
+	try {
+		const runtime = await createArchivistRuntime(app);
+		try {
+			expect(await runtime.services.modelRuntime.listCredentials()).toEqual([]);
+			expect(runtime.session.resourceLoader.getAgentsFiles().agentsFiles).toEqual([
+				expect.objectContaining({ path: resolve("resources/main-agent/AGENTS.md") }),
+			]);
+		} finally {
+			await runtime.dispose();
+		}
+	} finally {
+		if (oldHome === undefined) delete process.env.HOME;
+		else process.env.HOME = oldHome;
+		if (oldOpenAiKey === undefined) delete process.env.OPENAI_API_KEY;
+		else process.env.OPENAI_API_KEY = oldOpenAiKey;
+		if (oldAnthropicKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+		else process.env.ANTHROPIC_API_KEY = oldAnthropicKey;
+	}
+});
+
 it("uses only complete isolated global defaults when selection is omitted", async () => {
 	const app = await appWithCredential();
 	await writeFile(app.layout.piSettings, JSON.stringify({
@@ -333,6 +401,9 @@ it("uses only complete isolated global defaults when selection is omitted", asyn
 
 it("rejects incomplete isolated global defaults but retains an explicit selection override", async () => {
 	const app = await appWithCredential();
+	await writeFile(app.layout.piSettings, JSON.stringify({
+		defaultProvider: "openai",
+	}), { mode: 0o600 });
 	await expect(createArchivistRuntime(app)).rejects.toMatchObject({
 		code: "ARCHIVIST_PI_SELECTION_INVALID",
 	});
@@ -600,9 +671,8 @@ async function expectAuthFailureBeforeRuntime(
 ): Promise<void> {
 	const modelCreate = vi.spyOn(ModelRuntime, "create");
 	const failure = await createArchivistRuntime(app, selection).catch((error) => error);
-	expect(failure).toEqual({
-		code: "ARCHIVIST_PI_AUTH_REQUIRED",
-		message: "A direct stored Archivist credential is required.",
+	expect(failure).toMatchObject({
+		code: "ARCHIVIST_PI_AUTH_INVALID",
 	});
 	expect(JSON.stringify(failure)).not.toContain(secret);
 	expect(JSON.stringify(failure)).not.toContain(app.layout.home);
@@ -610,11 +680,12 @@ async function expectAuthFailureBeforeRuntime(
 	expect(createAgentSessionRuntime).not.toHaveBeenCalled();
 }
 
-it("rejects a missing auth file", async () => {
+it("allows an explicit selection without an auth file", async () => {
 	const app = await appWithCredential();
 	await unlink(app.layout.piAuth);
 
-	await expectAuthFailureBeforeRuntime(app, "missing-auth-secret");
+	const runtime = await createArchivistRuntime(app, selection);
+	await runtime.dispose();
 });
 
 it.skipIf(process.platform === "win32")(
@@ -666,7 +737,7 @@ it("rejects an oversized auth file without exposing its contents", async () => {
 	await expectAuthFailureBeforeRuntime(app, secret);
 });
 
-it("keeps selected OAuth credential refreshes in the supplied in-memory store", async () => {
+it("persists selected OAuth credential refreshes in the isolated store", async () => {
 	const app = await appWithCredential({
 		type: "oauth",
 		access: "old-access",
@@ -682,7 +753,7 @@ it("keeps selected OAuth credential refreshes in the supplied in-memory store", 
 
 	const fixture = await createWithFakeRuntime(app);
 	const credentials = options?.credentials;
-	if (credentials === undefined) throw new Error("Expected in-memory credentials.");
+	if (credentials === undefined) throw new Error("Expected isolated credentials.");
 	await credentials.modify("openai", async (current) => ({
 		...current,
 		type: "oauth",
@@ -700,48 +771,24 @@ it("keeps selected OAuth credential refreshes in the supplied in-memory store", 
 	expect(JSON.parse(await readFile(app.layout.piAuth, "utf8"))).toEqual({
 		openai: {
 			type: "oauth",
-			access: "old-access",
-			refresh: "old-refresh",
-			expires: 1,
+			access: "refreshed-access",
+			refresh: "refreshed-refresh",
+			expires: 2,
 		},
 	});
 	await credentials.delete("openai");
 	expect(await credentials.read("openai")).toBeUndefined();
+	expect(JSON.parse(await readFile(app.layout.piAuth, "utf8"))).toEqual({});
 	expect(fixture.session.subscribeCount).toBe(1);
 });
 
-it("rejects ambient-only and wrong-provider authentication without exposing selection data", async () => {
-	const oldKey = process.env.OPENAI_API_KEY;
-	process.env.OPENAI_API_KEY = "ambient-secret";
-	try {
-		const ambient = await appWithCredential(undefined);
-		await writeFile(ambient.layout.piAuth, "{}");
-		const wrongProvider = await appWithCredential(
-			{ type: "api_key", key: "other-secret" },
-			"anthropic",
-		);
-		for (const app of [ambient, wrongProvider]) {
-			const failure = await createArchivistRuntime(app, selection).catch((error) => error);
-			expect(code(failure)).toBe("ARCHIVIST_PI_AUTH_REQUIRED");
-			expect(JSON.stringify(failure)).not.toMatch(/ambient-secret|other-secret|gpt-5|openai/);
-		}
-	} finally {
-		if (oldKey === undefined) delete process.env.OPENAI_API_KEY;
-		else process.env.OPENAI_API_KEY = oldKey;
-	}
-});
-
 it.each([
-	[{ type: "api_key", key: "$ARCHIVIST_RUNTIME_KEY" }, "environment reference"],
-	[{ type: "api_key", key: "!printf secret" }, "command reference"],
-	[{ type: "api_key", key: "   " }, "blank key"],
-	[{ type: "api_key", env: { OPENAI_API_KEY: "secret" } }, "env-only key"],
 	[{ type: "oauth", access: "", refresh: "refresh", expires: Date.now() + 60_000 }, "malformed OAuth"],
 	[{ type: "unknown", key: "secret" }, "unknown type"],
-] as const)("rejects a stored %s credential", async (credential, _label) => {
+] as const)("rejects a structurally invalid stored %s credential", async (credential, _label) => {
 	const app = await appWithCredential(credential);
 	await expect(createArchivistRuntime(app, selection)).rejects.toMatchObject({
-		code: "ARCHIVIST_PI_AUTH_REQUIRED",
+		code: "ARCHIVIST_PI_AUTH_INVALID",
 	});
 });
 

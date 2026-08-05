@@ -19,6 +19,7 @@ import { assertContained } from "../config/layout.js";
 import type { QueryRunId, StableError } from "../domain/contracts.js";
 import { createArchivistResourceLoader } from "./resources.js";
 import { SearchTurnGate } from "./search-turn-gate.js";
+import { IsolatedCredentialStore } from "./credential-store.js";
 import { createIsolatedPiSettingsManager } from "./isolated-config.js";
 import { createArchivistTools } from "./tools.js";
 
@@ -58,24 +59,9 @@ const THINKING_LEVELS: ReadonlySet<string> = new Set([
 ]);
 const CORRECTION =
 	"Use submit_grounded_answer now. Do not reply with assistant prose.";
-const MAX_AUTH_BYTES = 64 * 1024;
 const MAX_MODELS_BYTES = 1024 * 1024;
 const NO_FOLLOW = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
 const NON_BLOCK = process.platform === "win32" ? 0 : constants.O_NONBLOCK;
-
-type StoredCredential =
-	| { readonly type: "api_key"; readonly key: string }
-	| {
-			readonly type: "oauth";
-			readonly access: string;
-			readonly refresh: string;
-			readonly expires: number;
-		};
-
-type CredentialInfo = {
-	readonly providerId: string;
-	readonly type: StoredCredential["type"];
-};
 
 type ModelSnapshot = {
 	readonly directory: string;
@@ -124,33 +110,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isLiteralApiKey(value: unknown): boolean {
-	if (typeof value !== "string" || value.trim() === "") return false;
-	if (value.startsWith("!") || value.includes("$")) return false;
-	return true;
-}
-
-function isStoredCredential(value: unknown): value is StoredCredential {
-	if (!isRecord(value)) return false;
-	if (value.type === "api_key") return isLiteralApiKey(value.key);
-	return (
-		value.type === "oauth" &&
-		typeof value.access === "string" &&
-		value.access.trim() !== "" &&
-		typeof value.refresh === "string" &&
-		value.refresh.trim() !== "" &&
-		typeof value.expires === "number" &&
-		Number.isFinite(value.expires)
-	);
-}
-
-function authRequired(): StableError {
-	return stableError(
-		"ARCHIVIST_PI_AUTH_REQUIRED",
-		"A direct stored Archivist credential is required.",
-	);
-}
-
 function modelsConfigInvalid(): StableError {
 	return stableError(
 		"ARCHIVIST_PI_MODELS_INVALID",
@@ -160,23 +119,6 @@ function modelsConfigInvalid(): StableError {
 
 function isMissing(error: unknown): boolean {
 	return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
-}
-
-async function readBounded(handle: FileHandle): Promise<Uint8Array> {
-	const buffer = Buffer.allocUnsafe(MAX_AUTH_BYTES + 1);
-	let offset = 0;
-	while (offset < buffer.length) {
-		const { bytesRead } = await handle.read(
-			buffer,
-			offset,
-			buffer.length - offset,
-			null,
-		);
-		if (bytesRead === 0) break;
-		offset += bytesRead;
-	}
-	if (offset > MAX_AUTH_BYTES) throw authRequired();
-	return buffer.subarray(0, offset);
 }
 
 async function verifyPrivatePiDirectory(
@@ -353,109 +295,6 @@ function installModelSnapshotCleanup(
 		}
 		return disposal;
 	};
-}
-
-async function readIsolatedCredentials(
-	layout: ArchivistContainer["layout"],
-): Promise<Map<string, StoredCredential>> {
-	let authPath: string;
-	let handle: FileHandle;
-	try {
-		authPath = assertContained(layout, layout.piAuth);
-		handle = await open(authPath, constants.O_RDONLY | NO_FOLLOW | NON_BLOCK);
-	} catch {
-		throw authRequired();
-	}
-
-	try {
-		const [openedDetails, pathDetails] = await Promise.all([
-			handle.stat(),
-			lstat(authPath),
-		]);
-		assertContained(layout, authPath);
-		if (
-			!openedDetails.isFile() ||
-			!pathDetails.isFile() ||
-			pathDetails.isSymbolicLink() ||
-			openedDetails.dev !== pathDetails.dev ||
-			openedDetails.ino !== pathDetails.ino ||
-			openedDetails.size > MAX_AUTH_BYTES ||
-			(process.platform !== "win32" &&
-				((openedDetails.mode & 0o777) !== 0o600 ||
-					(typeof process.getuid === "function" &&
-						openedDetails.uid !== process.getuid())))
-		) {
-			throw authRequired();
-		}
-		const parsed: unknown = JSON.parse(
-			new TextDecoder("utf-8", { fatal: true }).decode(
-				await readBounded(handle),
-			),
-		);
-		if (!isRecord(parsed)) throw authRequired();
-		return new Map(
-			Object.entries(parsed).flatMap(([provider, credential]) =>
-				isStoredCredential(credential) ? [[provider, credential] as const] : [],
-			),
-		);
-	} catch {
-		throw authRequired();
-	} finally {
-		await handle.close();
-	}
-}
-
-class InMemoryCredentialStore {
-	private readonly credentials: Map<string, StoredCredential>;
-	private readonly chains = new Map<string, Promise<void>>();
-
-	constructor(credentials: Map<string, StoredCredential>) {
-		this.credentials = new Map(credentials);
-	}
-
-	async read(providerId: string): Promise<StoredCredential | undefined> {
-		return this.credentials.get(providerId);
-	}
-
-	async list(): Promise<readonly CredentialInfo[]> {
-		return [...this.credentials].map(([providerId, credential]) => ({
-			providerId,
-			type: credential.type,
-		}));
-	}
-
-	async modify(
-		providerId: string,
-		fn: (current: StoredCredential | undefined) => Promise<StoredCredential | undefined>,
-	): Promise<StoredCredential | undefined> {
-		return this.mutate(providerId, async () => {
-			const current = this.credentials.get(providerId);
-			const next = await fn(current);
-			if (next !== undefined) this.credentials.set(providerId, next);
-			return next ?? current;
-		});
-	}
-
-	async delete(providerId: string): Promise<void> {
-		await this.mutate(providerId, async () => {
-			this.credentials.delete(providerId);
-		});
-	}
-
-	private async mutate<T>(providerId: string, fn: () => Promise<T>): Promise<T> {
-		const previous = this.chains.get(providerId) ?? Promise.resolve();
-		let release: (() => void) | undefined;
-		const current = new Promise<void>((resolve) => {
-			release = resolve;
-		});
-		this.chains.set(providerId, previous.then(() => current, () => current));
-		await previous;
-		try {
-			return await fn();
-		} finally {
-			release?.();
-		}
-	}
 }
 
 function resultDetails(event: AgentSessionEvent): Record<string, unknown> | undefined {
@@ -771,15 +610,22 @@ export async function createArchivistRuntime(
 ): Promise<AgentSessionRuntime> {
 	const piDir = dirname(container.layout.piAuth);
 	const settingsManager = await createIsolatedPiSettingsManager(container.layout);
-	const resolvedSelection: unknown = selection ?? {
+	const settingsSelection = {
 		provider: settingsManager.getDefaultProvider(),
 		modelId: settingsManager.getDefaultModel(),
 		thinking: settingsManager.getDefaultThinkingLevel(),
 	};
-	validateSelection(resolvedSelection);
-	const storedCredentials = await readIsolatedCredentials(container.layout);
-	const credential = storedCredentials.get(resolvedSelection.provider);
-	if (credential === undefined) throw authRequired();
+	const resolvedSelection = selection === undefined
+		? (
+			settingsSelection.provider === undefined &&
+			settingsSelection.modelId === undefined &&
+			settingsSelection.thinking === undefined
+				? undefined
+				: settingsSelection
+		)
+		: selection;
+	if (resolvedSelection !== undefined) validateSelection(resolvedSelection);
+	const credentials = IsolatedCredentialStore.load(container.layout);
 	const models = await readVerifiedModels(container.layout);
 	let snapshot: ModelSnapshot | undefined;
 	try {
@@ -787,16 +633,18 @@ export async function createArchivistRuntime(
 			snapshot = await createModelSnapshot(container.layout, models);
 		}
 		const modelRuntime = await ModelRuntime.create({
-			credentials: new InMemoryCredentialStore(storedCredentials),
+			credentials,
 			modelsPath: snapshot?.path ?? null,
 			...(snapshot === undefined ? {} : { modelsStorePath: snapshot.storePath }),
 			allowModelNetwork: false,
 		});
-	const model = modelRuntime.getModel(
-		resolvedSelection.provider,
-		resolvedSelection.modelId,
-	);
-	if (model === undefined) {
+	const model = resolvedSelection === undefined
+		? undefined
+		: modelRuntime.getModel(
+			resolvedSelection.provider,
+			resolvedSelection.modelId,
+		);
+	if (resolvedSelection !== undefined && model === undefined) {
 		throw stableError(
 			"ARCHIVIST_PI_MODEL_UNAVAILABLE",
 			"The selected Archivist model is unavailable.",
@@ -840,12 +688,17 @@ export async function createArchivistRuntime(
 			services,
 			sessionManager,
 			...(sessionStartEvent === undefined ? {} : { sessionStartEvent }),
-			model,
-			thinkingLevel: resolvedSelection.thinking,
+			...(model === undefined ? {} : { model }),
+			...(resolvedSelection === undefined
+				? {}
+				: { thinkingLevel: resolvedSelection.thinking }),
 			tools: [...TOOL_NAMES],
 			customTools,
 		});
-		if (created.session.thinkingLevel !== resolvedSelection.thinking) {
+		if (
+			resolvedSelection !== undefined &&
+			created.session.thinkingLevel !== resolvedSelection.thinking
+		) {
 			try {
 				created.session.dispose();
 			} finally {
