@@ -252,7 +252,7 @@ afterEach(() => {
 	vi.mocked(createAgentSessionRuntime).mockClear();
 });
 
-it("uses the launch directory for sessions while keeping session files private", async () => {
+it("isolates Pi managers and resources while using the launch directory and Archivist tools", async () => {
 	const app = await appWithCredential();
 	const launchCwd = resolve(app.layout.home, "launch-workspace");
 	await mkdir(launchCwd);
@@ -301,6 +301,38 @@ it("uses the launch directory for sessions while keeping session files private",
 			}),
 		]);
 		expect(runtime.session.resourceLoader.getExtensions().extensions).toEqual([]);
+	} finally {
+		await runtime.dispose();
+	}
+});
+
+it("keeps new, resumed, and forked sessions in the launch directory and private session directory", async () => {
+	const app = await appWithCredential();
+	const launchCwd = resolve(app.layout.home, "launch-workspace");
+	await mkdir(launchCwd);
+	const runtime = await createArchivistRuntime(app, launchCwd, selection);
+	const expectPrivateLaunchSession = (): string => {
+		const sessionManager = runtime.session.sessionManager;
+		const sessionFile = sessionManager.getSessionFile();
+		expect(runtime.cwd).toBe(launchCwd);
+		expect(sessionManager.getCwd()).toBe(launchCwd);
+		expect(sessionManager.getSessionDir()).toBe(app.layout.sessionsDir);
+		expect(sessionFile).toEqual(expect.any(String));
+		expect(dirname(sessionFile as string)).toBe(app.layout.sessionsDir);
+		return sessionFile as string;
+	};
+	try {
+		const initialSession = expectPrivateLaunchSession();
+
+		await runtime.newSession();
+		expectPrivateLaunchSession();
+
+		await runtime.switchSession(initialSession);
+		expectPrivateLaunchSession();
+
+		const forkEntry = runtime.session.sessionManager.appendMessage(agentEndEvent().messages[0]);
+		await runtime.fork(forkEntry, { position: "at" });
+		expectPrivateLaunchSession();
 	} finally {
 		await runtime.dispose();
 	}
@@ -736,7 +768,7 @@ it("restores a custom model from an isolated snapshot that survives original rep
 		expect((await lstat(modelsPath)).mode & 0o777).toBe(0o600);
 		expect((await lstat(dirname(modelsPath))).mode & 0o777).toBe(0o700);
 		await writeFile(app.layout.piModels, replacement, { mode: 0o600 });
-		await runtime.services.modelRuntime.refresh();
+		await runtime.services.modelRuntime.refresh({ allowNetwork: false });
 		expect(runtime.services.modelRuntime.getModel("openai", "snapshot-model")).toBeDefined();
 		expect(runtime.services.modelRuntime.getModel("openai", "replacement-model")).toBeUndefined();
 	} finally {

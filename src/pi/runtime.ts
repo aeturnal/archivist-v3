@@ -419,8 +419,9 @@ function installSessionBoundary(
 ): void {
 	const switchSession = runtime.switchSession.bind(runtime);
 	runtime.switchSession = async (sessionPath, options) => {
-		assertSafeResume(sessionPath, options?.cwdOverride, layout, launchCwd);
-		return switchSession(sessionPath, options);
+		const cwdOverride = options?.cwdOverride ?? launchCwd;
+		assertSafeResume(sessionPath, cwdOverride, layout, launchCwd);
+		return switchSession(sessionPath, { ...options, cwdOverride });
 	};
 	const importFromJsonl = runtime.importFromJsonl.bind(runtime);
 	runtime.importFromJsonl = async (inputPath, cwdOverride) => {
@@ -435,8 +436,9 @@ function installSessionBoundary(
 				"The Archivist session location is invalid.",
 			);
 		}
-		assertSafeResume(inputPath, cwdOverride, layout, launchCwd);
-		return importFromJsonl(inputPath, cwdOverride);
+		const effectiveCwd = cwdOverride ?? launchCwd;
+		assertSafeResume(inputPath, effectiveCwd, layout, launchCwd);
+		return importFromJsonl(inputPath, effectiveCwd);
 	};
 }
 
