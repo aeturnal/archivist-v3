@@ -36,8 +36,9 @@ export interface CliDependencies<
 	Runtime extends CliRuntime = AgentSessionRuntime,
 > {
 	readonly nodeVersion: string;
+	getWorkingDirectory(): string;
 	createContainer(): Promise<Container>;
-	createRuntime(container: Container): Promise<Runtime>;
+	createRuntime(container: Container, launchCwd: string): Promise<Runtime>;
 	write(line: string): void;
 	runInteractive(
 		runtime: Runtime,
@@ -113,6 +114,7 @@ const interactiveOptions: InteractiveLaunchOptions = {
 
 const productionCliDependencies: CliDependencies = {
 	nodeVersion: process.versions.node,
+	getWorkingDirectory: () => process.cwd(),
 	createContainer: createArchivistContainer,
 	createRuntime: createArchivistRuntime,
 	write(line) {
@@ -172,6 +174,7 @@ export async function main(
 		throw stableError("ARCHIVIST_CLI_INVALID", "Archivist received unsupported command arguments.");
 	}
 
+	const launchCwd = dependencies.getWorkingDirectory();
 	const container = await dependencies.createContainer();
 	if (checkOnly) {
 		let primaryFailure: unknown;
@@ -191,7 +194,7 @@ export async function main(
 
 	let runtime: CliRuntime;
 	try {
-		runtime = await dependencies.createRuntime(container);
+		runtime = await dependencies.createRuntime(container, launchCwd);
 	} catch (error) {
 		try {
 			await dispose(undefined, container);

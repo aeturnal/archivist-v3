@@ -374,6 +374,7 @@ function assertSafeResume(
 	sessionPath: string,
 	cwdOverride: string | undefined,
 	layout: ArchivistContainer["layout"],
+	launchCwd: string,
 ): void {
 	try {
 		const sessionsDir = assertContained(layout, layout.sessionsDir);
@@ -403,7 +404,7 @@ function assertSafeResume(
 			"The Archivist session location is invalid.",
 		);
 	}
-	if (sessionManager.getCwd() !== layout.home) {
+	if (sessionManager.getCwd() !== launchCwd) {
 		throw stableError(
 			"ARCHIVIST_PI_CWD_INVALID",
 			"The Archivist session working directory cannot change.",
@@ -414,10 +415,11 @@ function assertSafeResume(
 function installSessionBoundary(
 	runtime: AgentSessionRuntime,
 	layout: ArchivistContainer["layout"],
+	launchCwd: string,
 ): void {
 	const switchSession = runtime.switchSession.bind(runtime);
 	runtime.switchSession = async (sessionPath, options) => {
-		assertSafeResume(sessionPath, options?.cwdOverride, layout);
+		assertSafeResume(sessionPath, options?.cwdOverride, layout, launchCwd);
 		return switchSession(sessionPath, options);
 	};
 	const importFromJsonl = runtime.importFromJsonl.bind(runtime);
@@ -433,7 +435,7 @@ function installSessionBoundary(
 				"The Archivist session location is invalid.",
 			);
 		}
-		assertSafeResume(inputPath, cwdOverride, layout);
+		assertSafeResume(inputPath, cwdOverride, layout, launchCwd);
 		return importFromJsonl(inputPath, cwdOverride);
 	};
 }
@@ -667,6 +669,7 @@ function installPromptGuard(
 
 export async function createArchivistRuntime(
 	container: ArchivistContainer,
+	launchCwd: string,
 	selection?: RuntimeSelection,
 ): Promise<AgentSessionRuntime> {
 	const piDir = dirname(container.layout.piAuth);
@@ -719,7 +722,7 @@ export async function createArchivistRuntime(
 		settingsManager,
 	);
 	const services: AgentSessionServices = {
-		cwd: container.layout.home,
+		cwd: launchCwd,
 		agentDir: piDir,
 		modelRuntime,
 		settingsManager,
@@ -733,9 +736,9 @@ export async function createArchivistRuntime(
 		sessionStartEvent,
 	}) => {
 		if (
-			cwd !== container.layout.home ||
+			cwd !== launchCwd ||
 			agentDir !== piDir ||
-			sessionManager.getCwd() !== container.layout.home
+			sessionManager.getCwd() !== launchCwd
 		) {
 			throw stableError(
 				"ARCHIVIST_PI_CWD_INVALID",
@@ -792,16 +795,16 @@ export async function createArchivistRuntime(
 		};
 	};
 	const sessionManager = SessionManager.create(
-		container.layout.home,
+		launchCwd,
 		container.layout.sessionsDir,
 	);
 	const runtime = await createAgentSessionRuntime(createRuntime, {
-		cwd: container.layout.home,
+		cwd: launchCwd,
 		agentDir: piDir,
 		sessionManager,
 	});
 	coordinator.bind(runtime.session);
-	installSessionBoundary(runtime, container.layout);
+	installSessionBoundary(runtime, container.layout, launchCwd);
 		installRuntimeDisposal(runtime, settingsManager, snapshot);
 		coordinators.set(runtime, coordinator);
 		return runtime;

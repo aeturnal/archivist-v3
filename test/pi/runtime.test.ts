@@ -142,7 +142,7 @@ function fakeRuntimeFixture(): FakeRuntimeFixture {
 async function createWithFakeRuntime(app: ArchivistContainer): Promise<FakeRuntimeFixture> {
 	const fixture = fakeRuntimeFixture();
 	vi.mocked(createAgentSessionRuntime).mockResolvedValueOnce(fixture.runtime);
-	await createArchivistRuntime(app, selection);
+	await createArchivistRuntime(app, app.layout.home, selection);
 	return fixture;
 }
 
@@ -252,8 +252,10 @@ afterEach(() => {
 	vi.mocked(createAgentSessionRuntime).mockClear();
 });
 
-it("uses isolated managers, literal resources, explicit model/thinking, and exactly seven custom tools", async () => {
+it("uses the launch directory for sessions while keeping session files private", async () => {
 	const app = await appWithCredential();
+	const launchCwd = resolve(app.layout.home, "launch-workspace");
+	await mkdir(launchCwd);
 	const originalModelCreate = ModelRuntime.create.bind(ModelRuntime);
 	const modelCreates: CreateModelRuntimeOptions[] = [];
 	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
@@ -272,7 +274,7 @@ it("uses isolated managers, literal resources, explicit model/thinking, and exac
 		new Error("getAvailable must not be called"),
 	);
 
-	const runtime = await createArchivistRuntime(app, selection);
+	const runtime = await createArchivistRuntime(app, launchCwd, selection);
 	try {
 		expect(modelCreates).toEqual([expect.objectContaining({
 			credentials: expect.any(Object),
@@ -280,16 +282,16 @@ it("uses isolated managers, literal resources, explicit model/thinking, and exac
 			allowModelNetwork: false,
 		})]);
 		expect(modelCreates[0]).not.toHaveProperty("authPath");
-		expect(sessionCreates).toEqual([[app.layout.home, app.layout.sessionsDir]]);
+		expect(sessionCreates).toEqual([[launchCwd, app.layout.sessionsDir]]);
 		expect(settingsCreates).not.toHaveBeenCalled();
 		expect(settingsInMemory).not.toHaveBeenCalled();
 		expect(runtime.services.settingsManager.isProjectTrusted()).toBe(false);
-		expect(runtime.cwd).toBe(app.layout.home);
+		expect(runtime.cwd).toBe(launchCwd);
 		expect(runtime.services.agentDir).toBe(dirname(app.layout.piAuth));
 		expect(runtime.services.modelRuntime).toBe(runtime.session.modelRuntime);
 		expect(runtime.session.model).toMatchObject({ provider: "openai", id: "gpt-5" });
 		expect(runtime.session.thinkingLevel).toBe("medium");
-		expect(runtime.session.sessionManager.getCwd()).toBe(app.layout.home);
+		expect(runtime.session.sessionManager.getCwd()).toBe(launchCwd);
 		expect(runtime.session.sessionManager.getSessionDir()).toBe(app.layout.sessionsDir);
 		expect(runtime.session.getActiveToolNames()).toEqual(toolNames);
 		expect(runtime.session.agent.state.tools.map((tool) => tool.name)).toEqual(toolNames);
@@ -309,7 +311,7 @@ it("starts without configuration with the bundled policy and exactly seven Archi
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
 
-	const runtime = await createArchivistRuntime(app);
+	const runtime = await createArchivistRuntime(app, app.layout.home);
 	try {
 		expect(runtime.modelFallbackMessage).toBe(
 			"No authenticated model is selected. Use /login, then /model. Corpus import and search require an OpenAI API key from /login openai.",
@@ -356,7 +358,7 @@ it("does not use ambient Pi files or environment credentials without configurati
 	process.env.OPENAI_API_KEY = "ambient-openai-secret";
 	process.env.ANTHROPIC_API_KEY = "ambient-anthropic-secret";
 	try {
-		const runtime = await createArchivistRuntime(app);
+		const runtime = await createArchivistRuntime(app, app.layout.home);
 		try {
 			expect(await runtime.services.modelRuntime.listCredentials()).toEqual([]);
 			expect(runtime.session.resourceLoader.getAgentsFiles().agentsFiles).toEqual([
@@ -390,7 +392,7 @@ it("restores a complete built-in provider, model, and thinking selection", async
 		defaultThinkingLevel: "high",
 	}));
 
-	const runtime = await createArchivistRuntime(app);
+	const runtime = await createArchivistRuntime(app, app.layout.home);
 	try {
 		expect(runtime.session.model).toMatchObject({ provider: "openai", id: "gpt-5" });
 		expect(runtime.session.thinkingLevel).toBe("medium");
@@ -408,7 +410,7 @@ it("restores a complete built-in provider, model, and thinking selection", async
 
 it("persists model selection before disposal and changes the current session immediately", async () => {
 	const app = await appWithCredential();
-	const runtime = await createArchivistRuntime(app, selection);
+	const runtime = await createArchivistRuntime(app, app.layout.home, selection);
 	const selected = runtime.services.modelRuntime.getModel("openai", "gpt-5.5");
 	if (selected === undefined) throw new Error("Expected a second authenticated model.");
 	try {
@@ -418,7 +420,7 @@ it("persists model selection before disposal and changes the current session imm
 		await runtime.dispose();
 	}
 
-	const restored = await createArchivistRuntime(app);
+	const restored = await createArchivistRuntime(app, app.layout.home);
 	try {
 		expect(restored.session.model).toMatchObject({ provider: "openai", id: "gpt-5.5" });
 		expect(restored.services.settingsManager.getDefaultProvider()).toBe("openai");
@@ -430,7 +432,7 @@ it("persists model selection before disposal and changes the current session imm
 
 it("uses the latest live model and thinking settings for a new blank session", async () => {
 	const app = await appWithCredential();
-	const runtime = await createArchivistRuntime(app, selection);
+	const runtime = await createArchivistRuntime(app, app.layout.home, selection);
 	const selected = runtime.services.modelRuntime.getModel("openai", "gpt-5.5");
 	if (selected === undefined) throw new Error("Expected a second authenticated model.");
 	try {
@@ -448,7 +450,7 @@ it("uses the latest live model and thinking settings for a new blank session", a
 
 it("persists thinking selection before disposal and changes the current session immediately", async () => {
 	const app = await appWithCredential();
-	const runtime = await createArchivistRuntime(app, selection);
+	const runtime = await createArchivistRuntime(app, app.layout.home, selection);
 	try {
 		runtime.session.setThinkingLevel("low");
 		expect(runtime.session.thinkingLevel).toBe("low");
@@ -456,7 +458,7 @@ it("persists thinking selection before disposal and changes the current session 
 		await runtime.dispose();
 	}
 
-	const restored = await createArchivistRuntime(app);
+	const restored = await createArchivistRuntime(app, app.layout.home);
 	try {
 		expect(restored.session.thinkingLevel).toBe("low");
 		expect(restored.services.settingsManager.getDefaultThinkingLevel()).toBe("low");
@@ -467,7 +469,7 @@ it("persists thinking selection before disposal and changes the current session 
 
 it("reports settings failure before provider use on the next ordinary prompt", async () => {
 	const app = await appWithCredential();
-	const runtime = await createArchivistRuntime(app, selection);
+	const runtime = await createArchivistRuntime(app, app.layout.home, selection);
 	const settings = runtime.services.settingsManager;
 	vi.spyOn(settings, "flush").mockResolvedValue();
 	vi.spyOn(settings, "drainErrors").mockReturnValueOnce([{
@@ -485,7 +487,7 @@ it("reports settings failure before provider use on the next ordinary prompt", a
 
 it("drains settings errors after a flush rejection before provider use", async () => {
 	const app = await appWithCredential();
-	const runtime = await createArchivistRuntime(app, selection);
+	const runtime = await createArchivistRuntime(app, app.layout.home, selection);
 	const settings = runtime.services.settingsManager;
 	const drainErrors = vi.spyOn(settings, "drainErrors").mockReturnValue([]);
 	vi.spyOn(settings, "flush").mockRejectedValueOnce(new Error("private write failure"));
@@ -502,7 +504,7 @@ it("drains settings errors after a flush rejection before provider use", async (
 it("reports settings failure during disposal while still cleaning snapshots and sharing concurrent callers", async () => {
 	const app = await appWithCredential();
 	await writeFile(app.layout.piModels, '{"providers":{}}', { mode: 0o600 });
-	const runtime = await createArchivistRuntime(app, selection);
+	const runtime = await createArchivistRuntime(app, app.layout.home, selection);
 	const settings = runtime.services.settingsManager;
 	vi.spyOn(settings, "flush").mockResolvedValue();
 	vi.spyOn(settings, "drainErrors").mockReturnValueOnce([{
@@ -530,7 +532,7 @@ it("keeps Pi disposal failure primary while draining settings errors and cleanin
 		code: "ARCHIVIST_PI_DISPOSAL_FAILED",
 	});
 	vi.spyOn(AgentSessionRuntime.prototype, "dispose").mockRejectedValueOnce(primary);
-	const runtime = await createArchivistRuntime(app, selection);
+	const runtime = await createArchivistRuntime(app, app.layout.home, selection);
 	const settings = runtime.services.settingsManager;
 	vi.spyOn(settings, "flush").mockResolvedValue();
 	vi.spyOn(settings, "drainErrors").mockReturnValueOnce([{
@@ -550,7 +552,7 @@ it("opens unconfigured for a partial selection", async () => {
 		defaultProvider: "partial-provider",
 	}), { mode: 0o600 });
 
-	const runtime = await createArchivistRuntime(app);
+	const runtime = await createArchivistRuntime(app, app.layout.home);
 	try {
 		expect(runtime.session.model).not.toMatchObject({ provider: "partial-provider" });
 	} finally {
@@ -566,7 +568,7 @@ it("opens unconfigured when a saved provider is not a string", async () => {
 		defaultThinkingLevel: "medium",
 	}), { mode: 0o600 });
 
-	const runtime = await createArchivistRuntime(app);
+	const runtime = await createArchivistRuntime(app, app.layout.home);
 	await runtime.dispose();
 });
 
@@ -578,7 +580,7 @@ it("opens unconfigured when a saved provider and model are unavailable", async (
 		defaultThinkingLevel: "medium",
 	}), { mode: 0o600 });
 
-	const runtime = await createArchivistRuntime(app);
+	const runtime = await createArchivistRuntime(app, app.layout.home);
 	try {
 		expect(runtime.session.model).not.toMatchObject({
 			provider: "openai",
@@ -594,7 +596,7 @@ async function expectSettingsFailureBeforeRuntime(
 	secret: string,
 ): Promise<void> {
 	const modelCreate = vi.spyOn(ModelRuntime, "create");
-	const failure = await createArchivistRuntime(app, selection).catch((error) => error);
+	const failure = await createArchivistRuntime(app, app.layout.home, selection).catch((error) => error);
 	expect(failure).toEqual({
 		code: "ARCHIVIST_PI_SETTINGS_INVALID",
 		message: "The isolated Pi settings are invalid.",
@@ -661,7 +663,7 @@ async function expectModelsFailureBeforeRuntime(
 	secret: string,
 ): Promise<void> {
 	const modelCreate = vi.spyOn(ModelRuntime, "create");
-	const failure = await createArchivistRuntime(app, selection).catch((error) => error);
+	const failure = await createArchivistRuntime(app, app.layout.home, selection).catch((error) => error);
 	expect(failure).toEqual({
 		code: "ARCHIVIST_PI_MODELS_INVALID",
 		message: "The isolated Pi model configuration is invalid.",
@@ -724,7 +726,7 @@ it("restores a custom model from an isolated snapshot that survives original rep
 		return originalCreate(options);
 	});
 
-	const runtime = await createArchivistRuntime(app);
+	const runtime = await createArchivistRuntime(app, app.layout.home);
 	try {
 		if (modelsPath === null || modelsPath === undefined) throw new Error("Expected snapshot path.");
 		expect(runtime.session.model).toMatchObject({ provider: "openai", id: "snapshot-model" });
@@ -753,7 +755,7 @@ it("cleans a model snapshot after runtime creation failure", async () => {
 		throw new Error("model runtime creation failed");
 	});
 
-	await expect(createArchivistRuntime(app, selection)).rejects.toThrow("model runtime creation failed");
+	await expect(createArchivistRuntime(app, app.layout.home, selection)).rejects.toThrow("model runtime creation failed");
 	if (modelsPath === null || modelsPath === undefined) throw new Error("Expected snapshot path.");
 	await expect(lstat(modelsPath)).rejects.toMatchObject({ code: "ENOENT" });
 	await expect(lstat(dirname(modelsPath))).rejects.toMatchObject({ code: "ENOENT" });
@@ -772,7 +774,7 @@ it("cleans a model snapshot after Pi runtime creation failure", async () => {
 		new Error("Pi runtime creation failed"),
 	);
 
-	await expect(createArchivistRuntime(app, selection)).rejects.toThrow("Pi runtime creation failed");
+	await expect(createArchivistRuntime(app, app.layout.home, selection)).rejects.toThrow("Pi runtime creation failed");
 	if (modelsPath === null || modelsPath === undefined) throw new Error("Expected snapshot path.");
 	await expect(lstat(modelsPath)).rejects.toMatchObject({ code: "ENOENT" });
 	await expect(lstat(dirname(modelsPath))).rejects.toMatchObject({ code: "ENOENT" });
@@ -792,7 +794,7 @@ it("shares concurrent and subsequent disposal while preserving the primary error
 	});
 	vi.mocked(createAgentSessionRuntime).mockResolvedValueOnce(fixture.runtime);
 
-	await createArchivistRuntime(app, selection);
+	await createArchivistRuntime(app, app.layout.home, selection);
 	if (modelsPath === null || modelsPath === undefined) throw new Error("Expected snapshot path.");
 	const first = fixture.runtime.dispose();
 	let secondSettled = false;
@@ -835,7 +837,7 @@ it("cleans a model snapshot exactly once after Pi runtime disposal and preserves
 	});
 	vi.mocked(createAgentSessionRuntime).mockResolvedValueOnce(fixture.runtime);
 
-	await createArchivistRuntime(app, selection);
+	await createArchivistRuntime(app, app.layout.home, selection);
 	if (modelsPath === null || modelsPath === undefined) throw new Error("Expected snapshot path.");
 	await expect(fixture.runtime.dispose()).rejects.toBe(primary);
 	await expect(lstat(modelsPath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -849,7 +851,7 @@ async function expectAuthFailureBeforeRuntime(
 	secret: string,
 ): Promise<void> {
 	const modelCreate = vi.spyOn(ModelRuntime, "create");
-	const failure = await createArchivistRuntime(app, selection).catch((error) => error);
+	const failure = await createArchivistRuntime(app, app.layout.home, selection).catch((error) => error);
 	expect(failure).toMatchObject({
 		code: "ARCHIVIST_PI_AUTH_INVALID",
 	});
@@ -863,7 +865,7 @@ it("allows an explicit selection without an auth file", async () => {
 	const app = await appWithCredential();
 	await unlink(app.layout.piAuth);
 
-	const runtime = await createArchivistRuntime(app, selection);
+	const runtime = await createArchivistRuntime(app, app.layout.home, selection);
 	await runtime.dispose();
 });
 
@@ -966,7 +968,7 @@ it.each([
 	[{ type: "unknown", key: "secret" }, "unknown type"],
 ] as const)("rejects a structurally invalid stored %s credential", async (credential, _label) => {
 	const app = await appWithCredential(credential);
-	await expect(createArchivistRuntime(app, selection)).rejects.toMatchObject({
+	await expect(createArchivistRuntime(app, app.layout.home, selection)).rejects.toMatchObject({
 		code: "ARCHIVIST_PI_AUTH_INVALID",
 	});
 });
@@ -1095,7 +1097,7 @@ it("binds one live replacement prompt guard for new, resumed, and forked session
 		capturedFactory = factory;
 		return fixture.runtime;
 	});
-	await createArchivistRuntime(app, selection);
+	await createArchivistRuntime(app, app.layout.home, selection);
 	if (capturedFactory === undefined || !(credentials instanceof IsolatedCredentialStore)) {
 		throw new Error("Expected runtime factory and live isolated credentials.");
 	}
@@ -1156,7 +1158,7 @@ it("keeps the replacement prompt guard independent from pending old-session auth
 		capturedFactory = factory;
 		return fixture.runtime;
 	});
-	await createArchivistRuntime(app, selection);
+	await createArchivistRuntime(app, app.layout.home, selection);
 	if (capturedFactory === undefined || !(credentials instanceof IsolatedCredentialStore)) {
 		throw new Error("Expected runtime factory and live isolated credentials.");
 	}
@@ -1205,7 +1207,7 @@ it("prompt guard delegates slash commands unchanged without isolated credentials
 
 it("keeps explicit unavailable models and invalid selections strict", async () => {
 	const app = await appWithCredential();
-	await expect(createArchivistRuntime(app, {
+	await expect(createArchivistRuntime(app, app.layout.home, {
 		...selection,
 		modelId: "not-a-real-model",
 	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_MODEL_UNAVAILABLE" });
@@ -1215,11 +1217,11 @@ it("keeps explicit unavailable models and invalid selections strict", async () =
 		{ ...selection, provider: "" },
 		{ ...selection, modelId: " gpt-5" },
 	] as RuntimeSelection[]) {
-		await expect(createArchivistRuntime(app, candidate)).rejects.toMatchObject({
+		await expect(createArchivistRuntime(app, app.layout.home, candidate)).rejects.toMatchObject({
 			code: "ARCHIVIST_PI_SELECTION_INVALID",
 		});
 	}
-	await expect(createArchivistRuntime(app, {
+	await expect(createArchivistRuntime(app, app.layout.home, {
 		...selection,
 		thinking: "extreme" as RuntimeSelection["thinking"],
 	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_THINKING_INVALID" });
@@ -1232,7 +1234,7 @@ it("rejects runtime factory cwd changes away from Archivist home", async () => {
 		capturedFactory = factory;
 		return fakeRuntimeFixture().runtime;
 	});
-	await createArchivistRuntime(app, selection);
+	await createArchivistRuntime(app, app.layout.home, selection);
 	const foreignManager = SessionManager.inMemory(resolve(app.layout.home, "foreign"));
 	await expect(capturedFactory?.({
 		cwd: resolve(app.layout.home, "foreign"),
@@ -1248,7 +1250,7 @@ it("rejects external session managers despite an Archivist working directory", a
 		capturedFactory = factory;
 		return fakeRuntimeFixture().runtime;
 	});
-	await createArchivistRuntime(app, selection);
+	await createArchivistRuntime(app, app.layout.home, selection);
 	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
 
 	const externalDir = SessionManager.create(
@@ -1280,7 +1282,7 @@ it("rejects symlinked session files even when their lexical path is under the se
 		capturedFactory = factory;
 		return fakeRuntimeFixture().runtime;
 	});
-	await createArchivistRuntime(app, selection);
+	await createArchivistRuntime(app, app.layout.home, selection);
 	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
 	const externalFile = resolve(app.layout.home, "external-session.jsonl");
 	await writeFile(externalFile, sessionJsonl(app.layout.home));
@@ -1311,7 +1313,7 @@ it("retains Pi's clamped thinking level after passing a valid saved level", asyn
 		capturedFactory = factory;
 		return fakeRuntimeFixture().runtime;
 	});
-	await createArchivistRuntime(app);
+	await createArchivistRuntime(app, app.layout.home);
 	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
 	const created = fakeRuntimeFixture();
 	Object.defineProperty(created.session, "thinkingLevel", { value: "low" });
@@ -1494,7 +1496,7 @@ it("runs retrieval_error through production tools, correction, publication, and 
 		capturedFactory = factory;
 		return fixture.runtime;
 	});
-	await createArchivistRuntime(app, selection);
+	await createArchivistRuntime(app, app.layout.home, selection);
 	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
 
 	const replacement = new FakeSession();
@@ -1714,7 +1716,7 @@ it("resets coordinator state when a replacement session binds", async () => {
 		capturedFactory = factory;
 		return fixture.runtime;
 	});
-	await createArchivistRuntime(app, selection);
+	await createArchivistRuntime(app, app.layout.home, selection);
 	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
 	const oldSearch = await app.search.search("old session search");
 	const newSearch = await app.search.search("new session search");
@@ -1758,7 +1760,7 @@ it("resets the shared search gate only when a replacement session binds", async 
 		capturedFactory = factory;
 		return fixture.runtime;
 	});
-	await createArchivistRuntime(app, selection);
+	await createArchivistRuntime(app, app.layout.home, selection);
 	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
 
 	const replacement = new FakeSession();
@@ -1824,7 +1826,7 @@ it("does not await replacement-session pending work after a concurrent rebind", 
 		capturedFactory = factory;
 		return fixture.runtime;
 	});
-	await createArchivistRuntime(app, selection);
+	await createArchivistRuntime(app, app.layout.home, selection);
 	if (capturedFactory === undefined) throw new Error("Expected runtime factory.");
 	const oldIdle = deferred<void>();
 	fixture.session.waitForIdle.mockImplementationOnce(() => oldIdle.promise);

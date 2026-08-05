@@ -40,8 +40,9 @@ function dependencies(overrides: Partial<FakeDependencies> = {}) {
 	const removeExitListener = vi.fn();
 	const values: FakeDependencies = {
 		nodeVersion: "22.19.0",
+		getWorkingDirectory: vi.fn(() => "/test-launch-directory"),
 		createContainer: vi.fn(async () => app),
-		createRuntime: vi.fn(async () => runtime),
+		createRuntime: vi.fn(async (_container, _launchCwd) => runtime),
 		write: vi.fn((line: string) => output.push(line)),
 		runInteractive: vi.fn(async (_runtime, _options, onReady) => {
 			events.push("pi:init");
@@ -149,6 +150,22 @@ it("disposes the check container once and preserves the primary check failure", 
 	expect(fixture.app.dispose).toHaveBeenCalledOnce();
 });
 
+it("captures the launch directory once and passes it to runtime creation", async () => {
+	const fixture = dependencies();
+	const getWorkingDirectory = vi
+		.fn<() => string>()
+		.mockReturnValue("/workspace/from-launch");
+	fixture.values.getWorkingDirectory = getWorkingDirectory;
+
+	await main([], fixture.values);
+
+	expect(getWorkingDirectory).toHaveBeenCalledOnce();
+	expect(fixture.values.createRuntime).toHaveBeenCalledWith(
+		fixture.app,
+		"/workspace/from-launch",
+	);
+});
+
 it("shows the setup notice in the first TUI launch before installing hooks and cleans up", async () => {
 	const fixture = dependencies();
 	Object.assign(fixture.runtime, {
@@ -156,7 +173,10 @@ it("shows the setup notice in the first TUI launch before installing hooks and c
 	});
 	await main([], fixture.values);
 
-	expect(fixture.values.createRuntime).toHaveBeenCalledWith(fixture.app);
+	expect(fixture.values.createRuntime).toHaveBeenCalledWith(
+		fixture.app,
+		"/test-launch-directory",
+	);
 	expect(fixture.values.runInteractive).toHaveBeenCalledWith(
 		fixture.runtime,
 		{
