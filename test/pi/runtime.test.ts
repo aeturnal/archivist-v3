@@ -905,6 +905,38 @@ it("blocks the same session's next prompt after logout through the live credenti
 	expect(fixture.session.subscribeCount).toBe(1);
 });
 
+it("keeps openai and openai-codex authorization independent during same-session login and logout", async () => {
+	const app = await appWithCredential();
+	const originalModelCreate = ModelRuntime.create.bind(ModelRuntime);
+	let credentials: CreateModelRuntimeOptions["credentials"] | undefined;
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
+		credentials = options?.credentials;
+		return originalModelCreate(options);
+	});
+	const fixture = await createWithFakeRuntime(app);
+	if (credentials === undefined) throw new Error("Expected live isolated credentials.");
+
+	await (fixture.session as unknown as AgentSession).prompt("openai before codex login");
+	await credentials.modify("openai-codex", async () => ({
+		type: "oauth",
+		access: "codex-access",
+		refresh: "codex-refresh",
+		expires: Date.now() + 60_000,
+	}));
+	await credentials.delete("openai");
+	await expect((fixture.session as unknown as AgentSession).prompt("openai after logout")).rejects
+		.toMatchObject({ code: "ARCHIVIST_PI_AUTH_REQUIRED" });
+	fixture.session.model.provider = "openai-codex";
+	await (fixture.session as unknown as AgentSession).prompt("codex after openai logout");
+	await credentials.delete("openai-codex");
+	await expect((fixture.session as unknown as AgentSession).prompt("codex after logout")).rejects
+		.toMatchObject({ code: "ARCHIVIST_PI_AUTH_REQUIRED" });
+
+	expect(fixture.session.originalPrompt).toHaveBeenCalledTimes(2);
+	expect(fixture.session.originalPrompt).toHaveBeenNthCalledWith(1, "openai before codex login", undefined);
+	expect(fixture.session.originalPrompt).toHaveBeenNthCalledWith(2, "codex after openai logout", undefined);
+});
+
 it("binds one live replacement prompt guard for new, resumed, and forked sessions", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
@@ -959,6 +991,54 @@ it("binds one live replacement prompt guard for new, resumed, and forked session
 	expect(fixture.session.unsubscribeCount).toBe(1);
 	expect(fresh.unsubscribeCount).toBe(1);
 	expect(resumed.unsubscribeCount).toBe(1);
+});
+
+it("keeps the replacement prompt guard independent from pending old-session authorization", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const originalModelCreate = ModelRuntime.create.bind(ModelRuntime);
+	let credentials: CreateModelRuntimeOptions["credentials"] | undefined;
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
+		credentials = options?.credentials;
+		return originalModelCreate(options);
+	});
+	const fixture = fakeRuntimeFixture();
+	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
+	vi.mocked(createAgentSessionRuntime).mockImplementationOnce(async (factory) => {
+		capturedFactory = factory;
+		return fixture.runtime;
+	});
+	await createArchivistRuntime(app, selection);
+	if (capturedFactory === undefined || credentials === undefined) {
+		throw new Error("Expected runtime factory and live isolated credentials.");
+	}
+	const oldAuthorization = deferred<boolean>();
+	const hasUsableCredential = vi.spyOn(credentials, "hasUsableCredential")
+		.mockImplementationOnce(async () => oldAuthorization.promise);
+	const oldPrompt = (fixture.session as unknown as AgentSession).prompt("old pending prompt");
+	expect(hasUsableCredential).toHaveBeenCalledExactlyOnceWith("openai");
+
+	const replacement = new FakeSession();
+	vi.mocked(createAgentSessionFromServices).mockResolvedValueOnce({
+		session: replacement as unknown as AgentSession,
+		extensionsResult: {} as never,
+	});
+	await capturedFactory({
+		cwd: app.layout.home,
+		agentDir: dirname(app.layout.piAuth),
+		sessionManager: SessionManager.create(app.layout.home, app.layout.sessionsDir),
+		sessionStartEvent: { reason: "new" } as never,
+	});
+	await expect((replacement as unknown as AgentSession).prompt("replacement while old pending")).rejects
+		.toMatchObject({ code: "ARCHIVIST_PI_AUTH_REQUIRED" });
+	oldAuthorization.resolve(true);
+	await oldPrompt;
+	await expect((replacement as unknown as AgentSession).prompt("replacement after old completion")).rejects
+		.toMatchObject({ code: "ARCHIVIST_PI_AUTH_REQUIRED" });
+
+	expect(fixture.session.originalPrompt).toHaveBeenCalledExactlyOnceWith("old pending prompt", undefined);
+	expect(replacement.originalPrompt).not.toHaveBeenCalled();
 });
 
 it("prompt guard delegates slash commands unchanged without isolated credentials", async () => {
