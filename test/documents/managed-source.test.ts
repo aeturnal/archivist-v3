@@ -64,6 +64,9 @@ it.each([
 
 	expect(copy.mediaType).toBe(mediaType);
 	expect(await store.exists(copy.documentId, copy.versionId)).toBe(true);
+	expect(Array.from(await store.readFinal(copy.documentId, copy.versionId))).toEqual(
+		Array.from(Buffer.from("contents")),
+	);
 });
 
 it("reads the exact staged bytes and reports their literal length and SHA-256", async () => {
@@ -89,24 +92,35 @@ it("reads the exact staged bytes and reports their literal length and SHA-256", 
 	);
 });
 
-it("reads a staged copy before finalization and keeps finalized reads compatible", async () => {
+it("distinguishes staged and final reads and cleans an absent version repeatedly", async () => {
 	const layout = await temporaryLayout();
-	const original = await writeFixture(layout.home, "notes.md", "managed bytes");
+	const original = await writeFixture(layout.home, "guide.md", "# Guide\ntext");
 	const store = new ManagedSourceStore(layout.sourcesDir);
-	const copy = await store.stageFromOriginal({
+	await store.stageFromOriginal({
 		originalPath: original,
-		documentId: "doc_staged_read",
-		versionId: "ver_staged_read",
+		documentId: "doc_a",
+		versionId: "ver_a",
 		mediaType: "text/markdown",
 	});
 
-	expect(Array.from(await store.read(copy.documentId, copy.versionId))).toEqual(
-		Array.from(Buffer.from("managed bytes")),
+	expect(Array.from(await store.readStaged("doc_a", "ver_a"))).toEqual(
+		Array.from(Buffer.from("# Guide\ntext")),
 	);
-	await store.finalize(copy.documentId, copy.versionId);
-	expect(Array.from(await store.read(copy.documentId, copy.versionId))).toEqual(
-		Array.from(Buffer.from("managed bytes")),
+	await expect(store.readFinal("doc_a", "ver_a")).rejects.toThrow(
+		"Managed source does not exist.",
 	);
+	await store.finalize("doc_a", "ver_a");
+	await expect(store.readStaged("doc_a", "ver_a")).rejects.toThrow(
+		"Managed source does not exist.",
+	);
+	expect(Array.from(await store.readFinal("doc_a", "ver_a"))).toEqual(
+		Array.from(Buffer.from("# Guide\ntext")),
+	);
+	await store.discard("doc_a", "ver_a");
+	await expect(store.discard("doc_a", "ver_a")).resolves.toBeUndefined();
+	await expect(readdir(join(layout.sourcesDir, "doc_a"))).rejects.toMatchObject({
+		code: "ENOENT",
+	});
 });
 
 it("rejects unsupported extensions and mismatched media types with path-free errors", async () => {
@@ -247,6 +261,8 @@ it("rejects traversal and separator characters in runtime IDs on every operation
 			}),
 		() => store.finalize("doc_safe", invalidVersionId),
 		() => store.read(invalidDocumentId, "ver_safe"),
+		() => store.readStaged(invalidDocumentId, "ver_safe"),
+		() => store.readFinal(invalidDocumentId, "ver_safe"),
 		() => store.discard("doc_safe", invalidVersionId),
 		() => store.discardStaged("doc_safe", invalidVersionId),
 		() => store.exists(invalidDocumentId, "ver_safe"),
@@ -322,7 +338,9 @@ it("discards either a staged or finalized managed source", async () => {
 		mediaType: "text/markdown",
 	});
 	await store.discard("doc_staged", "ver_staged");
-	expect(await readdir(join(layout.sourcesDir, "doc_staged"))).toEqual([]);
+	await expect(readdir(join(layout.sourcesDir, "doc_staged"))).rejects.toMatchObject({
+		code: "ENOENT",
+	});
 
 	await store.stageFromOriginal({
 		originalPath: original,
@@ -415,7 +433,7 @@ it("allows only one concurrent finalize to publish without replacement", async (
 		message: "Managed source already exists.",
 	});
 	expect(
-		Array.from(await store.read("doc_concurrent", "ver_concurrent")),
+		Array.from(await store.readFinal("doc_concurrent", "ver_concurrent")),
 	).toEqual([109, 97, 110, 97, 103, 101, 100]);
 	expect(await readdir(join(layout.sourcesDir, "doc_concurrent"))).toEqual([
 		"ver_concurrent.md",
@@ -442,6 +460,9 @@ it.skipIf(process.platform === "win32")(
 		await unlink(stagedPath);
 		await symlink(target, stagedPath);
 		await expect(
+			store.readStaged("doc_staged_link", "ver_staged_link"),
+		).rejects.toThrow("Managed source entry is unsafe.");
+		await expect(
 			store.finalize("doc_staged_link", "ver_staged_link"),
 		).rejects.toThrow("Managed source entry is unsafe.");
 
@@ -458,6 +479,9 @@ it.skipIf(process.platform === "win32")(
 			(secondStagedName as string).replace(/\.staged$/, ""),
 		);
 		await symlink(target, finalPath);
+		await expect(
+			store.readFinal("doc_final_link", "ver_final_link"),
+		).rejects.toThrow("Managed source entry is unsafe.");
 		await expect(
 			store.finalize("doc_final_link", "ver_final_link"),
 		).rejects.toThrow("Managed source entry is unsafe.");
@@ -489,6 +513,9 @@ it.skipIf(process.platform === "win32")(
 		await expect(store.read("doc_read_link", "ver_read_link")).rejects.toThrow(
 			"Managed source entry is unsafe.",
 		);
+		await expect(
+			store.readFinal("doc_read_link", "ver_read_link"),
+		).rejects.toThrow("Managed source entry is unsafe.");
 		await store.discard("doc_read_link", "ver_read_link");
 
 		expect(await readFile(target, "utf8")).toBe("outside");

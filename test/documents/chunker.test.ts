@@ -22,6 +22,7 @@ it("normalizes heading coordinates to half-open characters and inclusive lines",
 		characterEnd: 12,
 		lineStart: 1,
 		lineEnd: 2,
+		chunkingVersion: "heading-v1",
 	});
 	expect(chunks[1]).toMatchObject({
 		headingPath: ["Alpha", "Beta"],

@@ -5,6 +5,7 @@ import {
 	lstat,
 	mkdir,
 	open,
+	rmdir,
 	unlink,
 	type FileHandle,
 } from "node:fs/promises";
@@ -383,6 +384,18 @@ export class ManagedSourceStore {
 					}
 				}
 			}
+			if (states.length === 2) {
+				try {
+					await rmdir(documentDir);
+				} catch (error) {
+					if (
+						!isFileSystemError(error, "ENOENT") &&
+						!isFileSystemError(error, "ENOTEMPTY")
+					) {
+						throw error;
+					}
+				}
+			}
 		} catch (error) {
 			failPublicly(error, "Managed source could not be discarded.");
 		}
@@ -391,6 +404,28 @@ export class ManagedSourceStore {
 	public async read(
 		documentId: DocumentId,
 		versionId: VersionId,
+	): Promise<Uint8Array> {
+		return this.readEntry(documentId, versionId, ["staged", "final"]);
+	}
+
+	public async readStaged(
+		documentId: DocumentId,
+		versionId: VersionId,
+	): Promise<Uint8Array> {
+		return this.readEntry(documentId, versionId, ["staged"]);
+	}
+
+	public async readFinal(
+		documentId: DocumentId,
+		versionId: VersionId,
+	): Promise<Uint8Array> {
+		return this.readEntry(documentId, versionId, ["final"]);
+	}
+
+	private async readEntry(
+		documentId: DocumentId,
+		versionId: VersionId,
+		states: readonly ManagedEntryState[],
 	): Promise<Uint8Array> {
 		assertOpaqueId(documentId);
 		assertOpaqueId(versionId);
@@ -403,9 +438,11 @@ export class ManagedSourceStore {
 			if (!(await secureDirectory(documentDir, false))) {
 				throw new ManagedSourceError("Managed source does not exist.");
 			}
-			const entry =
-				(await findManagedEntry(documentDir, versionId, "staged")) ??
-				(await findManagedEntry(documentDir, versionId, "final"));
+			let entry: ManagedEntry | undefined;
+			for (const state of states) {
+				entry = await findManagedEntry(documentDir, versionId, state);
+				if (entry !== undefined) break;
+			}
 			if (entry === undefined) {
 				throw new ManagedSourceError("Managed source does not exist.");
 			}
