@@ -10,6 +10,9 @@ const health = {
 	index: "ready",
 	fingerprint: "public-fingerprint",
 	credential: "not_required",
+	embeddingCredential: "missing",
+	conversationalSelection: "missing",
+	conversationalCredential: "missing",
 } as const;
 
 type Signal = "SIGINT" | "SIGTERM";
@@ -120,6 +123,7 @@ it("prints only the deterministic redacted health allowlist without creating Pi"
 	expect(fixture.output).toEqual([JSON.stringify(health)]);
 	expect(Object.keys(JSON.parse(fixture.output[0] ?? "{}"))).toEqual([
 		"home", "embeddingProvider", "embeddingModel", "registry", "index", "fingerprint", "credential",
+		"embeddingCredential", "conversationalSelection", "conversationalCredential",
 	]);
 	expect(fixture.values.createRuntime).not.toHaveBeenCalled();
 	expect(fixture.values.runInteractive).not.toHaveBeenCalled();
@@ -145,14 +149,21 @@ it("disposes the check container once and preserves the primary check failure", 
 	expect(fixture.app.dispose).toHaveBeenCalledOnce();
 });
 
-it("initializes Pi before installing hooks, runs exact empty options, and cleans up", async () => {
+it("shows the setup notice in the first TUI launch before installing hooks and cleans up", async () => {
 	const fixture = dependencies();
+	Object.assign(fixture.runtime, {
+		modelFallbackMessage: "No authenticated model is selected. Use /login, then /model. Corpus import and search require an OpenAI API key from /login openai.",
+	});
 	await main([], fixture.values);
 
 	expect(fixture.values.createRuntime).toHaveBeenCalledWith(fixture.app);
 	expect(fixture.values.runInteractive).toHaveBeenCalledWith(
 		fixture.runtime,
-		{ initialImages: [], initialMessages: [] },
+		{
+			initialImages: [],
+			initialMessages: [],
+			modelFallbackMessage: "No authenticated model is selected. Use /login, then /model. Corpus import and search require an OpenAI API key from /login openai.",
+		},
 		expect.any(Function),
 	);
 	expect(fixture.events).toEqual([

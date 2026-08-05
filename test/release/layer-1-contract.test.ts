@@ -67,7 +67,7 @@ async function releaseText(): Promise<{ readonly readme: string; readonly layerO
 }
 
 it("documents the Layer 1 install, isolated runtime, and publication boundary", async () => {
-	const { readme } = await releaseText();
+	const { readme, layerOne } = await releaseText();
 
 	for (const command of ["npm install", "npm run build", "npm link", "archivist"]) {
 		expect(readme).toContain(command);
@@ -81,22 +81,18 @@ it("documents the Layer 1 install, isolated runtime, and publication boundary", 
 	expect(readme).toContain("<ARCHIVIST_HOME>/pi/settings.json");
 	expect(readme).toContain("<ARCHIVIST_HOME>/pi/auth.json");
 	expect(readme).toContain("<ARCHIVIST_HOME>/pi/models.json");
-	const setupCommand = [
-		"PI_CODING_AGENT_DIR=\"${ARCHIVIST_HOME:-$HOME/.archivist}/pi\"",
-		"npm exec -- pi",
-		"--no-approve",
-		"--no-context-files",
-		"--no-extensions",
-		"--no-skills",
-		"--no-prompt-templates",
-		"--no-themes",
-		"--no-tools",
-	].join(" ");
-	expect(readme).toContain(setupCommand);
-	expect(readme).toContain("no global `pi` is required");
-	expect(readme).not.toContain("PI_CODING_AGENT_DIR=<ARCHIVIST_HOME>/pi pi");
-	expect(readme).toContain("/login");
-	expect(readme).toContain("/model");
+	for (const command of ["archivist", "/login", "/model", "/login openai"]) {
+		expect(readme).toContain(command);
+	}
+	for (const document of [readme, layerOne]) {
+		expect(document).toContain("auth.json");
+		expect(document).toContain("settings.json");
+		expect(document).toContain("openai");
+		expect(document).toContain("openai-codex");
+		expect(document).toContain("without restarting");
+		expect(document).not.toContain("npm exec -- pi");
+		expect(document).not.toContain("PI_CODING_AGENT_DIR=");
+	}
 	expect(readme).toContain("Shift+Tab");
 	for (const setting of ["defaultProvider", "defaultModel", "defaultThinkingLevel"]) {
 		expect(readme).toContain(setting);

@@ -61,6 +61,8 @@ const THINKING_LEVELS: ReadonlySet<string> = new Set([
 const CORRECTION =
 	"Use submit_grounded_answer now. Do not reply with assistant prose.";
 const MAX_MODELS_BYTES = 1024 * 1024;
+const FIRST_RUN_MODEL_FALLBACK_MESSAGE =
+	"No authenticated model is selected. Use /login, then /model. Corpus import and search require an OpenAI API key from /login openai.";
 const NO_FOLLOW = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
 const NON_BLOCK = process.platform === "win32" ? 0 : constants.O_NONBLOCK;
 
@@ -758,7 +760,14 @@ export async function createArchivistRuntime(
 			customTools,
 		});
 		coordinator.bind(created.session);
-		return { ...created, services, diagnostics: [] };
+		return {
+			...created,
+			services,
+			diagnostics: [],
+			...(model === undefined
+				? { modelFallbackMessage: FIRST_RUN_MODEL_FALLBACK_MESSAGE }
+				: {}),
+		};
 	};
 	const sessionManager = SessionManager.create(
 		container.layout.home,

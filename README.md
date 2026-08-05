@@ -18,15 +18,18 @@ Use `archivist --check` for a redacted health operation. It is not an install or
 
 ## Isolated Pi configuration
 
-Run plain `archivist`. No provider, model, or thinking CLI flags exist. The bare command uses the exact provider, model, and thinking defaults in `<ARCHIVIST_HOME>/pi/settings.json`. Its credentials and models come only from `<ARCHIVIST_HOME>/pi/auth.json` and `<ARCHIVIST_HOME>/pi/models.json`. No normal Pi or project `.pi` settings are a fallback.
+Plain `archivist` always starts the Archivist TUI. No provider, model, or thinking CLI flags exist. The bare command uses the exact provider, model, and thinking defaults in `<ARCHIVIST_HOME>/pi/settings.json`. Its credentials and models come only from `<ARCHIVIST_HOME>/pi/auth.json` and `<ARCHIVIST_HOME>/pi/models.json`. No normal Pi or project `.pi` settings are a fallback.
 
-For first-run setup, run the checkout-local Pi 0.83 dependency; no global `pi` is required:
+On first launch, the TUI shows one setup notice. Complete the setup in that same TUI:
 
-```sh
-PI_CODING_AGENT_DIR="${ARCHIVIST_HOME:-$HOME/.archivist}/pi" npm exec -- pi --no-approve --no-context-files --no-extensions --no-skills --no-prompt-templates --no-themes --no-tools
+```text
+archivist
+/login
+/model
+/login openai
 ```
 
-These flags isolate setup only: they prevent project and ambient Pi resources from loading. In that session, use `/login`, then `/model`, then Shift+Tab to choose and persist the isolated global provider, model, and thinking choices. `/login` must persist the provider credential or OAuth in the isolated auth file as applicable; it is not an environment-credential fallback. For embeddings, persist a literal OpenAI API key in that file. Inside Archivist, only the bundled policy loads. The minimal settings file is:
+`/login` and `/model` persist only in Archivist’s isolated `auth.json` and `settings.json`, and take effect in the current session without restarting. Use Shift+Tab to choose and persist the thinking level. `openai` and `openai-codex` are separate conversational credentials. Use `/login openai` to store the separate literal OpenAI API key required for embeddings. Inside Archivist, only the bundled policy loads. The minimal settings file is:
 
 ```json
 {

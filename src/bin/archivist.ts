@@ -21,12 +21,14 @@ interface CliContainer {
 }
 
 interface CliRuntime {
+	readonly modelFallbackMessage?: string | undefined;
 	dispose(): Promise<void>;
 }
 
 interface InteractiveLaunchOptions {
 	readonly initialImages: readonly [];
 	readonly initialMessages: readonly [];
+	readonly modelFallbackMessage?: string;
 }
 
 export interface CliDependencies<
@@ -78,6 +80,9 @@ function formatHealth(health: HealthReport): string {
 		index: health.index,
 		fingerprint: health.fingerprint,
 		credential: health.credential,
+		embeddingCredential: health.embeddingCredential,
+		conversationalSelection: health.conversationalSelection,
+		conversationalCredential: health.conversationalCredential,
 	});
 }
 
@@ -117,6 +122,9 @@ const productionCliDependencies: CliDependencies = {
 		const mode = new InteractiveMode(runtime, {
 			initialImages: [...options.initialImages],
 			initialMessages: [...options.initialMessages],
+			...(options.modelFallbackMessage === undefined
+				? {}
+				: { modelFallbackMessage: options.modelFallbackMessage }),
 		});
 		let primaryFailure: unknown;
 		try {
@@ -231,7 +239,12 @@ export async function main(
 
 	let primaryFailure: unknown;
 	try {
-		await dependencies.runInteractive(runtime, interactiveOptions, onReady);
+		await dependencies.runInteractive(runtime, {
+			...interactiveOptions,
+			...(runtime.modelFallbackMessage === undefined
+				? {}
+				: { modelFallbackMessage: runtime.modelFallbackMessage }),
+		}, onReady);
 	} catch (error) {
 		primaryFailure = error;
 	} finally {

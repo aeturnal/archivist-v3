@@ -310,6 +310,9 @@ it("starts without configuration with the bundled policy and exactly seven Archi
 
 	const runtime = await createArchivistRuntime(app);
 	try {
+		expect(runtime.modelFallbackMessage).toBe(
+			"No authenticated model is selected. Use /login, then /model. Corpus import and search require an OpenAI API key from /login openai.",
+		);
 		expect(runtime.session.getActiveToolNames()).toEqual(toolNames);
 		expect(runtime.session.agent.state.tools.map((tool) => tool.name)).toEqual(toolNames);
 		expect(runtime.session.resourceLoader.getAgentsFiles().agentsFiles).toEqual([
