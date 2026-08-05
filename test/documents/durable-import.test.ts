@@ -1,5 +1,10 @@
+import { readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, it } from "vitest";
+import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
+import { CleanupService } from "../../src/documents/cleanup-service.js";
 import { ImportService } from "../../src/documents/import-service.js";
+import type { DocumentId, VersionId } from "../../src/domain/contracts.js";
 import { makeLayer2Container, writeFixture } from "../helpers.js";
 
 function failOnce<Target extends object>(target: Target, method: PropertyKey): Target {
@@ -21,10 +26,44 @@ function failOnce<Target extends object>(target: Target, method: PropertyKey): T
 
 async function expectOldEvidenceToRemain(
 	app: Awaited<ReturnType<typeof makeLayer2Container>>,
-	oldVersionId: string,
+	old: { readonly documentId: DocumentId; readonly activeVersionId: VersionId },
+	oldContents = "# Guide\nold evidence",
 ): Promise<void> {
-	expect((await app.registry.listActive())[0]?.activeVersionId).toBe(oldVersionId);
-	expect((await app.search.search("old evidence")).kind).toBe("success");
+	const active = await app.registry.getActive(old.documentId);
+	expect(active?.versionId).toBe(old.activeVersionId);
+	expect(Buffer.from(await app.sources.read(old.documentId, old.activeVersionId)).toString()).toBe(oldContents);
+	const chunks = chunkMarkdownAtomicV2(oldContents, old.activeVersionId);
+	await expect(app.index.verify(old.activeVersionId, chunks.map((chunk) => ({
+		chunkId: chunk.chunkId,
+		rowId: `${old.activeVersionId}_${chunk.chunkId}`,
+	})), app.layout.fingerprint)).resolves.toMatchObject({ expectedChunkCount: chunks.length });
+	expect(await app.search.search("old evidence")).toMatchObject({
+		kind: "success",
+		results: expect.arrayContaining([expect.objectContaining({ text: oldContents })]),
+	});
+}
+
+function failStateOnce<Target extends object>(target: Target, state: string): {
+	readonly target: Target;
+	readonly reached: () => boolean;
+} {
+	let reached = false;
+	return {
+		target: new Proxy(target, {
+			get(source, property, receiver) {
+				const value = Reflect.get(source, property, receiver);
+				if (typeof value !== "function") return value;
+				return (...arguments_: unknown[]) => {
+					if (property === "markState" && arguments_[1] === state) {
+						reached = true;
+						return Promise.reject(new Error("injected state boundary failure"));
+					}
+					return Reflect.apply(value, source, arguments_);
+				};
+			},
+		}),
+		reached: () => reached,
+	};
 }
 
 it("keeps old active evidence until the replacement verifies and activates", async () => {
@@ -41,7 +80,29 @@ it("keeps old active evidence until the replacement verifies and activates", asy
 	const report = await imports.import({ paths: [changed], confirmReplacement: true });
 
 	expect(report.items[0]).toMatchObject({ outcome: "failed" });
-	await expectOldEvidenceToRemain(app, old.activeVersionId);
+	await expectOldEvidenceToRemain(app, old);
+});
+
+it("keeps active names and exact old data when a casing-only replacement fails before activation", async () => {
+	const app = await makeLayer2Container();
+	const first = await writeFixture(app.layout.home, "one/Guide.MD", "# Guide\nold evidence");
+	const changed = await writeFixture(app.layout.home, "two/gUiDe.Md", "# Guide\nnew evidence");
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	const old = (await app.registry.listActive())[0];
+	if (old === undefined) throw new Error("Expected an active document.");
+
+	const report = await app.makeImportService({
+		registry: failOnce(app.registry, "activateReady"),
+	}).import({ paths: [changed], confirmReplacement: true });
+
+	expect(report.items[0]).toMatchObject({ outcome: "failed" });
+	expect(await app.registry.findByNormalizedName("guide.md")).toMatchObject({
+		documentId: old.documentId,
+		displayName: "Guide.MD",
+		normalizedName: "guide.md",
+		activeVersionId: old.activeVersionId,
+	});
+	await expectOldEvidenceToRemain(app, old);
 });
 
 it("activates once then leaves durable cleanup when immediate cleanup fails", async () => {
@@ -100,5 +161,115 @@ it.each([
 	const report = await imports.import({ paths: [changed], confirmReplacement: true });
 
 	expect(report.items[0]).toMatchObject({ outcome: "failed" });
-	await expectOldEvidenceToRemain(app, old.activeVersionId);
+	await expectOldEvidenceToRemain(app, old);
 });
+
+it.each(["chunking", "embedding", "indexed"] as const)(
+	"reaches the %s state before injecting its pre-activation failure",
+	async (state) => {
+		const app = await makeLayer2Container();
+		const first = await writeFixture(app.layout.home, "old/guide.md", "# Guide\nold evidence");
+		const changed = await writeFixture(app.layout.home, "new/guide.md", "# Guide\nnew evidence");
+		await app.imports.import({ paths: [first], confirmReplacement: false });
+		const old = (await app.registry.listActive())[0];
+		if (old === undefined) throw new Error("Expected an active document.");
+		const failure = failStateOnce(app.registry, state);
+
+		const report = await app.makeImportService({ registry: failure.target }).import({
+			paths: [changed],
+			confirmReplacement: true,
+		});
+
+		expect(failure.reached()).toBe(true);
+		expect(report.items[0]).toMatchObject({ outcome: "failed" });
+		await expectOldEvidenceToRemain(app, old);
+	},
+);
+
+it("rejects an actual finalized-source hash mismatch before activation", async () => {
+	const app = await makeLayer2Container();
+	const first = await writeFixture(app.layout.home, "old/guide.md", "# Guide\nold evidence");
+	const changed = await writeFixture(app.layout.home, "new/guide.md", "# Guide\nnew evidence");
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	const old = (await app.registry.listActive())[0];
+	if (old === undefined) throw new Error("Expected an active document.");
+	const sources = new Proxy(app.sources, {
+		get(source, property, receiver) {
+			const value = Reflect.get(source, property, receiver);
+			if (property !== "finalize" || typeof value !== "function") return value;
+			return async (documentId: DocumentId, versionId: VersionId) => {
+				await Reflect.apply(value, source, [documentId, versionId]);
+				const documentDir = join(app.layout.sourcesDir, documentId);
+				const final = (await readdir(documentDir)).find((entry) => entry.startsWith(versionId) && !entry.endsWith(".staged"));
+				if (final === undefined) throw new Error("Expected a finalized managed source.");
+				await writeFile(join(documentDir, final), "tampered managed source");
+			};
+		},
+	});
+
+	const report = await app.makeImportService({ sources }).import({
+		paths: [changed],
+		confirmReplacement: true,
+	});
+
+	expect(report.items[0]).toEqual({
+		normalizedName: "guide.md",
+		outcome: "failed",
+		error: {
+			code: "ARCHIVIST_IMPORT_FAILED",
+			message: "The document import could not be completed.",
+		},
+	});
+	await expectOldEvidenceToRemain(app, old);
+});
+
+it.each(["deleteVersion", "discard", "finishCleanup"] as const)(
+	"keeps durable cleanup resumable after %s fails post-activation",
+	async (boundary) => {
+		const app = await makeLayer2Container();
+		const oldContents = "# Guide\nold evidence";
+		const newContents = "# Guide\nnew evidence";
+		const first = await writeFixture(app.layout.home, "old/guide.md", oldContents);
+		const changed = await writeFixture(app.layout.home, "new/guide.md", newContents);
+		await app.imports.import({ paths: [first], confirmReplacement: false });
+		const old = (await app.registry.listActive())[0];
+		if (old === undefined) throw new Error("Expected an active document.");
+		const cleanup = new CleanupService({
+			registry: boundary === "finishCleanup" ? failOnce(app.registry, boundary) : app.registry,
+			index: boundary === "deleteVersion" ? failOnce(app.index, boundary) : app.index,
+			sources: boundary === "discard" ? failOnce(app.sources, boundary) : app.sources,
+		});
+
+		const report = await app.makeImportService({ cleanup }).import({
+			paths: [changed],
+			confirmReplacement: true,
+		});
+		const cleanupRecord = (await app.registry.listPendingCleanup(1))[0];
+		if (cleanupRecord === undefined) throw new Error("Expected durable cleanup.");
+
+		expect(report.items[0]).toMatchObject({ outcome: "imported", cleanupPending: true });
+		expect((await app.registry.listActive())[0]?.activeVersionId).not.toBe(old.activeVersionId);
+		if (boundary === "deleteVersion") {
+			expect(Buffer.from(await app.sources.read(old.documentId, old.activeVersionId)).toString()).toBe(oldContents);
+			await expect(app.index.verify(old.activeVersionId, chunkMarkdownAtomicV2(oldContents, old.activeVersionId).map((chunk) => ({ chunkId: chunk.chunkId, rowId: `${old.activeVersionId}_${chunk.chunkId}` })), app.layout.fingerprint)).resolves.toBeDefined();
+		} else if (boundary === "discard") {
+			expect(Buffer.from(await app.sources.read(old.documentId, old.activeVersionId)).toString()).toBe(oldContents);
+			await expect(app.index.verify(old.activeVersionId, chunkMarkdownAtomicV2(oldContents, old.activeVersionId).map((chunk) => ({ chunkId: chunk.chunkId, rowId: `${old.activeVersionId}_${chunk.chunkId}` })), app.layout.fingerprint)).rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
+		} else {
+			expect(await app.sources.exists(old.documentId, old.activeVersionId)).toBe(false);
+			expect(cleanupRecord.step).toBe("source_deleted");
+		}
+
+		await app.cleanup.run(cleanupRecord.cleanupId);
+		expect((await app.registry.counts()).pendingCleanupCount).toBe(0);
+		expect(await app.sources.exists(old.documentId, old.activeVersionId)).toBe(false);
+		await expect(app.index.verify(old.activeVersionId, chunkMarkdownAtomicV2(oldContents, old.activeVersionId).map((chunk) => ({ chunkId: chunk.chunkId, rowId: `${old.activeVersionId}_${chunk.chunkId}` })), app.layout.fingerprint)).rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
+		const active = (await app.registry.listActive())[0];
+		if (active === undefined) throw new Error("Expected the new active version.");
+		expect(Buffer.from(await app.sources.read(active.documentId, active.activeVersionId)).toString()).toBe(newContents);
+		expect(await app.search.search("new evidence")).toMatchObject({
+			kind: "success",
+			results: expect.arrayContaining([expect.objectContaining({ text: newContents })]),
+		});
+	},
+);

@@ -93,7 +93,7 @@ function summarizeImportReport(items: ReadonlyArray<{
 	readonly outcome: "imported" | "skipped" | "failed" | string;
 	readonly error?: { readonly code: string };
 	readonly code?: string;
-}>): string {
+}>, pendingCleanupCount: number): string {
 	const failedCodes = new Set<string>();
 	for (const item of items) {
 		if (item.outcome === "failed") {
@@ -107,7 +107,10 @@ function summarizeImportReport(items: ReadonlyArray<{
 	const codeSummary = uniqueFailedCodes.length === 0
 		? ""
 		: ` (${uniqueFailedCodes.join(", ")})`;
-	return `Document ingestion completed: ${imported} imported, ${skipped} skipped, ${failed} failed${codeSummary}.`;
+	const cleanupSummary = pendingCleanupCount === 0
+		? ""
+		: `; ${pendingCleanupCount} pending cleanup`;
+	return `Document ingestion completed: ${imported} imported, ${skipped} skipped, ${failed} failed${codeSummary}${cleanupSummary}.`;
 }
 
 function cancelled(signal: AbortSignal | undefined) {
@@ -177,6 +180,9 @@ export function createArchivistTools(
 					const report = await container.imports.import(params);
 					const stoppedAfterCall = cancelled(signal);
 					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
+					const pendingCleanupCount = report.items.filter(
+						(item) => item.outcome === "imported" && item.cleanupPending === true,
+					).length;
 					const detailItems = report.items.map((item) =>
 						item.outcome === "failed"
 							? {
@@ -186,9 +192,10 @@ export function createArchivistTools(
 							}
 							: { normalizedName: item.normalizedName, outcome: item.outcome },
 					);
-					return result(summarizeImportReport(detailItems), {
+					return result(summarizeImportReport(detailItems, pendingCleanupCount), {
 						kind: "ingest" as const,
 						items: detailItems,
+						...(pendingCleanupCount === 0 ? {} : { pendingCleanupCount }),
 					}, true);
 				} catch (cause) {
 					const stoppedAfterCall = cancelled(signal);

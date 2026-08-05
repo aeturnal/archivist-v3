@@ -608,3 +608,46 @@ it("returns reports and errors without source paths or content hashes", async ()
 	expect(exposed).not.toContain(app.layout.sourcesDir);
 	expect(exposed).not.toContain(hash);
 });
+
+it.each([
+	{
+		failure: { code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED", message: "private provider message" },
+		expected: {
+			code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED",
+			message: "Set an OpenAI API key in Archivist's isolated login before indexing or searching.",
+		},
+	},
+	{
+		failure: { code: "ARCHIVIST_PROVIDER_PRIVATE", message: "private provider message" },
+		expected: {
+			code: "ARCHIVIST_IMPORT_FAILED",
+			message: "The document import could not be completed.",
+		},
+	},
+])("converts $failure.code import errors to canonical public failures", async ({ failure, expected }) => {
+	const app = await makeOfflineImportService();
+	const original = await writeFixture(app.layout.home, "guide.md", "# Guide\nText");
+	const imports = new ImportService({
+		registry: app.registry,
+		sources: app.sources,
+		embeddings: {
+			provider: "fake",
+			model: "failing-fake",
+			dimensions: 1536,
+			embed: async () => { throw failure; },
+		},
+		index: app.index,
+		fingerprint: app.layout.fingerprint,
+		health: app.health,
+		cleanup: app.cleanup,
+	});
+
+	const report = await imports.import({ paths: [original], confirmReplacement: false });
+
+	expect(report.items[0]).toEqual({
+		normalizedName: "guide.md",
+		outcome: "failed",
+		error: expected,
+	});
+	expect(JSON.stringify(report)).not.toContain("private provider message");
+});

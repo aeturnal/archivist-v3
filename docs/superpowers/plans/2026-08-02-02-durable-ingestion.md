@@ -1598,3 +1598,9 @@ git commit -m "feat: ship layer 2 durable ingestion"
 - `src/config/profile.ts` is correctly marked Modify and its existing secure functions are refactored rather than recreated.
 - `src/bin/archivist.ts` is explicitly unchanged because current inspection found no non-CLI reason to touch it.
 - There are no deferred or parked plan decisions. Later-layer features are fixed exclusions, not open implementation choices.
+
+### Task 5 review-fix evidence (2026-08-05)
+
+- **RED:** `npm test -- test/documents/import-service.test.ts test/documents/durable-import.test.ts test/pi/tools.test.ts` failed as intended: a failed casing-only replacement replaced `Guide.MD` with candidate casing; import conversion returned injected raw provider code/message; and Pi omitted the pending-cleanup count.
+- **GREEN:** The same command passed with 73 tests after preserving active replacement names, canonicalizing allowlisted import errors, and rendering only a safe pending-cleanup count.
+- **Focused verification:** `npm test -- test/documents/import-request.test.ts test/documents/import-service.test.ts test/documents/durable-import.test.ts test/app/container.test.ts` passed (107 tests); `npm test -- test/pi/tools.test.ts` passed (20 tests); `npm test -- test/retrieval/search-service.test.ts` passed (21 tests); and `npm run typecheck` passed.

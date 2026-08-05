@@ -334,6 +334,41 @@ it("redacts mixed ingest results and terminates with counts and public failure c
 	expect(JSON.stringify(report)).not.toMatch(/private failure|private\.md/);
 });
 
+it("reports only a safe pending-cleanup count for committed imports", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	app.imports.import = async () => ({
+		items: [
+			{ normalizedName: "first.md", outcome: "imported" as const, cleanupPending: true as const },
+			{ normalizedName: "second.md", outcome: "imported" as const },
+		],
+	});
+
+	const report = await executeTool(tools, "ingest_documents", {
+		paths: ["private.md"],
+		confirmReplacement: false,
+	});
+
+	expect(report).toMatchObject({
+		content: [{
+			type: "text",
+			text: "Document ingestion completed: 2 imported, 0 skipped, 0 failed; 1 pending cleanup.",
+		}],
+		details: {
+			kind: "ingest",
+			items: [
+				{ normalizedName: "first.md", outcome: "imported" },
+				{ normalizedName: "second.md", outcome: "imported" },
+			],
+			pendingCleanupCount: 1,
+		},
+		terminate: true,
+	});
+	expect(JSON.stringify(report)).not.toMatch(/cleanupId|versionId|documentId|private\.md/i);
+});
+
 it("summarizes all-imported batches as terminal redacted results", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),

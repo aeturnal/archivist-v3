@@ -101,9 +101,72 @@ function isStableError(error: unknown): error is StableError {
 	);
 }
 
+const publicImportFailures: Readonly<Record<string, StableError>> = {
+	ARCHIVIST_IMPORT_PATH_LIMIT: {
+		code: "ARCHIVIST_IMPORT_PATH_LIMIT",
+		message: "An import cannot select more than 50 files.",
+	},
+	ARCHIVIST_IMPORT_SOURCE_INVALID: {
+		code: "ARCHIVIST_IMPORT_SOURCE_INVALID",
+		message: "An import source must be a supported regular file or directory.",
+	},
+	ARCHIVIST_IMPORT_SIZE_LIMIT: {
+		code: "ARCHIVIST_IMPORT_SIZE_LIMIT",
+		message: "An import cannot exceed 100 MiB.",
+	},
+	ARCHIVIST_IMPORT_REQUEST_INVALID: {
+		code: "ARCHIVIST_IMPORT_REQUEST_INVALID",
+		message: "The import request does not match the required shape.",
+	},
+	ARCHIVIST_IMPORT_PATH_INVALID: {
+		code: "ARCHIVIST_IMPORT_PATH_INVALID",
+		message: "Every import path must be absolute.",
+	},
+	ARCHIVIST_BATCH_CONFIRMATION_REQUIRED: {
+		code: "ARCHIVIST_BATCH_CONFIRMATION_REQUIRED",
+		message: "Batch confirmation is required for more than 10 files.",
+	},
+	ARCHIVIST_EMBEDDING_AUTH_REQUIRED: {
+		code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED",
+		message: "Set an OpenAI API key in Archivist's isolated login before indexing or searching.",
+	},
+	ARCHIVIST_INDEX_VERIFY_MISMATCH: {
+		code: "ARCHIVIST_INDEX_VERIFY_MISMATCH",
+		message: "The stored chunk IDs do not match the expected version.",
+	},
+	ARCHIVIST_REBUILD_REQUIRED: {
+		code: "ARCHIVIST_REBUILD_REQUIRED",
+		message: "The corpus must be rebuilt before importing documents.",
+	},
+	ARCHIVIST_CLEANUP_PENDING: {
+		code: "ARCHIVIST_CLEANUP_PENDING",
+		message: "Corpus cleanup must finish before importing documents.",
+	},
+	ARCHIVIST_RECOVERY_PENDING: {
+		code: "ARCHIVIST_RECOVERY_PENDING",
+		message: "Corpus recovery must finish before importing documents.",
+	},
+	ARCHIVIST_REBUILD_IN_PROGRESS: {
+		code: "ARCHIVIST_REBUILD_IN_PROGRESS",
+		message: "A corpus rebuild is in progress.",
+	},
+	ARCHIVIST_REBUILD_INTERRUPTED: {
+		code: "ARCHIVIST_REBUILD_INTERRUPTED",
+		message: "The corpus rebuild was interrupted.",
+	},
+	ARCHIVIST_REBUILD_FAILED: {
+		code: "ARCHIVIST_REBUILD_FAILED",
+		message: "The corpus rebuild failed.",
+	},
+	ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN: {
+		code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+		message: "The corpus integrity could not be verified.",
+	},
+};
+
 function publicFailure(error: unknown): StableError {
 	if (error instanceof ImportServiceError) return error.stableError;
-	return isStableError(error) ? error : importFailure();
+	return isStableError(error) ? publicImportFailures[error.code] ?? importFailure() : importFailure();
 }
 
 function opaqueIdentity(documentId: DocumentId = randomUUID()): OpaqueIdentity {
@@ -172,8 +235,8 @@ export class ImportService {
 			staged = true;
 			const created = await this.dependencies.registry.createPending({
 				...identity,
-				normalizedName: file.normalizedName,
-				displayName: file.displayName,
+				normalizedName: summary?.normalizedName ?? file.normalizedName,
+				displayName: summary?.displayName ?? file.displayName,
 				contentHash: copy.contentHash,
 				mediaType: copy.mediaType,
 				expectedChunkCount: 0,
