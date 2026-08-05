@@ -189,13 +189,19 @@ function finalEvent(queryRunId: string, terminate = true): AgentSessionEvent {
 	};
 }
 
+type AssistantAgentEndEvent = Extract<AgentSessionEvent, { type: "agent_end" }> & {
+	messages: [Extract<AgentSessionEvent, { type: "agent_end" }>["messages"][number] & {
+		role: "assistant";
+	}];
+};
+
 function agentEndEvent({
 	willRetry = false,
 	stopReason = "stop",
 }: {
 	willRetry?: boolean;
 	stopReason?: "stop" | "error" | "aborted";
-} = {}): Extract<AgentSessionEvent, { type: "agent_end" }> {
+} = {}): AssistantAgentEndEvent {
 	return {
 		type: "agent_end",
 		willRetry,
