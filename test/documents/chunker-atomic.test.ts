@@ -55,6 +55,28 @@ it("keeps tilde fences whole only when their closing run is long enough", () => 
 	expect(chunks.filter((chunk) => chunk.text.includes("~~~~"))).toHaveLength(1);
 });
 
+it("does not close an oversized fence when a fence-like line has trailing text", () => {
+	const fence = `~~~ts\n${"const value = 1;\n".repeat(150)}~~~~ trailing text\n${"const value = 2;\n".repeat(150)}~~~~\t\n`;
+	const chunks = atomicChunks(`# Code\n${fence}After`);
+	const fenceChunk = chunks.find((chunk) => chunk.text.includes("~~~ts"));
+
+	expect(fenceChunk?.text).toContain(fence);
+	expect(fenceChunk?.text.length).toBeGreaterThan(1_800);
+});
+
+it("starts a new chunk for repeated physical headings with the same path", () => {
+	const chunks = atomicChunks("# Same\nFirst\n# Same\nSecond");
+
+	expect(chunks.map((chunk) => chunk.text)).toEqual([
+		"# Same\nFirst\n",
+		"# Same\nSecond",
+	]);
+	expect(chunks.map((chunk) => chunk.headingPath)).toEqual([
+		["Same"],
+		["Same"],
+	]);
+});
+
 it("does not treat ordinary pipe prose as a table", () => {
 	const text = `# Notes\n${"alpha | beta ".repeat(200)}`;
 	const chunks = atomicChunks(text);

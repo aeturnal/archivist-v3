@@ -58,9 +58,12 @@ interface LineSpan {
 
 interface AtomicSegment extends Section {
 	readonly atomic: boolean;
+	readonly sectionKey: number;
 }
 
-interface ChunkRange extends Section {}
+interface ChunkRange extends Section {
+	readonly sectionKey: number;
+}
 
 export function chunkMarkdownAtomicV2(
 	text: string,
@@ -90,8 +93,10 @@ function findAtomicSegments(text: string): readonly AtomicSegment[] {
 	const lines = findLineSpans(text);
 	const segments: AtomicSegment[] = [];
 	let headingPath: readonly string[] = [];
+	let sectionKey = 0;
 	let proseStart: number | undefined;
 	let proseHeadingPath: readonly string[] = [];
+	let proseSectionKey = sectionKey;
 
 	const flushProse = (characterEnd: number): void => {
 		if (proseStart === undefined || proseStart === characterEnd) return;
@@ -100,6 +105,7 @@ function findAtomicSegments(text: string): readonly AtomicSegment[] {
 			characterEnd,
 			headingPath: proseHeadingPath,
 			atomic: false,
+			sectionKey: proseSectionKey,
 		});
 		proseStart = undefined;
 	};
@@ -114,8 +120,10 @@ function findAtomicSegments(text: string): readonly AtomicSegment[] {
 				...headingPath.slice(0, heading.level - 1),
 				heading.title,
 			];
+			sectionKey += 1;
 			proseStart = line.characterStart;
 			proseHeadingPath = headingPath;
+			proseSectionKey = sectionKey;
 			index += 1;
 			continue;
 		}
@@ -138,6 +146,7 @@ function findAtomicSegments(text: string): readonly AtomicSegment[] {
 				characterEnd: endLine.characterEnd,
 				headingPath,
 				atomic: true,
+				sectionKey,
 			});
 			index = endIndex + 1;
 			continue;
@@ -164,6 +173,7 @@ function findAtomicSegments(text: string): readonly AtomicSegment[] {
 				characterEnd: endLine.characterEnd,
 				headingPath,
 				atomic: true,
+				sectionKey,
 			});
 			index = endIndex + 1;
 			continue;
@@ -172,6 +182,7 @@ function findAtomicSegments(text: string): readonly AtomicSegment[] {
 		if (proseStart === undefined) {
 			proseStart = line.characterStart;
 			proseHeadingPath = headingPath;
+			proseSectionKey = sectionKey;
 		}
 		index += 1;
 	}
@@ -210,7 +221,9 @@ function closesFence(
 	line: string,
 	fence: { readonly character: string; readonly length: number },
 ): boolean {
-	return new RegExp(`^ {0,3}${fence.character}{${fence.length},}`).test(line);
+	return new RegExp(
+		`^ {0,3}${fence.character}{${fence.length},}[ \t]*$`,
+	).test(line);
 }
 
 function isTableStart(lines: readonly LineSpan[], index: number): boolean {
@@ -245,7 +258,7 @@ function packAtomicSegments(
 	};
 
 	for (const segment of segments) {
-		if (current !== undefined && !sameHeadingPath(current.headingPath, segment.headingPath)) {
+		if (current !== undefined && current.sectionKey !== segment.sectionKey) {
 			flush();
 		}
 
@@ -274,6 +287,7 @@ function packAtomicSegments(
 					characterStart,
 					characterEnd: characterStart,
 					headingPath: segment.headingPath,
+					sectionKey: segment.sectionKey,
 				};
 			}
 			if (current.characterEnd - current.characterStart >= TARGET_CHUNK_CHARACTERS) {
@@ -316,13 +330,6 @@ function whitespaceSplitEndInProse(
 		}
 	}
 	return undefined;
-}
-
-function sameHeadingPath(
-	left: readonly string[],
-	right: readonly string[],
-): boolean {
-	return left.length === right.length && left.every((heading, index) => heading === right[index]);
 }
 
 function findSections(text: string): readonly Section[] {

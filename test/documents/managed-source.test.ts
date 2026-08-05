@@ -9,9 +9,77 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+
+const openSwap = vi.hoisted(() => ({
+	target: undefined as string | undefined,
+	replacement: undefined as string | undefined,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const real = await importOriginal<typeof import("node:fs/promises")>();
+	return {
+		...real,
+		open: async (...args: Parameters<typeof real.open>) => {
+			if (args[0] === openSwap.target) {
+				await real.rename(openSwap.replacement as string, openSwap.target);
+				openSwap.target = undefined;
+			}
+			return real.open(...args);
+		},
+	};
+});
+
 import { ManagedSourceStore } from "../../src/documents/managed-source.js";
 import { temporaryLayout, writeFixture } from "../helpers.js";
+
+type ExactReadState = "staged" | "final";
+
+interface ManagedReadFixture {
+	readonly store: ManagedSourceStore;
+	readonly documentId: string;
+	readonly versionId: string;
+	readonly documentDir: string;
+	readonly entryPath: string;
+}
+
+async function managedReadFixture(
+	state: ExactReadState,
+): Promise<ManagedReadFixture> {
+	const layout = await temporaryLayout();
+	const documentId = `doc_read_${state}`;
+	const versionId = `ver_read_${state}`;
+	const original = await writeFixture(layout.home, "notes.md", "managed");
+	const store = new ManagedSourceStore(layout.sourcesDir);
+	await store.stageFromOriginal({
+		originalPath: original,
+		documentId,
+		versionId,
+		mediaType: "text/markdown",
+	});
+	if (state === "final") await store.finalize(documentId, versionId);
+
+	const documentDir = join(layout.sourcesDir, documentId);
+	return {
+		store,
+		documentId,
+		versionId,
+		documentDir,
+		entryPath: join(
+			documentDir,
+			`${versionId}.md${state === "staged" ? ".staged" : ""}`,
+		),
+	};
+}
+
+function readExact(
+	fixture: ManagedReadFixture,
+	state: ExactReadState,
+): Promise<Uint8Array> {
+	return state === "staged"
+		? fixture.store.readStaged(fixture.documentId, fixture.versionId)
+		: fixture.store.readFinal(fixture.documentId, fixture.versionId);
+}
 
 it("stages an opaque copy without returning the original or managed path", async () => {
 	const layout = await temporaryLayout();
@@ -302,6 +370,71 @@ it.skipIf(process.platform === "win32")(
 		expect(
 			(await stat(join(documentDir, finalName as string))).mode & 0o777,
 		).toBe(0o600);
+	},
+);
+
+it.each(["staged", "final"] as const)(
+	"keeps %s entries private while allowing exact reads",
+	async (state) => {
+		const fixture = await managedReadFixture(state);
+
+		expect((await stat(fixture.documentDir)).mode & 0o777).toBe(0o700);
+		expect((await stat(fixture.entryPath)).mode & 0o777).toBe(0o600);
+		expect(Array.from(await readExact(fixture, state))).toEqual(
+			Array.from(Buffer.from("managed")),
+		);
+	},
+);
+
+it.each(["staged", "final"] as const)(
+	"rejects a non-regular %s entry during an exact read",
+	async (state) => {
+		const fixture = await managedReadFixture(state);
+		await unlink(fixture.entryPath);
+		await mkdir(fixture.entryPath);
+
+		await expect(readExact(fixture, state)).rejects.toThrow(
+			"Managed source entry is unsafe.",
+		);
+	},
+);
+
+it.each(["staged", "final"] as const)(
+	"rejects cross-extension collisions during a %s exact read",
+	async (state) => {
+		const fixture = await managedReadFixture(state);
+		await writeFile(
+			join(
+				fixture.documentDir,
+				`${fixture.versionId}.txt${state === "staged" ? ".staged" : ""}`,
+			),
+			"collision",
+			{ mode: 0o600 },
+		);
+
+		await expect(readExact(fixture, state)).rejects.toThrow(
+			"Managed source entry is unsafe.",
+		);
+	},
+);
+
+it.each(["staged", "final"] as const)(
+	"rejects an inode swap during a %s exact read",
+	async (state) => {
+		const fixture = await managedReadFixture(state);
+		const replacement = join(fixture.documentDir, "replacement");
+		await writeFile(replacement, "replacement", { mode: 0o600 });
+		openSwap.target = fixture.entryPath;
+		openSwap.replacement = replacement;
+
+		try {
+			await expect(readExact(fixture, state)).rejects.toThrow(
+				"Managed source entry is unsafe.",
+			);
+		} finally {
+			openSwap.target = undefined;
+			openSwap.replacement = undefined;
+		}
 	},
 );
 
