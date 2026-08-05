@@ -461,6 +461,22 @@ it("reports settings failure before provider use on the next ordinary prompt", a
 	}
 });
 
+it("drains settings errors after a flush rejection before provider use", async () => {
+	const app = await appWithCredential();
+	const runtime = await createArchivistRuntime(app, selection);
+	const settings = runtime.services.settingsManager;
+	const drainErrors = vi.spyOn(settings, "drainErrors").mockReturnValue([]);
+	vi.spyOn(settings, "flush").mockRejectedValueOnce(new Error("private write failure"));
+
+	try {
+		await expect(runtime.session.prompt("ordinary question"))
+			.rejects.toMatchObject({ code: "ARCHIVIST_PI_SETTINGS_INVALID" });
+		expect(drainErrors).toHaveBeenCalledOnce();
+	} finally {
+		await runtime.dispose();
+	}
+});
+
 it("reports settings failure during disposal while still cleaning snapshots and sharing concurrent callers", async () => {
 	const app = await appWithCredential();
 	await writeFile(app.layout.piModels, '{"providers":{}}', { mode: 0o600 });

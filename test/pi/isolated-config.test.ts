@@ -93,3 +93,21 @@ it("preserves prior settings and reports a stable error when atomic replacement 
 	expect(await readFile(layout.piSettings, "utf8")).toBe(before);
 	expect((await readdir(`${layout.home}/pi`)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
 });
+
+it("preserves prior settings bytes when a real settings write exceeds the atomic file limit", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.piSettings, JSON.stringify({ defaultProvider: "openai" }), { mode: 0o600 });
+	const before = await readFile(layout.piSettings, "utf8");
+	const settings = await createIsolatedPiSettingsManager(layout);
+
+	settings.setPackages(["x".repeat(1024 * 1024)]);
+	await settings.flush();
+
+	expect(settings.drainErrors()).toEqual([
+		expect.objectContaining({
+			scope: "global",
+			error: expect.objectContaining({ code: "ARCHIVIST_PI_SETTINGS_INVALID" }),
+		}),
+	]);
+	expect(await readFile(layout.piSettings, "utf8")).toBe(before);
+});

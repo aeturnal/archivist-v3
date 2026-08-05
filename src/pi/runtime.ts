@@ -279,12 +279,18 @@ async function disposeModelSnapshot(snapshot: ModelSnapshot): Promise<void> {
 }
 
 async function flushSettings(settingsManager: SettingsManager): Promise<void> {
+	let failed = false;
 	try {
 		await settingsManager.flush();
-		if (settingsManager.drainErrors().length > 0) {
-			throw new Error("Pi settings persistence failed.");
-		}
 	} catch {
+		failed = true;
+	}
+	try {
+		if (settingsManager.drainErrors().length > 0) failed = true;
+	} catch {
+		failed = true;
+	}
+	if (failed) {
 		throw stableError(
 			"ARCHIVIST_PI_SETTINGS_INVALID",
 			"The isolated Pi settings are invalid.",
