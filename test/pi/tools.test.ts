@@ -407,6 +407,90 @@ it("redacts mixed ingest results and terminates with counts and public failure c
 	expect(JSON.stringify(report)).not.toMatch(/private failure|private\.md/);
 });
 
+it("summarizes all-imported batches as terminal redacted results", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	app.imports.import = async () => ({
+		items: [
+			{ normalizedName: "first.md", outcome: "imported" },
+			{ normalizedName: "second.md", outcome: "imported" },
+		],
+	});
+
+	const report = await executeTool(tools, "ingest_documents", {
+		paths: ["private.md"],
+		confirmReplacement: false,
+	});
+
+	expect(report).toMatchObject({
+		content: [{
+			type: "text",
+			text: "Document ingestion completed: 2 imported, 0 skipped, 0 failed.",
+		}],
+		details: {
+			kind: "ingest",
+			items: [
+				{ normalizedName: "first.md", outcome: "imported" },
+				{ normalizedName: "second.md", outcome: "imported" },
+			],
+		},
+		terminate: true,
+	});
+	expect(JSON.stringify(report)).not.toContain("private.md");
+});
+
+it("summarizes all-failed batches with only public codes and terminates", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	app.imports.import = async () => ({
+		items: [
+			{
+				normalizedName: "first.md",
+				outcome: "failed",
+				error: { code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED", message: "private failure" },
+			},
+			{
+				normalizedName: "second.md",
+				outcome: "failed",
+				error: { code: "ARCHIVIST_PRIVATE_FAILURE", message: "private failure" },
+			},
+		],
+	});
+
+	const report = await executeTool(tools, "ingest_documents", {
+		paths: ["private.md"],
+		confirmReplacement: false,
+	});
+
+	expect(report).toMatchObject({
+		content: [{
+			type: "text",
+			text: "Document ingestion completed: 0 imported, 0 skipped, 2 failed (ARCHIVIST_EMBEDDING_AUTH_REQUIRED, ARCHIVIST_TOOL_FAILED).",
+		}],
+		details: {
+			kind: "ingest",
+			items: [
+				{
+					normalizedName: "first.md",
+					outcome: "failed",
+					code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED",
+				},
+				{
+					normalizedName: "second.md",
+					outcome: "failed",
+					code: "ARCHIVIST_TOOL_FAILED",
+				},
+			],
+		},
+		terminate: true,
+	});
+	expect(JSON.stringify(report)).not.toMatch(/private failure|private\.md|ARCHIVIST_PRIVATE_FAILURE/);
+});
+
 it("terminates with redacted failure message when import fails", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
@@ -552,6 +636,35 @@ it("returns canceled nonterminal when awaited work resolves after abort for repr
 		});
 		expect(cancelled).not.toHaveProperty("terminate");
 	}
+});
+
+it("preserves cancellation when an in-flight import rejects after abort", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	const entered = createDeferred<void>();
+	const rejected = createDeferred<never>();
+	app.imports.import = async () => {
+		entered.resolve();
+		return rejected.promise;
+	};
+	const controller = new AbortController();
+	const pending = executeTool(tools, "ingest_documents", {
+		paths: ["private.md"],
+		confirmReplacement: false,
+	}, controller.signal);
+
+	await entered.promise;
+	controller.abort();
+	rejected.reject({ code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED", message: "private failure" });
+	const cancelled = await pending;
+
+	expect(cancelled).toMatchObject({
+		details: { kind: "error", code: "ARCHIVIST_TOOL_CANCELLED" },
+	});
+	expect(cancelled).not.toHaveProperty("terminate");
+	expect(JSON.stringify(cancelled)).not.toMatch(/private failure|private\.md|ARCHIVIST_EMBEDDING_AUTH_REQUIRED/);
 });
 
 it("closes exactly one real search trace when its completed run is cancelled before the tool returns", async () => {

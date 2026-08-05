@@ -218,6 +218,8 @@ export function createArchivistTools(
 						items: detailItems,
 					}, true);
 				} catch (cause) {
+					const stoppedAfterCall = cancelled(signal);
+					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
 					const code = publicCode(stableCode(cause));
 					return result(`Document ingestion failed: ${code}.`, {
 						kind: "error" as const,
