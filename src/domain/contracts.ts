@@ -222,15 +222,17 @@ export interface CorpusRegistry {
 	recover(): Promise<RecoveryReport>;
 }
 export interface VectorIndex {
+	readFingerprint(): Promise<IndexFingerprint>;
 	assertFingerprint(fingerprint: IndexFingerprint): Promise<void>;
 	index(chunks: readonly IndexedChunk[]): Promise<void>;
 	verify(
 		versionId: VersionId,
-		expectedChunkIds: readonly ChunkId[],
+		expected: readonly (ExpectedChunkIdentity | ChunkId)[],
 		fingerprint: IndexFingerprint,
-	): Promise<void>;
+	): Promise<VersionVerification>;
 	search(vector: Float32Array, limit: number): Promise<readonly VectorHit[]>;
 	deleteVersion(versionId: VersionId): Promise<void>;
+	resetForConfirmedRebuild(fingerprint: IndexFingerprintV2): Promise<void>;
 }
 export interface QueryQualityPolicy {
 	begin(question: string, nowMs: number): QueryRunBudget;
