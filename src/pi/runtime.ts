@@ -13,6 +13,7 @@ import {
 	type AgentSessionRuntime,
 	type AgentSessionServices,
 	type CreateAgentSessionRuntimeFactory,
+	type SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { ArchivistContainer } from "../app/container.js";
 import { assertContained } from "../config/layout.js";
@@ -606,6 +607,30 @@ class ArchivistCoordinator {
 }
 
 const coordinators = new WeakMap<AgentSessionRuntime, ArchivistCoordinator>();
+const promptGuards = new WeakSet<AgentSession>();
+
+function installPromptGuard(
+	session: AgentSession,
+	credentials: IsolatedCredentialStore,
+	settingsManager: SettingsManager,
+): void {
+	void settingsManager;
+	if (promptGuards.has(session)) return;
+	promptGuards.add(session);
+	const prompt = session.prompt.bind(session);
+	session.prompt = async (text, options) => {
+		if (text.startsWith("/")) return prompt(text, options);
+		const model = session.model;
+		if (model === undefined || !await credentials.hasUsableCredential(model.provider)) {
+			options?.preflightResult?.(false);
+			throw stableError(
+				"ARCHIVIST_PI_AUTH_REQUIRED",
+				"Sign in to the selected provider before sending a prompt.",
+			);
+		}
+		return prompt(text, options);
+	};
+}
 
 export async function createArchivistRuntime(
 	container: ArchivistContainer,
@@ -696,6 +721,7 @@ export async function createArchivistRuntime(
 			tools: [...TOOL_NAMES],
 			customTools,
 		});
+		installPromptGuard(created.session, credentials, settingsManager);
 		coordinator.bind(created.session);
 		return { ...created, services, diagnostics: [] };
 	};
@@ -708,6 +734,7 @@ export async function createArchivistRuntime(
 		agentDir: piDir,
 		sessionManager,
 	});
+	installPromptGuard(runtime.session, credentials, settingsManager);
 	coordinator.bind(runtime.session);
 	installSessionBoundary(runtime, container.layout);
 		installModelSnapshotCleanup(runtime, snapshot);

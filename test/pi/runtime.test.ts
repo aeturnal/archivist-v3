@@ -80,6 +80,9 @@ function sessionJsonl(cwd: string): string {
 class FakeSession {
 	readonly listeners = new Set<(event: AgentSessionEvent) => void>();
 	readonly followUps: string[] = [];
+	readonly model = { provider: selection.provider, id: selection.modelId };
+	readonly originalPrompt = vi.fn(async (_text: string, _options?: unknown) => {});
+	prompt = this.originalPrompt;
 	readonly waitForIdle = vi.fn(async () => {});
 	readonly dispose = vi.fn(async () => {});
 	readonly agent = {
@@ -833,6 +836,41 @@ it.each([
 	const app = await appWithCredential(credential);
 	const fixture = await createWithFakeRuntime(app);
 	expect(fixture.session.subscribeCount).toBe(1);
+});
+
+it.each([
+	["command API key", { type: "api_key", key: "!security find-generic-password" }],
+	["interpolated API key", { type: "api_key", key: "$OPENAI_API_KEY" }],
+	["empty API key", { type: "api_key", key: "" }],
+] as const)("prompt guard blocks ordinary text with an unusable isolated %s", async (_label, credential) => {
+	const app = await appWithCredential(credential);
+	const fixture = await createWithFakeRuntime(app);
+	const preflightResult = vi.fn();
+	const search = vi.spyOn(app.search, "search");
+	const traceStart = vi.spyOn(app.traces, "start");
+
+	await expect((fixture.session as unknown as AgentSession).prompt("ordinary question", {
+		preflightResult,
+	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_AUTH_REQUIRED" });
+
+	expect(preflightResult).toHaveBeenCalledExactlyOnceWith(false);
+	expect(fixture.session.originalPrompt).not.toHaveBeenCalled();
+	expect(fixture.session.listeners.size).toBe(1);
+	expect(search).not.toHaveBeenCalled();
+	expect(traceStart).not.toHaveBeenCalled();
+});
+
+it("prompt guard delegates slash commands unchanged without isolated credentials", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const fixture = await createWithFakeRuntime(app);
+	const preflightResult = vi.fn();
+	const options = { preflightResult };
+
+	await (fixture.session as unknown as AgentSession).prompt("/login openai", options);
+
+	expect(fixture.session.originalPrompt).toHaveBeenCalledExactlyOnceWith("/login openai", options);
 });
 
 it("keeps explicit unavailable models and invalid selections strict", async () => {
