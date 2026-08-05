@@ -112,6 +112,7 @@ it("documents the Layer 1 install, isolated runtime, and retrieval boundary", as
 	expect(readme).toContain("private managed copies");
 	expect(readme).toContain("bounded corpus evidence");
 	expect(readme).toContain("No general-knowledge fallback");
+	expect(readme).toContain("ten active tools total: four standard tools and six corpus tools");
 	for (const document of [readme, layerOne]) expect(document).not.toContain("submit_grounded_answer");
 	expect(readme).toContain("docs/layer-1.md");
 });
