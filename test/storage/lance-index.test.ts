@@ -559,6 +559,26 @@ it("rejects invalid search limits and vectors before querying LanceDB", async ()
 	}
 });
 
+it("accepts finite non-zero non-unit vectors for cosine search", async () => {
+	const layout = await temporaryLayout();
+	const index = await LanceChunkIndex.open(
+		layout.lanceDbDir,
+		layout.fingerprint,
+	);
+	const chunk = indexedChunk(
+		layout.fingerprint.value,
+		"ver_non_unit_query",
+		"non_unit_query",
+	);
+	try {
+		await index.index([chunk]);
+		const hits = await index.search(vector([0, 2]), 1);
+		expect(hits.map((hit: VectorHit) => hit.chunkId)).toEqual([chunk.chunkId]);
+	} finally {
+		index.close();
+	}
+});
+
 it("deletes only the named version and preserves every other version", async () => {
 	const layout = await temporaryLayout();
 	const index = await LanceChunkIndex.open(

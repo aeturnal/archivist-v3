@@ -103,3 +103,49 @@ Result: exit 0 before commit.
 ### Concerns
 
 None.
+
+## Task 3 review correction — cosine query-vector validation
+
+### Status
+
+DONE
+
+### Scope
+
+- Preserved exact 1536-dimensional finite unit-norm validation for vectors that are indexed or read from storage.
+- Made search input validation accept any 1536-dimensional finite, non-zero `Float32Array`, as cosine search is independent of query magnitude.
+- Added one integration regression test using a query vector with norm 2.
+
+### Strict TDD evidence
+
+RED, before the implementation:
+
+```text
+npm test -- test/storage/lance-index.test.ts test/storage/lance-index-verification.test.ts
+```
+
+Result: exit 1. The new `accepts finite non-zero non-unit vectors for cosine search` test failed with `ARCHIVIST_INDEX_INPUT_INVALID`, reproducing the exact-unit validation regression.
+
+GREEN, after the minimal search-only validator:
+
+```text
+npm test -- test/storage/lance-index.test.ts test/storage/lance-index-verification.test.ts
+```
+
+Result: exit 0; 2 test files passed and 31 tests passed. Node emitted its standard experimental SQLite warning.
+
+```text
+npm run typecheck
+```
+
+Result: exit 0.
+
+```text
+git diff --check
+```
+
+Result: exit 0.
+
+### Concerns
+
+None.

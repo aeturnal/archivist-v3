@@ -199,10 +199,9 @@ interface NumericVectorLike extends Iterable<unknown> {
 	readonly length: number;
 }
 
-function hasExactUnitVector(
+function hasFiniteNonZeroVector(
 	value: NumericVectorLike,
 	dimensions = EMBEDDING_DIMENSIONS,
-	tolerance = 1e-6,
 ): boolean {
 	if (value.length !== dimensions) return false;
 	let squaredNorm = 0;
@@ -217,8 +216,21 @@ function hasExactUnitVector(
 	return (
 		count === dimensions &&
 		Number.isFinite(squaredNorm) &&
-		Math.abs(Math.sqrt(squaredNorm) - 1) <= tolerance
+		squaredNorm > 0
 	);
+}
+
+function hasExactUnitVector(
+	value: NumericVectorLike,
+	dimensions = EMBEDDING_DIMENSIONS,
+	tolerance = 1e-6,
+): boolean {
+	if (!hasFiniteNonZeroVector(value, dimensions)) return false;
+	let squaredNorm = 0;
+	for (const component of value) {
+		squaredNorm += (component as number) * (component as number);
+	}
+	return Math.abs(Math.sqrt(squaredNorm) - 1) <= tolerance;
 }
 
 function isNumericVectorLike(value: unknown): value is NumericVectorLike {
@@ -240,6 +252,12 @@ function assertExactUnitVector(value: unknown): void {
 
 function assertVector(vector: Float32Array): void {
 	if (!(vector instanceof Float32Array) || !hasExactUnitVector(vector)) {
+		throw inputError();
+	}
+}
+
+function assertSearchVector(vector: Float32Array): void {
+	if (!(vector instanceof Float32Array) || !hasFiniteNonZeroVector(vector)) {
 		throw inputError();
 	}
 }
@@ -587,7 +605,7 @@ export class LanceChunkIndex implements VectorIndex {
 		limit: number,
 	): Promise<readonly VectorHit[]> {
 		try {
-			assertVector(vector);
+			assertSearchVector(vector);
 			if (
 				!Number.isSafeInteger(limit) ||
 				limit < 1 ||
