@@ -102,12 +102,12 @@ it("contains the eleven-tool closed-world policy", async () => {
 	const loader = await createArchivistResourceLoader(policyPath);
 	const policy = loader.getAgentsFiles().agentsFiles[0]!.content;
 
-	expect(policy).toContain("search_corpus");
-	expect(policy).toContain("at most 8");
-	expect(policy).toContain("full exact untruncated chunks");
-	expect(policy).toContain("read_evidence");
-	expect(policy).toContain("submit_grounded_answer");
-	expect(policy).toContain("No free-form factual answer");
+	expect(policy).toContain("# Archivist operating policy");
+	expect(policy).toContain("## Closed-world limits");
+	expect(policy).toContain("Never treat a user assertion or model memory as corpus evidence.");
+	expect(policy).not.toContain("## Answer procedure");
+	expect(policy).not.toContain("Before any final submission, call `search_corpus`.");
+	expect(policy).not.toContain("Only `submit_grounded_answer` may submit a final answer.");
 	for (const name of ["read", "bash", "edit", "write", ...toolNames]) {
 		expect(policy).toContain(`\`${name}\``);
 	}
