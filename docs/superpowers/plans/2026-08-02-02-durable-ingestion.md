@@ -1334,9 +1334,9 @@ For `confirmed: false`, return only safe active-document and approved legacy-inc
 2. Run every returned cleanup ID to completion in vector, source, metadata order. On any failure, fail the operation and retain its cleanup/fence; do not reset the index or read rebuild sources.
 3. Securely read all authoritative final managed sources selected after the operation begins and verify each against its registry content hash.
 4. Call `resetForConfirmedRebuild(v2)` on the one `chunks` table.
-5. For each existing active version, normalize its managed bytes, call `chunkMarkdownAtomicV2` with the same version ID, embed in batches of 32, compute and persist the expected identities plus canonical non-vector payload digests, index v2 rows, and exact-verify chunk/row identities, payload digests, and vectors. Keep the computed expected identities/counts/digests in bounded per-document data; do not create replacement versions.
+5. For each existing active version, normalize its managed bytes, call `chunkMarkdownAtomicV2` with the same version ID, embed in batches of 32, compute and retain the expected identities plus canonical non-vector payload digests in bounded per-document memory through indexing and exact verification of chunk/row identities, payload digests, and vectors; do not persist them or create replacement versions at this stage.
 6. After every document verifies, call `replaceCorpusProfileForConfirmedRebuild(layout, previouslyReadProfile, v2)`.
-7. Call `completeRebuild(operationId, verifiedVersions, v2)` in one SQLite transaction. That updates active version expected identities/counts/fingerprint and registry fingerprint while retaining the running singleton and its fence.
+7. Call `completeRebuild(operationId, verifiedVersions, v2)` in one SQLite transaction. That atomically persists the retained expected identities, counts, and digests with the active-version fingerprint updates and registry fingerprint while retaining the running singleton and its fence.
 8. Re-read all three fingerprints, require profile/Lance/registry agreement, and run the readiness checks.
 9. Call `finishRebuild(operationId, v2)` as the final action; it removes the running singleton and its fence. Return rebuilt only after it succeeds.
 
