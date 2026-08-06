@@ -19,7 +19,7 @@ The first command is the Layer 2 lifecycle demo. `npm run e2e` intentionally rem
 - New content uses `markdown-atomic-v2`: target chunks are 1,800 characters with overlap 0. Headings are retained, fenced code and tables are atomic, oversized atomic blocks remain whole, and normalization, identifiers, and coordinates are deterministic.
 - Corpus health is `ready`, `blocked`, or `recovering`. Stable blocked codes include `ARCHIVIST_REBUILD_REQUIRED`, `ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN`, `ARCHIVIST_REBUILD_IN_PROGRESS`, `ARCHIVIST_REBUILD_INTERRUPTED`, and `ARCHIVIST_REBUILD_FAILED`; recovery and cleanup are reported with stable pending codes.
 - Startup processes at most one 25-item bound independently for incomplete versions and cleanup records. There is no provider spending during recovery; it only verifies or finalizes safe local work.
-- A valid v1 corpus opens blocked. Import and search remain unavailable until a user gives confirmed rebuild approval from managed sources. An interrupted rebuild or failed rebuild requires fresh confirmation after restart.
+- A valid v1 corpus opens blocked. Import and search remain unavailable until a user gives confirmed rebuild approval from managed sources. A confirmed rebuild can repair missing or malformed profile content only after it verifies the rebuilt target; profile containment, no-follow, file-type, privacy-mode, and identity failures still block the rebuild. An interrupted rebuild or failed rebuild requires fresh confirmation after restart.
 - Replacement keeps the old pointer searchable until the replacement has been verified and activated. An immediate cleanup run occurs where possible and durable cleanup remains when it must continue later.
 
 ## Tools and boundaries

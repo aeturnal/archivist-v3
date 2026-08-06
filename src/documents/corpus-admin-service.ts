@@ -2,7 +2,11 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { Value } from "typebox/value";
 import { assertSameFingerprint, createLayer2Fingerprint } from "../config/fingerprint.js";
 import { SearchRebuildGate } from "../app/search-rebuild-gate.js";
-import { readCorpusProfile, replaceCorpusProfileForConfirmedRebuild } from "../config/profile.js";
+import {
+	prepareCorpusProfileReplacementForConfirmedRebuild,
+	readCorpusProfile,
+	replaceCorpusProfileForConfirmedRebuild,
+} from "../config/profile.js";
 import type { ArchivistLayout } from "../config/layout.js";
 import {
 	RebuildRequestSchema,
@@ -173,7 +177,9 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 			operationId = operation.operationId;
 			const active = await this.dependencies.registry.listManagedActiveVersions();
 			documentCount = active.length;
-			const previousProfile = await readCorpusProfile(this.dependencies.layout);
+			const profileToken = await prepareCorpusProfileReplacementForConfirmedRebuild(
+				this.dependencies.layout,
+			);
 			for (const version of active) {
 				assertHash(
 					await this.dependencies.sources.readFinal(version.documentId, version.versionId),
@@ -214,7 +220,7 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 			}
 			await this.replaceProfile(
 				this.dependencies.layout,
-				previousProfile,
+				profileToken,
 				target,
 			);
 			await this.dependencies.registry.completeRebuild(operationId, verified, target);

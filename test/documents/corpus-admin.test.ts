@@ -1,3 +1,4 @@
+import { unlink, writeFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { createLayer2Fingerprint } from "../../src/config/fingerprint.js";
 import { readCorpusProfile } from "../../src/config/profile.js";
@@ -174,6 +175,31 @@ it("rebuilds the one target from managed sources and becomes exact v2", async ()
 		codes: [],
 	});
 });
+
+it.each(["malformed", "missing"] as const)(
+	"repairs a %s profile only after a confirmed rebuild verifies the target",
+	async (state) => {
+		const app = await makeLegacyLayer1Container();
+		await app.seedLegacyActive("guide.md", "# Guide\nrepairable evidence");
+		if (state === "malformed") {
+			await writeFile(app.layout.profilePath, "{private malformed profile", {
+				mode: 0o600,
+			});
+		} else {
+			await unlink(app.layout.profilePath);
+		}
+
+		expect(await app.corpus.rebuild({ confirmed: false })).toMatchObject({
+			outcome: "confirmation_required",
+		});
+		expect(await app.corpus.rebuild({ confirmed: true })).toEqual({
+			outcome: "rebuilt",
+			documentCount: 1,
+			errors: [],
+		});
+		expect(await readCorpusProfile(app.layout)).toEqual(createLayer2Fingerprint());
+	},
+);
 
 it("embeds confirmed rebuild chunks in batches of at most 32", async () => {
 	class BatchingEmbeddings extends DeterministicFakeEmbeddingProvider {

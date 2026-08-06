@@ -33,6 +33,7 @@ import {
 } from "../../src/config/fingerprint.js";
 import {
 	ensureCorpusProfile,
+	prepareCorpusProfileReplacementForConfirmedRebuild,
 	readCorpusProfile,
 	replaceCorpusProfileForConfirmedRebuild,
 } from "../../src/config/profile.js";
@@ -87,6 +88,82 @@ it("allows only an exact confirmed compare-and-replace profile write", async () 
 	await expect(readCorpusProfile(layout)).resolves.toEqual(v2);
 	await expect(replaceCorpusProfileForConfirmedRebuild(layout, v1, v2))
 		.rejects.toMatchObject({ code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN" });
+});
+
+it("rejects confirmed replacement when the raw profile token changes", async () => {
+	const layout = await temporaryLayout();
+	const v1 = createLayer1Fingerprint();
+	await writeFile(layout.profilePath, `${JSON.stringify(v1, null, 2)}\n`, {
+		mode: 0o600,
+	});
+	const token = await prepareCorpusProfileReplacementForConfirmedRebuild(layout);
+	const racedContent = '{"private-raced-profile":"changed"}';
+	await writeFile(layout.profilePath, racedContent, { mode: 0o600 });
+
+	await expectRedactedFailure(
+		replaceCorpusProfileForConfirmedRebuild(
+			layout,
+			token,
+			createLayer2Fingerprint(),
+		),
+		"ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+		"private-raced-profile",
+	);
+	expect(await fs.readFile(layout.profilePath, "utf8")).toBe(racedContent);
+});
+
+it.skipIf(process.platform === "win32")(
+	"rejects a symlink before preparing confirmed profile replacement",
+	async () => {
+		const layout = await temporaryLayout();
+		const outside = join(await temporaryDirectory("archivist-profile-"), "outside.json");
+		await writeFile(outside, JSON.stringify(createLayer1Fingerprint()), { mode: 0o600 });
+		await symlink(outside, layout.profilePath, "file");
+
+		await expectRedactedFailure(
+			prepareCorpusProfileReplacementForConfirmedRebuild(layout),
+			"ARCHIVIST_PROFILE_SECURITY_ERROR",
+			outside,
+		);
+	},
+);
+
+it.skipIf(process.platform === "win32")(
+	"rejects a nonprivate profile before preparing confirmed profile replacement",
+	async () => {
+		const layout = await temporaryLayout();
+		await writeFile(layout.profilePath, JSON.stringify(createLayer1Fingerprint()), {
+			mode: 0o600,
+		});
+		await chmod(layout.profilePath, 0o644);
+
+		await expectRedactedFailure(
+			prepareCorpusProfileReplacementForConfirmedRebuild(layout),
+			"ARCHIVIST_PROFILE_SECURITY_ERROR",
+			layout.profilePath,
+		);
+	},
+);
+
+it("rejects an identity change before preparing confirmed profile replacement", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.profilePath, JSON.stringify(createLayer1Fingerprint()), {
+		mode: 0o600,
+	});
+	const replacementPath = join(dirname(layout.profilePath), "replacement-profile.json");
+	profileLstat.profilePath = layout.profilePath;
+	profileLstat.mutation = async () => {
+		await writeFile(replacementPath, JSON.stringify(createLayer2Fingerprint()), {
+			mode: 0o600,
+		});
+		await fs.rename(replacementPath, layout.profilePath);
+	};
+
+	await expectRedactedFailure(
+		prepareCorpusProfileReplacementForConfirmedRebuild(layout),
+		"ARCHIVIST_PROFILE_SECURITY_ERROR",
+		layout.profilePath,
+	);
 });
 
 it.each([
