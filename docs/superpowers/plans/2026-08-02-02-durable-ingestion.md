@@ -560,7 +560,7 @@ it("switches the active pointer and records superseded cleanup in one transactio
   const app = await makeRegistryFixture(createLayer2Fingerprint());
   const oldVersion = await seedReadyVersion(app, { documentId: "doc_a", versionId: "ver_old" });
   const next = await seedIndexedVersion(app, { documentId: oldVersion.documentId, versionId: "ver_new" });
-  await app.registry.recordExpectedChunks(next.versionId, [{ chunkId: "chunk_new", rowId: "ver_new_chunk_new" }]);
+  await app.registry.recordExpectedChunks(next.versionId, [{ chunkId: "chunk_new", rowId: "ver_new_chunk_new", payloadDigest: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }]);
   await app.registry.recordVerification(next.versionId, 1);
   const activated = await app.registry.activateReady(next.versionId);
   expect((await app.registry.getActive(oldVersion.documentId))?.versionId).toBe(next.versionId);
@@ -684,8 +684,8 @@ it("rejects missing, duplicate, extra, or wrong row identities", async () => {
   await app.index.index([chunk]);
   for (const expected of [
     [],
-    [{ chunkId: chunk.chunkId, rowId: "wrong_row" }],
-    [{ chunkId: chunk.chunkId, rowId: chunk.rowId }, { chunkId: "extra", rowId: "extra" }],
+    [{ chunkId: chunk.chunkId, rowId: "wrong_row", payloadDigest: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }],
+    [{ chunkId: chunk.chunkId, rowId: chunk.rowId, payloadDigest: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }, { chunkId: "extra", rowId: "extra", payloadDigest: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }],
   ] as const) {
     await expect(app.index.verify(chunk.versionId, expected, app.fingerprint))
       .rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
@@ -739,7 +739,7 @@ Verification performs all checks before returning:
 
 ```ts
 const normalizedExpected = expected.map((item) => typeof item === "string"
-  ? { chunkId: item, rowId: `${versionId}_${item}` }
+  ? { chunkId: item, rowId: `${versionId}_${item}`, payloadDigest: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }
   : item);
 const rows = await rowsForVersion(versionId);
 if (rows.length !== normalizedExpected.length || normalizedExpected.length === 0) throw verifyMismatch();
