@@ -51,7 +51,7 @@ Archivist keeps separate identities for separate purposes:
 - `evidenceId` identifies evidence issued for one query run.
 - `mnemonic` is the public, durable identity of one document version.
 
-The mnemonic is derived from the managed source bytes used for that version. Reimporting changed content produces a new version and a new mnemonic. Identical source bytes produce the same candidate mnemonic and content hash.
+The mnemonic is derived from the managed source bytes used for that version. Reimporting changed content produces a new version and a new mnemonic. An import with content identical to an existing registered version is skipped and returns the existing public document reference rather than creating another document or version.
 
 Every mnemonic resolution must also verify the full content hash and expected version relationship. The mnemonic is not a replacement for cryptographic integrity metadata.
 
@@ -101,11 +101,10 @@ Conservatively remove:
 - insults and strongly negative character descriptions;
 - frightening, gruesome, embarrassing, or awkward words;
 - obscure and archaic terms whose meaning is unclear or potentially unsuitable;
-- malformed and non-English words;
-- ambiguous abbreviations;
-- words likely to create an inappropriate public identifier.
+- malformed words and unfamiliar non-English common words;
+- ambiguous abbreviations.
 
-Proper names are allowed, but the exclusion categories take precedence.
+Otherwise-neutral proper names are allowed regardless of origin, but the exclusion categories take precedence.
 
 ### Review process
 
@@ -134,10 +133,11 @@ During ingestion:
 1. Create the managed source and existing content hash.
 2. Generate the candidate mnemonic from the managed source bytes.
 3. Validate its format and checksum.
-4. Check registry uniqueness.
-5. If the mnemonic exists with a different full content hash, stop with a stable collision error.
-6. Persist the mnemonic with the pending version.
-7. Reverify mnemonic, content hash, and version relationship before activation.
+4. Check for an existing identical content hash. If found, skip the duplicate import and return its existing mnemonic.
+5. Check registry uniqueness.
+6. If the mnemonic exists with a different full content hash, stop with a stable collision error.
+7. Persist the mnemonic with the pending version.
+8. Reverify mnemonic, content hash, and version relationship before activation.
 
 Replacement creates a new version and candidate mnemonic while the old version remains active until the replacement passes existing activation checks. Mnemonics are never silently reassigned, suffixed, or regenerated to avoid a collision.
 
@@ -207,7 +207,6 @@ Change:
 - `src/pi/tools.ts` for consistent display and mnemonic input;
 - `resources/main-agent/AGENTS.md` for compact citation behavior;
 - `src/app/container.ts` for composition;
-- trace schemas if safe mnemonic lifecycle and citation events are needed;
 - README and layer contracts.
 
 Exact file boundaries may be refined in the implementation plan after symbol-level inspection. The implementation must follow existing service and storage patterns and avoid unrelated refactoring.
@@ -237,6 +236,7 @@ Required test coverage includes:
 - word-list count, format, uniqueness, provenance, and hash;
 - collision handling using controlled test doubles;
 - fresh registry creation and required uniqueness;
+- duplicate imports being skipped and resolving to the existing mnemonic;
 - ingestion, replacement, removal, rebuild, recovery, and activation;
 - mnemonic lookup and public-tool redaction;
 - exact evidence binding and invented-citation rejection;
