@@ -8,6 +8,9 @@ import {
 	CountingFakeEmbeddingProvider,
 	makeLayer2Container,
 	makeLegacyLayer1Container,
+	makeOfflineSearchService,
+	replaceLanceChunk,
+	writeFixture,
 } from "../helpers.js";
 
 it("starts a run and trace before blocked preflight without provider or index work", async () => {
@@ -76,6 +79,135 @@ it("issues no partial evidence when one bounded active candidate fails verificat
 
 	expect(response).toMatchObject({ kind: "retrieval_error", results: [] });
 	expect(issued).toBe(0);
+});
+
+it.each([
+	["text", { text: "selected-hit-corrupted-text-secret" }],
+	["heading", { headingPath: ["selected-hit-corrupted-heading-secret"] }],
+	["character coordinate", { characterStart: 1 }],
+] as const)(
+	"fences raw Lance selected-hit %s corruption before issuing evidence",
+	async (_field, corruption) => {
+		const app = await makeOfflineSearchService();
+		const path = await writeFixture(
+			app.layout.home,
+			"selected.md",
+			"# Selected\nselected hit source text",
+		);
+		await app.imports.import({ paths: [path], confirmReplacement: false });
+		const question = "selected-hit-query-secret";
+		const [queryVector] = await app.embeddings.embed([question]);
+		if (queryVector === undefined) throw new Error("Expected a query vector.");
+		const [hit] = await app.index.search(queryVector, QUERY_LIMITS.candidates);
+		if (hit === undefined) throw new Error("Expected a selected hit.");
+		const [storedVector] = await app.embeddings.embed([hit.text]);
+		if (storedVector === undefined) throw new Error("Expected a stored vector.");
+		await replaceLanceChunk(
+			app.layout.lanceDbDir,
+			{ ...hit, vector: storedVector },
+			corruption,
+		);
+
+		const evidence = new RunEvidenceStore();
+		const traces = new ProcessTraceStore();
+		let issued = 0;
+		const search = new SearchService({
+			registry: app.registry,
+			embeddings: app.embeddings,
+			index: app.index,
+			health: app.health,
+			evidence: {
+				begin: evidence.begin.bind(evidence),
+				issue(queryRunId, candidate, displayName) {
+					issued += 1;
+					return evidence.issue(queryRunId, candidate, displayName);
+				},
+			},
+			traces,
+			fingerprint: app.layout.fingerprint,
+		});
+
+		const response = await search.search(question);
+
+		expect(response).toMatchObject({
+			kind: "retrieval_error",
+			queryRunId: expect.any(String),
+			results: [],
+			error: {
+				code: "ARCHIVIST_RETRIEVAL_FAILED",
+				message: "The corpus retrieval could not be completed.",
+			},
+		});
+		expect(issued).toBe(0);
+		expect(traces.get(response.queryRunId)?.events).toEqual([
+			expect.objectContaining({
+				type: "search_failed",
+				code: "ARCHIVIST_RETRIEVAL_FAILED",
+				details: {},
+			}),
+		]);
+		expect(traces.render(response.queryRunId)).not.toContain(question);
+		expect(JSON.stringify(response)).not.toContain("corrupted");
+	},
+);
+
+it("keeps raw Lance corruption outside the candidate prefix within the 12-version verification bound", async () => {
+	const app = await makeOfflineSearchService();
+	const question = "noncandidate-corruption-query";
+	for (let index = 0; index <= QUERY_LIMITS.candidates; index += 1) {
+		const path = await writeFixture(
+			app.layout.home,
+			`candidate-${index}.md`,
+			`# Candidate ${index}\nnoncandidate corruption source ${index}`,
+		);
+		await app.imports.import({ paths: [path], confirmReplacement: false });
+	}
+	const [queryVector] = await app.embeddings.embed([question]);
+	if (queryVector === undefined) throw new Error("Expected a query vector.");
+	const hits = await app.index.search(queryVector, QUERY_LIMITS.candidates + 1);
+	const noncandidate = hits.at(-1);
+	if (hits.length !== QUERY_LIMITS.candidates + 1 || noncandidate === undefined) {
+		throw new Error("Expected thirteen active hits.");
+	}
+	const [storedVector] = await app.embeddings.embed([noncandidate.text]);
+	if (storedVector === undefined) throw new Error("Expected a stored vector.");
+	await replaceLanceChunk(
+		app.layout.lanceDbDir,
+		{ ...noncandidate, vector: storedVector },
+		{ text: "unselected-raw-lance-corruption" },
+	);
+
+	const searches: number[] = [];
+	const verified: string[] = [];
+	const search = new SearchService({
+		registry: app.registry,
+		embeddings: app.embeddings,
+		index: {
+			search: async (vector, limit) => {
+				searches.push(limit);
+				return hits;
+			},
+			verify: async (versionId, expected, fingerprint) => {
+				verified.push(versionId);
+				return app.index.verify(versionId, expected, fingerprint);
+			},
+		},
+		health: app.health,
+		evidence: new RunEvidenceStore(),
+		traces: new ProcessTraceStore(),
+		fingerprint: app.layout.fingerprint,
+	});
+
+	const response = await search.search(question);
+	const candidateVersionIds = hits
+		.slice(0, QUERY_LIMITS.candidates)
+		.map((hit) => hit.versionId);
+
+	expect(response).toMatchObject({ kind: "success" });
+	expect(searches).toEqual([QUERY_LIMITS.candidates]);
+	expect(new Set(verified)).toEqual(new Set(candidateVersionIds));
+	expect(verified).toHaveLength(QUERY_LIMITS.candidates);
+	expect(verified).not.toContain(noncandidate.versionId);
 });
 
 it("looks up and verifies no more than 12 candidate versions", async () => {

@@ -522,6 +522,7 @@ export class LanceChunkIndex implements VectorIndex {
 		fingerprint: IndexFingerprint,
 	): Promise<VersionVerification> {
 		try {
+			await this.table.checkoutLatest();
 			await this.assertFingerprint(fingerprint);
 			const normalizedExpected = expected.map((item) =>
 				typeof item === "string"
