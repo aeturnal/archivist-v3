@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Value } from "typebox/value";
-import { createLayer2Fingerprint } from "../config/fingerprint.js";
+import { assertSameFingerprint, createLayer2Fingerprint } from "../config/fingerprint.js";
+import { SearchRebuildGate } from "../app/search-rebuild-gate.js";
 import { readCorpusProfile, replaceCorpusProfileForConfirmedRebuild } from "../config/profile.js";
 import type { ArchivistLayout } from "../config/layout.js";
 import {
@@ -36,9 +37,13 @@ export interface CorpusAdminServiceDependencies {
 		| "beginRebuild"
 		| "failRebuild"
 		| "completeRebuild"
+		| "finishRebuild"
 		| "readFingerprint"
 	>;
 	readonly index: Pick<VectorIndex, "index" | "verify" | "readFingerprint" | "resetForConfirmedRebuild">;
+	readonly rebuildGate?: SearchRebuildGate;
+	readonly chunk?: typeof chunkMarkdownAtomicV2;
+	readonly replaceProfile?: typeof replaceCorpusProfileForConfirmedRebuild;
 	readonly sources: Pick<ManagedSourceOperations, "readFinal">;
 	readonly embeddings: EmbeddingProvider;
 	readonly health: CorpusHealthServiceLike;
@@ -77,7 +82,15 @@ function assertHash(bytes: Uint8Array, expected: string): void {
 }
 
 export class CorpusAdminService implements CorpusAdminServiceLike {
-	public constructor(private readonly dependencies: CorpusAdminServiceDependencies) {}
+	private readonly rebuildGate: SearchRebuildGate;
+	private readonly chunk: typeof chunkMarkdownAtomicV2;
+	private readonly replaceProfile: typeof replaceCorpusProfileForConfirmedRebuild;
+
+	public constructor(private readonly dependencies: CorpusAdminServiceDependencies) {
+		this.rebuildGate = dependencies.rebuildGate ?? new SearchRebuildGate();
+		this.chunk = dependencies.chunk ?? chunkMarkdownAtomicV2;
+		this.replaceProfile = dependencies.replaceProfile ?? replaceCorpusProfileForConfirmedRebuild;
+	}
 
 	public status() {
 		return this.dependencies.health.status();
@@ -88,14 +101,19 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 			return { outcome: "failed", documentCount: 0, displayNames: [], errors: [requestError()] };
 		}
 		const validated = Value.Clone(request);
-		const active = await this.dependencies.registry.listActive();
-		const documents = validated.documentIds.map((documentId) =>
-			active.find((document) => document.documentId === documentId),
-		);
-		if (documents.some((document) => document === undefined)) {
+		let displayNames: readonly string[];
+		try {
+			const active = await this.dependencies.registry.listActive();
+			const documents = validated.documentIds.map((documentId) =>
+				active.find((document) => document.documentId === documentId),
+			);
+			if (documents.some((document) => document === undefined)) {
+				return { outcome: "failed", documentCount: 0, displayNames: [], errors: [requestError()] };
+			}
+			displayNames = documents.map((document) => document!.displayName);
+		} catch {
 			return { outcome: "failed", documentCount: 0, displayNames: [], errors: [requestError()] };
 		}
-		const displayNames = documents.map((document) => document!.displayName);
 		if (!validated.confirmed) {
 			return {
 				outcome: "confirmation_required",
@@ -135,10 +153,18 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 			return { outcome: "failed", documentCount: 0, errors: [requestError()] };
 		}
 		const validated = Value.Clone(request);
-		const previewDocumentCount = await this.dependencies.registry.countActiveDocuments();
 		if (!validated.confirmed) {
-			return { outcome: "confirmation_required", documentCount: previewDocumentCount, errors: [] };
+			try {
+				return {
+					outcome: "confirmation_required",
+					documentCount: await this.dependencies.registry.countActiveDocuments(),
+					errors: [],
+				};
+			} catch {
+				return { outcome: "failed", documentCount: 0, errors: [requestError()] };
+			}
 		}
+		const releaseRebuild = await this.rebuildGate.enterRebuild();
 		const target = createLayer2Fingerprint();
 		let operationId: string | undefined;
 		let documentCount = 0;
@@ -163,7 +189,7 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 			for (const version of active) {
 				const bytes = await this.dependencies.sources.readFinal(version.documentId, version.versionId);
 				assertHash(bytes, version.contentHash);
-				const chunks = chunkMarkdownAtomicV2(normalizeText(bytes).text, version.versionId);
+				const chunks = this.chunk(normalizeText(bytes).text, version.versionId);
 				if (chunks.length === 0) throw new Error("Managed source produced no chunks.");
 				const expected = chunks.map((chunk) => ({
 					chunkId: chunk.chunkId,
@@ -186,7 +212,7 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 				}
 				verified.push({ versionId: version.versionId, expected, actualChunkCount: expected.length });
 			}
-			await replaceCorpusProfileForConfirmedRebuild(
+			await this.replaceProfile(
 				this.dependencies.layout,
 				previousProfile,
 				target,
@@ -197,14 +223,14 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 				this.dependencies.registry.readFingerprint(),
 				this.dependencies.index.readFingerprint(),
 			]);
-			if (
-				profile.value !== target.value ||
-				registry.value !== target.value ||
-				index.value !== target.value ||
-				(await this.dependencies.health.status()).health !== "ready"
-			) {
-				throw new Error("Rebuild did not become ready.");
+			try {
+				assertSameFingerprint(profile, target);
+				assertSameFingerprint(registry, target);
+				assertSameFingerprint(index, target);
+			} catch {
+				throw new Error("Rebuild fingerprint agreement failed.");
 			}
+			await this.dependencies.registry.finishRebuild(operationId, target);
 			return { outcome: "rebuilt", documentCount, errors: [] };
 		} catch {
 			if (operationId !== undefined) {
@@ -215,6 +241,8 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 				}
 			}
 			return { outcome: "failed", documentCount, errors: [rebuildError()] };
+		} finally {
+			releaseRebuild();
 		}
 	}
 

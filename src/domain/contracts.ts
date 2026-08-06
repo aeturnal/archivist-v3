@@ -207,6 +207,7 @@ export interface CorpusRegistry {
 		}[],
 		fingerprint: IndexFingerprintV2,
 	): Promise<void>;
+	finishRebuild(operationId: string, fingerprint: IndexFingerprintV2): Promise<void>;
 	getActive(documentId: DocumentId): Promise<ReadyDocumentVersion | undefined>;
 	countActiveDocuments(): Promise<number>;
 	listActive(): Promise<readonly DocumentSummary[]>;

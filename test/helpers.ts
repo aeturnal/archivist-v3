@@ -31,6 +31,7 @@ import type {
 	VersionId,
 } from "../src/domain/contracts.js";
 import { CorpusHealthService } from "../src/app/corpus-health.js";
+import { SearchRebuildGate } from "../src/app/search-rebuild-gate.js";
 import { CleanupService } from "../src/documents/cleanup-service.js";
 import { chunkMarkdown } from "../src/documents/chunker.js";
 import { CorpusAdminService } from "../src/documents/corpus-admin-service.js";
@@ -480,7 +481,8 @@ export async function makeLayer2Container(options: {
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
 	const health = new CorpusHealthService({ layout, registry, index });
 	const cleanup = new CleanupService({ registry, index, sources });
-	const corpus = new CorpusAdminService({ layout, registry, index, sources, embeddings, health, cleanup });
+	const rebuildGate = new SearchRebuildGate();
+	const corpus = new CorpusAdminService({ layout, registry, index, sources, embeddings, health, cleanup, rebuildGate });
 	const recovery = new RecoveryService({ layout, registry, index, sources, cleanup });
 	const makeImportService = (
 		overrides: Partial<ConstructorParameters<typeof ImportService>[0]> = {},
@@ -505,6 +507,7 @@ export async function makeLayer2Container(options: {
 		evidence,
 		traces,
 		fingerprint: layout.fingerprint,
+		rebuildGate,
 	});
 	onTestFinished(() => {
 		index.close();

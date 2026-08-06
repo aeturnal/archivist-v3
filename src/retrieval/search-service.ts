@@ -1,3 +1,4 @@
+import { SearchRebuildGate } from "../app/search-rebuild-gate.js";
 import {
 	QUERY_LIMITS,
 	type CorpusHealthServiceLike,
@@ -26,6 +27,7 @@ export interface SearchServiceDependencies {
 	readonly evidence: Pick<RunEvidenceStore, "begin" | "issue">;
 	readonly traces: Pick<ProcessTraceStore, "start" | "append">;
 	readonly fingerprint: IndexFingerprint;
+	readonly rebuildGate?: SearchRebuildGate;
 }
 
 export interface SearchResult {
@@ -222,13 +224,17 @@ function elapsedSince(startedAt: number): number {
 
 export class SearchService {
 	readonly #policy = new Layer1QueryQualityPolicy();
+	private readonly rebuildGate: SearchRebuildGate;
 
-	constructor(private readonly dependencies: SearchServiceDependencies) {}
+	constructor(private readonly dependencies: SearchServiceDependencies) {
+		this.rebuildGate = dependencies.rebuildGate ?? new SearchRebuildGate();
+	}
 
 	async search(question: string): Promise<SearchResponse> {
 		const run = this.dependencies.evidence.begin(question, Date.now());
 		const traceStartedAt = Date.now();
 		this.dependencies.traces.start(run.queryRunId, question);
+		const releaseSearch = await this.rebuildGate.enterSearch();
 		try {
 			const budget = this.#policy.permitSearch(run.budget, Date.now());
 			await this.dependencies.health.preflightSearch();
@@ -297,6 +303,8 @@ export class SearchService {
 				results: [],
 				error: failure,
 			};
+		} finally {
+			releaseSearch();
 		}
 	}
 }

@@ -13,6 +13,7 @@ import type {
 	StableError,
 } from "../domain/contracts.js";
 import { CorpusHealthService } from "./corpus-health.js";
+import { SearchRebuildGate } from "./search-rebuild-gate.js";
 import { CleanupService } from "../documents/cleanup-service.js";
 import { CorpusAdminService } from "../documents/corpus-admin-service.js";
 import { ImportService } from "../documents/import-service.js";
@@ -274,7 +275,8 @@ export async function createArchivistContainer(
 			...(initialIntegrityError === undefined ? {} : { initialIntegrityError }),
 		});
 		const cleanup = new CleanupService({ registry, index, sources });
-		const corpus = new CorpusAdminService({ layout, registry, index, sources, embeddings, health, cleanup });
+		const rebuildGate = new SearchRebuildGate();
+		const corpus = new CorpusAdminService({ layout, registry, index, sources, embeddings, health, cleanup, rebuildGate });
 		const recovery = new RecoveryService({
 			layout,
 			registry,
@@ -302,6 +304,7 @@ export async function createArchivistContainer(
 			evidence,
 			traces,
 			fingerprint,
+			rebuildGate,
 		});
 		const answers = new AnswerPublicationService({ evidence, traces });
 		return new ComposedArchivistContainer(

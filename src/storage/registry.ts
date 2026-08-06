@@ -438,7 +438,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	async beginRebuild(target: IndexFingerprintV2): Promise<RebuildOperation> { try {
 		const fingerprint = validateV2Fingerprint(target);
 		return this.transaction(() => {
-			if (this.database.prepare("SELECT 1 FROM document_versions WHERE state NOT IN ('ready', 'failed') LIMIT 1").get() !== undefined) throw registryError();
+			if (this.database.prepare("SELECT 1 FROM document_versions WHERE state NOT IN ('ready', 'failed') LIMIT 1").get() !== undefined || this.database.prepare("SELECT 1 FROM cleanup_records LIMIT 1").get() !== undefined) throw registryError();
 			const existing = this.database.prepare("SELECT state FROM rebuild_operation WHERE id = 1").get() as SqlRow | undefined;
 			if (existing !== undefined && requiredString(existing, "state") === "running") throw rebuildInProgress();
 			const operation: RebuildOperation = { operationId: randomUUID(), state: "running", targetFingerprint: fingerprint };
@@ -465,7 +465,21 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 			if (this.database.prepare("UPDATE document_versions SET expected_chunk_count = ?, actual_chunk_count = ?, index_fingerprint = ?, verification_completed_at = ?, updated_at = ? WHERE version_id = ? AND state = 'ready'").run(item.expected.length, item.actualChunkCount, validatedFingerprint.value, Date.now(), Date.now(), item.versionId).changes !== 1) throw registryError();
 		}
 		this.database.prepare("UPDATE profile_fingerprint SET value = ?, fingerprint_json = ? WHERE id = 1").run(validatedFingerprint.value, JSON.stringify(validatedFingerprint));
-		this.database.prepare("DELETE FROM rebuild_operation WHERE id = 1").run();
+		});
+	} catch (error) { throw publicError(error); } }
+	async finishRebuild(operationId: string, fingerprint: IndexFingerprintV2): Promise<void> { try {
+		const validatedFingerprint = validateV2Fingerprint(fingerprint);
+		this.transaction(() => {
+			const operation = this.database.prepare("SELECT operation_id, state, target_fingerprint_json FROM rebuild_operation WHERE id = 1").get() as SqlRow | undefined;
+			if (operation === undefined || requiredString(operation, "operation_id") !== operationId || requiredString(operation, "state") !== "running") throw registryError();
+			if (!sameV2Fingerprint(parseV2Fingerprint(requiredString(operation, "target_fingerprint_json")), validatedFingerprint) || !sameV2Fingerprint(this.profileFingerprint() as IndexFingerprintV2, validatedFingerprint)) throw registryError();
+			const counts = this.database.prepare("SELECT (SELECT COUNT(*) FROM document_versions WHERE state NOT IN ('ready', 'failed')) AS incomplete_count, (SELECT COUNT(*) FROM cleanup_records) AS cleanup_count").get() as SqlRow;
+			if (requiredNumber(counts, "incomplete_count") !== 0 || requiredNumber(counts, "cleanup_count") !== 0) throw registryError();
+			const active = this.database.prepare(`SELECT v.state, v.expected_chunk_count, v.actual_chunk_count, v.verification_completed_at, v.index_fingerprint, COUNT(e.ordinal) AS identity_count
+				FROM documents AS d JOIN document_versions AS v ON v.version_id = d.active_version_id LEFT JOIN expected_chunk_identities AS e ON e.version_id = v.version_id
+				WHERE d.active_version_id IS NOT NULL GROUP BY v.version_id`).all() as SqlRow[];
+			if (active.some((version) => requiredString(version, "state") !== "ready" || requiredNumber(version, "expected_chunk_count") <= 0 || requiredNumber(version, "actual_chunk_count") !== requiredNumber(version, "expected_chunk_count") || typeof version.verification_completed_at !== "number" || requiredString(version, "index_fingerprint") !== validatedFingerprint.value || requiredNumber(version, "identity_count") !== requiredNumber(version, "expected_chunk_count"))) throw registryError();
+			if (this.database.prepare("DELETE FROM rebuild_operation WHERE id = 1 AND operation_id = ? AND state = 'running'").run(operationId).changes !== 1) throw registryError();
 		});
 	} catch (error) { throw publicError(error); } }
 
