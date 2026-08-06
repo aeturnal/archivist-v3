@@ -19,14 +19,18 @@ it("rejects missing, duplicate, extra, or wrong row identities", async () => {
 	await app.index.index([chunk]);
 	for (const expected of [
 		[],
-		[{ chunkId: chunk.chunkId, rowId: "wrong_row" }],
+		[{ ...expectedIdentity(chunk), rowId: "wrong_row" }],
 		[
-			{ chunkId: chunk.chunkId, rowId: chunk.rowId },
-			{ chunkId: "extra", rowId: "extra" },
+			expectedIdentity(chunk),
+			{ ...expectedIdentity({
+				...chunk,
+				chunkId: "extra",
+				rowId: "extra",
+			}), },
 		],
 		[
-			{ chunkId: chunk.chunkId, rowId: chunk.rowId },
-			{ chunkId: chunk.chunkId, rowId: chunk.rowId },
+			expectedIdentity(chunk),
+			expectedIdentity(chunk),
 		],
 	] as const) {
 		await expect(

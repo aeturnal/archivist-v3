@@ -9,10 +9,11 @@ import {
 	RECOVERY_ITEM_LIMIT,
 	RecoveryService,
 } from "../../src/documents/recovery-service.js";
-import type { VersionId } from "../../src/domain/contracts.js";
+import type { DocumentId, VersionId } from "../../src/domain/contracts.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import {
 	createSchema1InterruptedCorpusFixture,
+	expectedIdentity,
 	indexedChunk,
 	makeLayer2Container,
 	replaceLanceChunk,
@@ -38,6 +39,34 @@ class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
 
 function recoveryFor(app: Awaited<ReturnType<typeof makeLayer2Container>>): RecoveryService {
 	return app.recovery;
+}
+
+function expectedIdentitiesFromChunks(
+	contents: string,
+	documentId: DocumentId,
+	versionId: VersionId,
+	fingerprintValue: string,
+): readonly { chunkId: string; rowId: string; payloadDigest: string }[] {
+	const contentHash = createHash("sha256").update(contents).digest("hex");
+	return chunkMarkdownAtomicV2(contents, versionId).map((chunk) => ({
+		chunkId: chunk.chunkId,
+		rowId: `${versionId}_${chunk.chunkId}`,
+		payloadDigest: nonVectorChunkPayloadDigest({
+			rowId: `${versionId}_${chunk.chunkId}`,
+			documentId,
+			versionId,
+			chunkId: chunk.chunkId,
+			text: chunk.text,
+			headingPath: chunk.headingPath,
+			characterStart: chunk.characterStart,
+			characterEnd: chunk.characterEnd,
+			lineStart: chunk.lineStart,
+			lineEnd: chunk.lineEnd,
+			contentHash,
+			chunkingVersion: chunk.chunkingVersion,
+			indexFingerprint: fingerprintValue,
+		}),
+	}));
 }
 
 async function seedIndexedNeverActive(
@@ -455,10 +484,12 @@ it("does not delete source or vectors for an active cleanup target", async () =>
 
 	await expect(app.cleanup.run(cleanupId)).rejects.toThrow("active document version");
 	expect(Buffer.from(await app.sources.readFinal(active.documentId, active.activeVersionId)).toString()).toBe(contents);
-	await expect(app.index.verify(active.activeVersionId, chunkMarkdownAtomicV2(contents, active.activeVersionId).map((chunk) => ({
-		chunkId: chunk.chunkId,
-		rowId: `${active.activeVersionId}_${chunk.chunkId}`,
-	})), app.layout.fingerprint)).resolves.toBeDefined();
+	await expect(app.index.verify(active.activeVersionId, expectedIdentitiesFromChunks(
+		contents,
+		active.documentId,
+		active.activeVersionId,
+		app.layout.fingerprint.value,
+	), app.layout.fingerprint)).resolves.toBeDefined();
 	expect(await app.registry.getCleanup(cleanupId)).toMatchObject({ step: "pending" });
 });
 
@@ -533,8 +564,13 @@ it("keeps a real schema-1 incomplete attempt blocked without scheduling cleanup 
 		await app.dispose();
 	}
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
+	const expected = expectedIdentity(indexedChunk(legacy, fixture.versionId, "interrupted", {
+		documentId: fixture.documentId,
+		text: fixture.contents,
+		contentHash: createHash("sha256").update(fixture.contents).digest("hex"),
+	}));
 	try {
-		await expect(index.verify(fixture.versionId, [fixture.expected], legacy)).resolves.toMatchObject({
+		await expect(index.verify(fixture.versionId, [expected], legacy)).resolves.toMatchObject({
 			actualChunkCount: 1,
 		});
 	} finally {
@@ -584,9 +620,14 @@ it("on restart finishes only cleanup authorized by an interrupted legacy rebuild
 	const sources = new ManagedSourceStore(layout.sourcesDir);
 	expect(await sources.exists(fixture.documentId, fixture.versionId)).toBe(false);
 	const restartedIndex = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
+	const restartedExpected = expectedIdentity(indexedChunk(legacy, fixture.versionId, "interrupted", {
+		documentId: fixture.documentId,
+		text: fixture.contents,
+		contentHash: createHash("sha256").update(fixture.contents).digest("hex"),
+	}));
 	try {
 		expect(await restartedIndex.readFingerprint()).toEqual(legacy);
-		await expect(restartedIndex.verify(fixture.versionId, [fixture.expected], legacy)).rejects.toBeDefined();
+		await expect(restartedIndex.verify(fixture.versionId, [restartedExpected], legacy)).rejects.toBeDefined();
 	} finally {
 		restartedIndex.close();
 	}
@@ -610,10 +651,9 @@ it("fails an interrupted rebuild without touching index data or calling embeddin
 
 	expect((await registry.readRebuildOperation())?.state).toBe("failed");
 	expect(report.inspectedVersions).toBe(0);
-	await expect(index.verify("ver_target", [{
-		chunkId: "chunk_target",
-		rowId: "ver_target_chunk_target",
-	}], fingerprint)).resolves.toMatchObject({ actualChunkCount: 1 });
+	await expect(index.verify("ver_target", [expectedIdentity(target)], fingerprint)).resolves.toMatchObject({
+		actualChunkCount: 1,
+	});
 	index.close();
 	registry.close();
 });

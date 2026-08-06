@@ -14,6 +14,7 @@ import type {
 	VersionId,
 } from "../../src/domain/contracts.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
+import { nonVectorChunkPayloadDigest } from "../../src/storage/chunk-payload.js";
 import { temporaryLayout } from "../helpers.js";
 
 async function captureRejection(promise: Promise<unknown>): Promise<unknown> {
@@ -455,7 +456,27 @@ it("rejects a persisted row fingerprint mismatch during verify and search", asyn
 			() =>
 				index.verify(
 					"ver_fingerprint",
-					[{ chunkId: "chunk_fingerprint", rowId: "row_fingerprint" }],
+					[
+						{
+							chunkId: "chunk_fingerprint",
+							rowId: "row_fingerprint",
+							payloadDigest: nonVectorChunkPayloadDigest({
+								rowId: "row_fingerprint",
+								documentId: "doc_fingerprint",
+								versionId: "ver_fingerprint",
+								chunkId: "chunk_fingerprint",
+								text: "private fingerprint text",
+								headingPath: ["Guide"],
+								characterStart: 0,
+								characterEnd: 24,
+								lineStart: 1,
+								lineEnd: 1,
+								contentHash: "private-fingerprint-hash",
+								chunkingVersion: "heading-v1",
+								indexFingerprint: privateFingerprint,
+							}),
+						},
+					],
 					layout.fingerprint,
 				),
 			() => index.search(vector([0, 1]), 1),

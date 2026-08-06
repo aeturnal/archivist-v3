@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
 import { ImportService } from "../../src/documents/import-service.js";
+import { nonVectorChunkPayloadDigest } from "../../src/storage/chunk-payload.js";
 import type { DocumentId, VersionId } from "../../src/domain/contracts.js";
 import { makeLayer2Container, writeFixture } from "../helpers.js";
 
@@ -24,6 +26,34 @@ function failOnce<Target extends object>(target: Target, method: PropertyKey): T
 	});
 }
 
+function expectedChunkIdentities(
+	app: Awaited<ReturnType<typeof makeLayer2Container>>,
+	documentId: DocumentId,
+	activeVersionId: VersionId,
+	oldContents: string,
+): readonly { chunkId: string; rowId: string; payloadDigest: string }[] {
+	const contentHash = createHash("sha256").update(oldContents).digest("hex");
+	return chunkMarkdownAtomicV2(oldContents, activeVersionId).map((chunk) => ({
+		chunkId: chunk.chunkId,
+		rowId: `${activeVersionId}_${chunk.chunkId}`,
+		payloadDigest: nonVectorChunkPayloadDigest({
+			rowId: `${activeVersionId}_${chunk.chunkId}`,
+			documentId,
+			versionId: activeVersionId,
+			chunkId: chunk.chunkId,
+			text: chunk.text,
+			headingPath: chunk.headingPath,
+			characterStart: chunk.characterStart,
+			characterEnd: chunk.characterEnd,
+			lineStart: chunk.lineStart,
+			lineEnd: chunk.lineEnd,
+			contentHash,
+			chunkingVersion: chunk.chunkingVersion,
+			indexFingerprint: app.layout.fingerprint.value,
+		}),
+	}));
+}
+
 async function expectOldEvidenceToRemain(
 	app: Awaited<ReturnType<typeof makeLayer2Container>>,
 	old: { readonly documentId: DocumentId; readonly activeVersionId: VersionId },
@@ -32,11 +62,14 @@ async function expectOldEvidenceToRemain(
 	const active = await app.registry.getActive(old.documentId);
 	expect(active?.versionId).toBe(old.activeVersionId);
 	expect(Buffer.from(await app.sources.read(old.documentId, old.activeVersionId)).toString()).toBe(oldContents);
-	const chunks = chunkMarkdownAtomicV2(oldContents, old.activeVersionId);
-	await expect(app.index.verify(old.activeVersionId, chunks.map((chunk) => ({
-		chunkId: chunk.chunkId,
-		rowId: `${old.activeVersionId}_${chunk.chunkId}`,
-	})), app.layout.fingerprint)).resolves.toMatchObject({ expectedChunkCount: chunks.length });
+	const expected = expectedChunkIdentities(
+		app,
+		old.documentId,
+		old.activeVersionId,
+		oldContents,
+	);
+	await expect(app.index.verify(old.activeVersionId, expected, app.layout.fingerprint))
+		.resolves.toMatchObject({ expectedChunkCount: expected.length });
 	expect(await app.search.search("old evidence")).toMatchObject({
 		kind: "success",
 		results: expect.arrayContaining([expect.objectContaining({ text: oldContents })]),
@@ -297,15 +330,21 @@ it.each(["deleteVersion", "discard", "finishCleanup"] as const)(
 		});
 		const cleanupRecord = (await app.registry.listPendingCleanup(1))[0];
 		if (cleanupRecord === undefined) throw new Error("Expected durable cleanup.");
+		const expected = expectedChunkIdentities(
+			app,
+			old.documentId,
+			old.activeVersionId,
+			oldContents,
+		);
 
 		expect(report.items[0]).toMatchObject({ outcome: "imported", cleanupPending: true });
 		expect((await app.registry.listActive())[0]?.activeVersionId).not.toBe(old.activeVersionId);
 		if (boundary === "deleteVersion") {
 			expect(Buffer.from(await app.sources.read(old.documentId, old.activeVersionId)).toString()).toBe(oldContents);
-			await expect(app.index.verify(old.activeVersionId, chunkMarkdownAtomicV2(oldContents, old.activeVersionId).map((chunk) => ({ chunkId: chunk.chunkId, rowId: `${old.activeVersionId}_${chunk.chunkId}` })), app.layout.fingerprint)).resolves.toBeDefined();
+			await expect(app.index.verify(old.activeVersionId, expected, app.layout.fingerprint)).resolves.toBeDefined();
 		} else if (boundary === "discard") {
 			expect(Buffer.from(await app.sources.read(old.documentId, old.activeVersionId)).toString()).toBe(oldContents);
-			await expect(app.index.verify(old.activeVersionId, chunkMarkdownAtomicV2(oldContents, old.activeVersionId).map((chunk) => ({ chunkId: chunk.chunkId, rowId: `${old.activeVersionId}_${chunk.chunkId}` })), app.layout.fingerprint)).rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
+			await expect(app.index.verify(old.activeVersionId, expected, app.layout.fingerprint)).rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
 		} else {
 			expect(await app.sources.exists(old.documentId, old.activeVersionId)).toBe(false);
 			expect(cleanupRecord.step).toBe("source_deleted");
@@ -314,7 +353,7 @@ it.each(["deleteVersion", "discard", "finishCleanup"] as const)(
 		await app.cleanup.run(cleanupRecord.cleanupId);
 		expect((await app.registry.counts()).pendingCleanupCount).toBe(0);
 		expect(await app.sources.exists(old.documentId, old.activeVersionId)).toBe(false);
-		await expect(app.index.verify(old.activeVersionId, chunkMarkdownAtomicV2(oldContents, old.activeVersionId).map((chunk) => ({ chunkId: chunk.chunkId, rowId: `${old.activeVersionId}_${chunk.chunkId}` })), app.layout.fingerprint)).rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
+		await expect(app.index.verify(old.activeVersionId, expected, app.layout.fingerprint)).rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
 		const active = (await app.registry.listActive())[0];
 		if (active === undefined) throw new Error("Expected the new active version.");
 		expect(Buffer.from(await app.sources.read(active.documentId, active.activeVersionId)).toString()).toBe(newContents);

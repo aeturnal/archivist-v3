@@ -4,10 +4,16 @@ import { expect, it } from "vitest";
 import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
 import { ImportService } from "../../src/documents/import-service.js";
-import type { EmbeddingProvider, IndexedChunk } from "../../src/domain/contracts.js";
+import type {
+	EmbeddingProvider,
+	IndexedChunk,
+	VersionId,
+	DocumentId,
+} from "../../src/domain/contracts.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import { makeOfflineImportService, replaceLanceChunk, writeFixture } from "../helpers.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
+import { nonVectorChunkPayloadDigest } from "../../src/storage/chunk-payload.js";
 
 class RecordingEmbeddingProvider implements EmbeddingProvider {
 	readonly provider = "fake" as const;
@@ -29,6 +35,34 @@ function reportText(value: unknown): string {
 async function managedFileNames(sourcesDir: string): Promise<readonly string[]> {
 	const entries = await readdir(sourcesDir, { recursive: true, withFileTypes: true });
 	return entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
+}
+
+function expectedIdentitiesFromChunks(
+	contents: string,
+	documentId: DocumentId,
+	versionId: VersionId,
+	fingerprintValue: string,
+): readonly { chunkId: string; rowId: string; payloadDigest: string }[] {
+	const contentHash = createHash("sha256").update(contents).digest("hex");
+	return chunkMarkdownAtomicV2(contents, versionId).map((chunk) => ({
+		chunkId: chunk.chunkId,
+		rowId: `${versionId}_${chunk.chunkId}`,
+		payloadDigest: nonVectorChunkPayloadDigest({
+			rowId: `${versionId}_${chunk.chunkId}`,
+			documentId,
+			versionId,
+			chunkId: chunk.chunkId,
+			text: chunk.text,
+			headingPath: chunk.headingPath,
+			characterStart: chunk.characterStart,
+			characterEnd: chunk.characterEnd,
+			lineStart: chunk.lineStart,
+			lineEnd: chunk.lineEnd,
+			contentHash,
+			chunkingVersion: chunk.chunkingVersion,
+			indexFingerprint: fingerprintValue,
+		}),
+	}));
 }
 
 function corruptAfterIndex(
@@ -339,17 +373,24 @@ it("activates the staged managed copy with exact chunk IDs, count, and fingerpri
 			),
 		),
 	).toEqual(Array.from(Buffer.from(contents)));
-	const chunks = chunkMarkdownAtomicV2(contents, active?.versionId ?? "");
+	const activeVersionId = active?.versionId;
+	const documentId = active?.documentId;
+	if (activeVersionId === undefined || documentId === undefined) {
+		throw new Error("Expected an active version.");
+	}
+	const expected = expectedIdentitiesFromChunks(
+		contents,
+		documentId,
+		activeVersionId,
+		app.layout.fingerprint.value,
+	);
 	await expect(
 		app.index.verify(
-			active?.versionId ?? "",
-			chunks.map((chunk) => ({
-				chunkId: chunk.chunkId,
-				rowId: `${active?.versionId}_${chunk.chunkId}`,
-			})),
+			activeVersionId,
+			expected,
 			app.layout.fingerprint,
 		),
-	).resolves.toMatchObject({ expectedChunkCount: chunks.length });
+	).resolves.toMatchObject({ expectedChunkCount: expected.length });
 });
 
 it("skips identical content only after verifying the exact active vector version", async () => {
@@ -549,15 +590,20 @@ it.each([
 		const activeSibling = await app.registry.getActive(
 			siblingSummary?.documentId ?? "",
 		);
+		const activeSiblingVersionId = activeSibling?.versionId;
+		if (activeSiblingVersionId === undefined || activeSibling === undefined) {
+			throw new Error("Expected an active sibling version.");
+		}
+		const expected = expectedIdentitiesFromChunks(
+			"# Sibling\nKeep this active.",
+			activeSibling.documentId,
+			activeSiblingVersionId,
+			app.layout.fingerprint.value,
+		);
 		await expect(
 			app.index.verify(
-				activeSibling?.versionId ?? "",
-				chunkMarkdownAtomicV2("# Sibling\nKeep this active.", activeSibling?.versionId ?? "").map(
-					(chunk) => ({
-						chunkId: chunk.chunkId,
-						rowId: `${activeSibling?.versionId}_${chunk.chunkId}`,
-					}),
-				),
+				activeSiblingVersionId,
+				expected,
 				app.layout.fingerprint,
 			),
 		).resolves.toMatchObject({ expectedChunkCount: 1 });
