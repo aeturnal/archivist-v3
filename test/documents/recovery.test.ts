@@ -1,3 +1,5 @@
+import { link, symlink, unlink } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
@@ -169,6 +171,68 @@ it("locally verifies and activates staged and finalized indexed versions", async
 	expect((await app.registry.getActive(staged.documentId))?.versionId).toBe(staged.versionId);
 	expect((await app.registry.getActive(finalized.documentId))?.versionId).toBe(finalized.versionId);
 	expect(Buffer.from(await app.sources.readFinal(staged.documentId, staged.versionId)).toString()).toBe("# Staged\ncomplete");
+});
+
+it("recovers a crash after the final hard link but before the staged unlink", async () => {
+	const app = await makeLayer2Container();
+	const work = await seedIndexedNeverActive(app, "dual-name.md", "# Dual\nsource");
+	const documentDir = join(app.layout.sourcesDir, work.documentId);
+	await link(
+		join(documentDir, `${work.versionId}.md.staged`),
+		join(documentDir, `${work.versionId}.md`),
+	);
+
+	const report = await recoveryFor(app).recover();
+
+	expect(report).toMatchObject({ activatedVersions: 1, failedVersions: 0 });
+	expect((await app.registry.getActive(work.documentId))?.versionId).toBe(work.versionId);
+	expect(Buffer.from(await app.sources.readFinal(work.documentId, work.versionId)).toString()).toBe("# Dual\nsource");
+});
+
+it.skipIf(process.platform === "win32")(
+	"fails closed when an unsafe staged symlink coexists with a valid final during recovery",
+	async () => {
+		const app = await makeLayer2Container();
+		const work = await seedIndexedNeverActive(app, "unsafe-dual.md", "# Unsafe\nsource");
+		const documentDir = join(app.layout.sourcesDir, work.documentId);
+		const staged = join(documentDir, `${work.versionId}.md.staged`);
+		const final = join(documentDir, `${work.versionId}.md`);
+		const outside = await writeFixture(app.layout.home, "outside.txt", "outside");
+		await link(staged, final);
+		await unlink(staged);
+		await symlink(outside, staged);
+
+		const report = await recoveryFor(app).recover();
+
+		expect(report).toMatchObject({ activatedVersions: 0, failedVersions: 1 });
+		expect(await app.registry.getActive(work.documentId)).toBeUndefined();
+		await expect(app.sources.readFinal(work.documentId, work.versionId)).rejects.toThrow(
+			"Managed source does not exist.",
+		);
+	},
+);
+
+it("falls back to final recovery only for a typed staged-absent result", async () => {
+	const app = await makeLayer2Container();
+	const work = await seedIndexedNeverActive(app, "typed-absence.md", "# Typed\nsource");
+	const bytes = await app.sources.readStaged(work.documentId, work.versionId);
+	const recovery = new RecoveryService({
+		layout: app.layout,
+		registry: app.registry,
+		index: app.index,
+		sources: {
+			async readStaged() { throw new Error("injected staged read error"); },
+			async readFinal() { return bytes; },
+			finalize: app.sources.finalize.bind(app.sources),
+		},
+		cleanup: app.cleanup,
+	});
+
+	expect(await recovery.recover()).toMatchObject({
+		activatedVersions: 0,
+		failedVersions: 1,
+	});
+	expect(await app.registry.getActive(work.documentId)).toBeUndefined();
 });
 
 it("fails unsafe indexed work and retains idempotent cleanup", async () => {

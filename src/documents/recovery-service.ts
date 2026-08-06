@@ -14,6 +14,7 @@ import {
 	type CleanupServiceLike,
 } from "./cleanup-service.js";
 import type { ManagedSourceOperations } from "./import-service.js";
+import { isManagedSourceAbsentError } from "./managed-source.js";
 
 export { RECOVERY_ITEM_LIMIT } from "./cleanup-service.js";
 
@@ -206,7 +207,8 @@ export class RecoveryService implements RecoveryServiceLike {
 				),
 				isStaged: true,
 			};
-		} catch {
+		} catch (error) {
+			if (!isManagedSourceAbsentError(error)) throw error;
 			return {
 				bytes: await this.dependencies.sources.readFinal(
 					version.documentId,

@@ -1,4 +1,6 @@
 import {
+	chmod,
+	link,
 	lstat,
 	mkdir,
 	readdir,
@@ -488,6 +490,140 @@ it("discards either a staged or finalized managed source", async () => {
 	expect(await store.exists("doc_final", "ver_final")).toBe(false);
 });
 
+it("converges a staged and final dual-name crash only when both names are the same secure entry", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(layout.home, "dual.md", "managed");
+	const store = new ManagedSourceStore(layout.sourcesDir);
+	await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_dual",
+		versionId: "ver_dual",
+		mediaType: "text/markdown",
+	});
+	const documentDir = join(layout.sourcesDir, "doc_dual");
+	await link(join(documentDir, "ver_dual.md.staged"), join(documentDir, "ver_dual.md"));
+
+	await store.finalize("doc_dual", "ver_dual");
+
+	expect(await readdir(documentDir)).toEqual(["ver_dual.md"]);
+	expect(Buffer.from(await store.readFinal("doc_dual", "ver_dual")).toString()).toBe("managed");
+});
+
+it.skipIf(process.platform === "win32")(
+	"fails closed when a private-mode-invalid staged name coexists with a valid final",
+	async () => {
+		const layout = await temporaryLayout();
+		const original = await writeFixture(layout.home, "unsafe-dual.md", "managed");
+		const store = new ManagedSourceStore(layout.sourcesDir);
+		await store.stageFromOriginal({
+			originalPath: original,
+			documentId: "doc_unsafe_dual",
+			versionId: "ver_unsafe_dual",
+			mediaType: "text/markdown",
+		});
+		const documentDir = join(layout.sourcesDir, "doc_unsafe_dual");
+		const staged = join(documentDir, "ver_unsafe_dual.md.staged");
+		const final = join(documentDir, "ver_unsafe_dual.md");
+		await link(staged, final);
+		await unlink(staged);
+		await writeFile(staged, "replacement", { mode: 0o600 });
+		await chmod(staged, 0o644);
+
+		await expect(store.finalize("doc_unsafe_dual", "ver_unsafe_dual")).rejects.toThrow(
+			"Managed source entry is unsafe.",
+		);
+		expect((await stat(final)).mode & 0o777).toBe(0o600);
+		expect(await readFile(final, "utf8")).toBe("managed");
+	},
+);
+
+it("syncs directory boundaries in durable stage, finalize, and removal order", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(layout.home, "durable.md", "managed");
+	const synced: string[] = [];
+	const store = new ManagedSourceStore(layout.sourcesDir, {
+		syncDirectory: async (path) => { synced.push(path); },
+	});
+	await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_durable",
+		versionId: "ver_durable",
+		mediaType: "text/markdown",
+	});
+	await store.finalize("doc_durable", "ver_durable");
+	await store.discard("doc_durable", "ver_durable");
+
+	const documentDir = join(layout.sourcesDir, "doc_durable");
+	expect(synced).toEqual([
+		layout.sourcesDir,
+		documentDir,
+		documentDir,
+		documentDir,
+		documentDir,
+		layout.sourcesDir,
+	]);
+});
+
+it("retains both names when the final-link directory sync fails", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(layout.home, "finalize-sync.md", "managed");
+	const documentDir = join(layout.sourcesDir, "doc_finalize_sync");
+	let fail = false;
+	const store = new ManagedSourceStore(layout.sourcesDir, {
+		syncDirectory: async (path) => {
+			if (fail && path === documentDir) throw new Error("injected directory sync failure");
+		},
+	});
+	await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_finalize_sync",
+		versionId: "ver_finalize_sync",
+		mediaType: "text/markdown",
+	});
+	fail = true;
+
+	await expect(store.finalize("doc_finalize_sync", "ver_finalize_sync")).rejects.toThrow(
+		"Managed source could not be finalized.",
+	);
+	expect((await readdir(documentDir)).sort()).toEqual([
+		"ver_finalize_sync.md",
+		"ver_finalize_sync.md.staged",
+	]);
+
+	fail = false;
+	await store.finalize("doc_finalize_sync", "ver_finalize_sync");
+	expect(await readdir(documentDir)).toEqual(["ver_finalize_sync.md"]);
+});
+
+it("does not remove the document directory when removal directory sync fails", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(layout.home, "discard-sync.md", "managed");
+	const documentDir = join(layout.sourcesDir, "doc_discard_sync");
+	let fail = false;
+	const store = new ManagedSourceStore(layout.sourcesDir, {
+		syncDirectory: async (path) => {
+			if (fail && path === documentDir) throw new Error("injected directory sync failure");
+		},
+	});
+	await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_discard_sync",
+		versionId: "ver_discard_sync",
+		mediaType: "text/markdown",
+	});
+	await store.finalize("doc_discard_sync", "ver_discard_sync");
+	fail = true;
+
+	await expect(store.discard("doc_discard_sync", "ver_discard_sync")).rejects.toThrow(
+		"Managed source could not be discarded.",
+	);
+	await expect(lstat(join(documentDir, "ver_discard_sync.md"))).rejects.toMatchObject({
+		code: "ENOENT",
+	});
+	expect((await lstat(documentDir)).isDirectory()).toBe(true);
+},
+);
+
 it("preserves an existing regular final instead of replacing it", async () => {
 	const layout = await temporaryLayout();
 	const original = await writeFixture(
@@ -544,7 +680,7 @@ it("rejects a final with another supported extension without changing it", async
 	]);
 });
 
-it("allows only one concurrent finalize to publish without replacement", async () => {
+it("allows concurrent finalize calls to converge on the same secure final", async () => {
 	const layout = await temporaryLayout();
 	const original = await writeFixture(layout.home, "concurrent.md", "managed");
 	const store = new ManagedSourceStore(layout.sourcesDir);
@@ -559,14 +695,10 @@ it("allows only one concurrent finalize to publish without replacement", async (
 		store.finalize("doc_concurrent", "ver_concurrent"),
 		store.finalize("doc_concurrent", "ver_concurrent"),
 	]);
-	const fulfilled = results.filter((result) => result.status === "fulfilled");
-	const rejected = results.filter((result) => result.status === "rejected");
-
-	expect(fulfilled).toHaveLength(1);
-	expect(rejected).toHaveLength(1);
-	expect(rejected[0]?.reason).toMatchObject({
-		message: "Managed source already exists.",
-	});
+	expect(results.map((result) => result.status)).toEqual([
+		"fulfilled",
+		"fulfilled",
+	]);
 	expect(
 		Array.from(await store.readFinal("doc_concurrent", "ver_concurrent")),
 	).toEqual([109, 97, 110, 97, 103, 101, 100]);
