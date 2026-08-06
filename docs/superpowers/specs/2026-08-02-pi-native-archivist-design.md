@@ -521,7 +521,7 @@ Layer 2 includes:
 - persisted lifecycle stages, active-version pointers, cleanup intent, and rebuild-operation state;
 - safe confirmed replacement;
 - `markdown-atomic-v2` chunking;
-- fingerprint agreement plus exact chunk identity/count and vector verification before activation;
+- fingerprint agreement plus exact chunk identity/count, canonical non-vector payload digest, and vector verification before activation, recovery activation, rebuild completion, and candidate evidence issuance;
 - local-only startup recovery bounded to 25 incomplete versions and 25 cleanup records;
 - durable idempotent cleanup;
 - readiness reporting through `corpus_status`; and
@@ -540,7 +540,7 @@ pending -> copied -> chunking -> embedding -> indexed -> ready
      \-------------------------------------------------> failed
 ```
 
-Each transition is persisted only after its stage output is durable. Durable records retain enough document and version identity, fingerprint, expected chunk count, and chunk identity information to verify activation and to resume a stage safely or fail it safely. A stage can be retried only when those durable inputs and prior output identity prove retry is safe. Otherwise recovery marks the version failed and schedules safe cleanup.
+Each transition is persisted only after its stage output is durable. The Layer 2 registry remains schema2. Durable records retain enough document and version identity, fingerprint, expected chunk count, exact chunk/row identity, and the canonical non-vector payload digest to verify activation and to resume a stage safely or fail it safely. A stage can be retried only when those durable inputs and prior output identity prove retry is safe. Otherwise recovery marks the version failed and schedules safe cleanup.
 
 Only a ready version selected by the document's active-version pointer is searchable.
 
@@ -580,7 +580,13 @@ The profile, registry, and LanceDB metadata must agree on the exact fingerprint.
 
 For the pending version, verification requires the expected and actual chunk counts to be equal and the exact expected chunk and row identities to exist once each, with no unexpected row for that version. The managed source must agree with the persisted version identity.
 
-### 21.3 Vector verification
+### 21.3 Canonical non-vector payload digest
+
+Each persisted expected identity is `{ chunkId, rowId, payloadDigest }`. `payloadDigest` is the lowercase 64-hex SHA-256 digest of a canonical JSON array containing, in this exact order: row ID, document ID, version ID, chunk ID, content hash, chunking version, index fingerprint, heading path, complete chunk text, character start/end, and line start/end. These are all non-vector indexed payload fields. Vectors, scores, and distances are explicitly excluded; no vector digest exists.
+
+The expected digest is persisted with the identity and recomputed from the stored row before activation, local recovery activation, confirmed rebuild completion, and candidate evidence issuance. Any mismatch fails closed. Corrupted payload never produces partial evidence: search returns `kind: "retrieval_error"`, `results: []`, zero issued evidence, and the stable `ARCHIVIST_RETRIEVAL_FAILED` error.
+
+### 21.4 Vector verification
 
 Every expected chunk has exactly one vector attached to its row. Vector dimensions must be exact, every component finite, and the required normalization must hold. Missing, duplicate, extra, or malformed vector rows fail verification.
 
@@ -626,11 +632,11 @@ There is:
 
 Inspection, redacted status, confirmed removal, and confirmed rebuild remain available while blocked.
 
-`rebuild_corpus` is the second new corpus tool. An unconfirmed legacy preview may disclose only a count and warning for never-active legacy incomplete attempts; it never exposes their identities or storage details. After explicit confirmation, one `BEGIN IMMEDIATE` transaction may consume only exact-v1, never-active nonterminal attempts: it rejects current-v2 incomplete work, existing cleanup, and a running rebuild; marks each approved legacy attempt failed; records its cleanup; and establishes the running rebuild fence. The service completes those authorized cleanup records in vector, source, metadata order before resetting index data or reading rebuild sources. A cleanup failure fails the rebuild and retains both the cleanup record and fence. It then rebuilds the single existing index target in place from authoritative managed sources, and permits search only after the rebuilt corpus verifies successfully. Search remains blocked throughout the operation. If rebuilding fails or is interrupted, active-ready authoritative managed sources remain available and the corpus stays blocked until a fresh explicit confirmation starts another rebuild. Startup never resumes or continues a rebuild operation that changes index target data.
+`rebuild_corpus` is the second new corpus tool. An unconfirmed legacy preview may disclose only a count and warning for never-active legacy incomplete attempts; it never exposes their identities or storage details. After explicit confirmation, one `BEGIN IMMEDIATE` transaction may consume only exact-v1, never-active nonterminal attempts: it rejects current-v2 incomplete work, existing cleanup, and a running rebuild; marks each approved legacy attempt failed; records its cleanup; and establishes the running rebuild fence. The service completes those authorized cleanup records in vector, source, metadata order before resetting index data or reading rebuild sources. A cleanup failure fails the rebuild and retains both the cleanup record and fence. It then rebuilds the single existing index target in place from authoritative managed sources, verifies each rebuilt row's expected identity and canonical non-vector payload digest before rebuild completion, and permits search only after the rebuilt corpus verifies successfully. Search remains blocked throughout the operation. If rebuilding fails or is interrupted, active-ready authoritative managed sources remain available and the corpus stays blocked until a fresh explicit confirmation starts another rebuild. Startup never resumes or continues a rebuild operation that changes index target data.
 
 ## 25. Layer 2 bounded startup recovery
 
-Startup examines at most 25 incomplete versions and 25 cleanup records per launch. It performs no embedding or other provider call. When all stores already agree on v2 and no rebuild operation exists, it may locally verify, finalize, and activate a fully indexed version. It marks earlier or unsafe never-active stages failed and records cleanup rather than repeating chunking or embedding.
+Startup examines at most 25 incomplete versions and 25 cleanup records per launch. It performs no embedding or other provider call. When all stores already agree on v2 and no rebuild operation exists, it may locally verify the source-derived identities and canonical non-vector payload digests, finalize, and activate a fully indexed version. It marks earlier or unsafe never-active stages failed and records cleanup rather than repeating chunking or embedding.
 
 Startup may resume durable cleanup created by completed activation or removal, and may finish cleanup already authorized by a confirmed rebuild. It cannot schedule new legacy failure transitions, or resume or continue a rebuild operation that changes index target data. In legacy, blocked, or rebuild state it performs only that idempotent cleanup and never activates incomplete work. A failed or interrupted rebuild remains blocked until a fresh explicit confirmation starts another rebuild. Startup never performs an implicit migration, broad destructive cleanup, or rebuild. Work beyond either 25-item bound remains durable and visible through health reporting.
 
@@ -802,6 +808,8 @@ Layer 2 adds focused tests for:
 - zero overlap and stable source coordinates;
 - exact cross-store fingerprint agreement;
 - missing, duplicate, extra, or malformed vector rows;
+- canonical non-vector payload digest coverage and exact persisted-digest verification;
+- corrupted payload before activation, recovery, rebuild completion, and candidate evidence issuance, with zero evidence and stable failure;
 - safe replacement failure before activation;
 - atomic active-pointer switch plus durable cleanup intent;
 - restart before and after activation;
@@ -909,7 +917,7 @@ Layer 1 is accepted when:
 Layer 2 is accepted only when:
 
 1. new imports use `markdown-atomic-v2` with target 1,800, overlap 0, atomic fenced code and tables, and allowed oversized indivisible blocks;
-2. no version activates before exact source, fingerprint, chunk identity, row identity, and vector verification succeeds;
+2. no version activates before exact source, fingerprint, chunk identity, row identity, canonical non-vector payload digest, and vector verification succeeds; corrupted candidate payload returns zero evidence with a stable retrieval error;
 3. confirmed replacement leaves the old version active until verified atomic activation;
 4. superseded versions are deleted in vector/source/metadata order through durable idempotent cleanup and are not kept for rollback or history;
 5. startup recovery examines at most 25 incomplete versions and 25 cleanup records, makes no provider call, locally resumes only fully indexed verifiable v2 work, finishes only already-authorized cleanup in legacy or interrupted-rebuild state, and reports remaining work;
@@ -922,7 +930,7 @@ Layer 2 is accepted only when:
 12. confirmed removal/rebuild reports the actual result and terminates the agent turn even if cancellation arrives after work begins, while previews remain nonterminal;
 13. `corpus_status` reports only `ready`, `blocked`, or `recovering`, safe counts needed to explain outstanding work, and stable public codes with required redaction;
 14. the only new corpus tools are `remove_documents` and `rebuild_corpus`, producing eight corpus tools and twelve tools total; and
-15. Layer 1's public query, evidence, failure, redaction, and trace contracts remain unchanged.
+15. Layer 1's public query, evidence, failure, redaction, and trace contracts remain unchanged, including zero evidence and a stable retrieval error for corrupted candidate payloads.
 
 ## 34. Deferred decisions
 

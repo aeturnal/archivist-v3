@@ -4,7 +4,7 @@
 
 **Goal:** Deliver Layer 2 durable ingestion and corpus administration with exact integrity checks, safe confirmed replacement/removal/rebuild, bounded local-only recovery, and no change to the established query-completion contract.
 
-**Architecture:** SQLite stays authoritative for lifecycle stages, active pointers, expected row identities, cleanup progress, and the singleton rebuild operation. Managed sources and LanceDB remain separate version-scoped stores; activation occurs only after source, fingerprint, row, chunk, and vector checks pass, and one SQLite transaction switches the pointer and records cleanup. A validated exact v1/v2 fingerprint union lets a valid Layer 1 corpus open in blocked administration mode, while malformed or disagreeing stores fail closed and only a fresh confirmed rebuild may replace v1 with v2.
+**Architecture:** SQLite stays authoritative for lifecycle stages, active pointers, expected row identities and canonical non-vector payload digests, cleanup progress, and the singleton rebuild operation. Managed sources and LanceDB remain separate version-scoped stores; activation occurs only after source, fingerprint, row, chunk, payload-digest, and vector checks pass, and one SQLite transaction switches the pointer and records cleanup. A validated exact v1/v2 fingerprint union lets a valid Layer 1 corpus open in blocked administration mode, while malformed or disagreeing stores fail closed and only a fresh confirmed rebuild may replace v1 with v2.
 
 **Tech Stack:** Node.js `>=22.19.0`; npm; TypeScript `5.9.3` strict NodeNext ESM; `@types/node` `24.12.4`; TypeBox `1.3.10`; Vitest `4.1.10`; `node:sqlite`; LanceDB `0.33.0`; OpenAI SDK `7.3.0`; Pi SDK `0.83.0`; `@iarna/toml` `2.2.5`; `tsx` `4.23.5`.
 
@@ -17,14 +17,14 @@
 - TypeBox remains canonical for tool input, fingerprints, persisted cleanup/rebuild records, and public corpus status. Validate data read from profile, SQLite JSON, Lance metadata, and tool requests before use.
 - Preserve the current no-follow, bounded-size, exact-mode, inode/device identity, physical-containment, and private-mode protections. Directories remain `0o700` and sensitive files remain `0o600` where modes are supported.
 - Keep the existing profile read limit at `16 * 1024` bytes. Profile replacement uses an exclusive no-follow temporary file, file `fsync`, atomic same-directory rename, and parent-directory `fsync`.
-- Keep opaque document, version, chunk, row, query-run, evidence, cleanup, and operation IDs. Layer 2 corpus-tool output, status, administration reports, and traces never reveal original or managed paths, content hashes, vectors, scores, credentials, raw fingerprints, SQLite details, or private exception text. Preserve the separate existing `--check` health contract.
+- Keep opaque document, version, chunk, row, query-run, evidence, cleanup, and operation IDs. Layer 2 persists an exact SHA-256 digest of each canonical non-vector indexed chunk payload with its expected chunk/row identity, but corpus-tool output, status, administration reports, and traces never reveal original or managed paths, content hashes, vectors, scores, distances, credentials, raw fingerprints, SQLite details, or private exception text. Preserve the separate existing `--check` health contract.
 - Preserve import limits: at most `50` selected files, `100 * 1024 * 1024` selected bytes, confirmation above `10` files, and embedding batches of at most `32` chunks. Keep supported inputs to Markdown and plain text.
 - Preserve replacement-key behavior: source basename normalized with Unicode NFC and lowercased. Managed copies remain authoritative after import.
 - Preserve OpenAI `text-embedding-3-small`, exactly `1536` finite float components, explicit `l2-v1` normalization, cosine distance, and `openai-v1` embedding implementation.
 - The exact v1 fingerprint is `heading-v1`, target `1800`, overlap `0`, schema `1`. The exact v2 fingerprint is `markdown-atomic-v2`, target `1800`, overlap `0`, schema `2`. Both use the other embedding fields above.
 - `IndexFingerprintSchema` is a validated union of exact v1 and exact v2 objects. It does not accept partial, mixed, semantically close, or unknown-field values.
 - Fresh empty corpora initialize v2. Three valid stores agreeing on v1 produce blocked health with `ARCHIVIST_REBUILD_REQUIRED`; status, inspection/listing, confirmed removal, and confirmed rebuild remain available. Malformed values or disagreement produce blocked health with `ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN`.
-- There is no mixed-fingerprint indexing/search, compatibility search/import, implicit migration, automatic rebuild, retained version history, rollback command, vector digest, extra generation, or extra lifecycle stage.
+- The Layer 2 registry remains schema2. There is no mixed-fingerprint indexing/search, compatibility search/import, implicit migration, automatic rebuild, retained version history, rollback command, vector digest, extra generation, or extra lifecycle stage. The payload digest covers only the canonical non-vector indexed payload; vectors, scores, and distances are excluded, and no vector digest exists. Its exact canonical field order is row ID, document ID, version ID, chunk ID, content hash, chunking version, index fingerprint, heading path, complete text, character start/end, and line start/end.
 - A confirmed rebuild is the only code path allowed to replace v1 profile/registry/Lance metadata with v2. Before creating its singleton operation, it may consume only never-active nonterminal attempts from an exact v1 registry in the same `BEGIN IMMEDIATE` transaction: it marks them failed, creates cleanup records, returns their opaque cleanup IDs/count internally, and establishes the running fence. It runs that authorized cleanup in vector/source/metadata order before reading rebuild sources or changing target index data. A cleanup failure fails the rebuild and retains the cleanup and fence; startup never creates new legacy failure transitions.
 - Registry mutation gates prevent races: `createPending` and confirmed removal reject a running rebuild in their own SQLite transactions; `beginRebuild` rejects existing cleanup, a running operation, current-v2 incomplete work, and any legacy candidate named by an active pointer. Its legacy preview exposes only a safe count and warning, never identities or private data. These checks, not a prompt or process-local timing assumption, serialize import/removal against rebuild.
 - Keep lifecycle states exactly `pending -> copied -> chunking -> embedding -> indexed -> ready`, with any nonterminal state able to transition to `failed`. Do not add another lifecycle value.
@@ -54,7 +54,8 @@
 | `src/config/fingerprint.ts` | Modify | Build exact v1/v2 fingerprints, validate canonical values, and classify three-store agreement without fallback. |
 | `src/config/profile.ts` | Modify | Refactor existing `ensureCorpusProfile`; securely read either exact version, initialize fresh v2, and securely compare-and-replace only for confirmed rebuild. |
 | `src/storage/registry.ts` | Modify | Migrate schema 1 to 2; persist expected identities, lifecycle verification, cleanup progress, active-pointer changes, removal, and singleton rebuild state. |
-| `src/storage/lance-index.ts` | Modify | Read exact metadata without startup coercion, verify exact rows/vectors, delete versions idempotently, and reset the one target table only for confirmed rebuild. |
+| `src/storage/lance-index.ts` | Modify | Read exact metadata without startup coercion, verify exact rows, canonical non-vector payload digests, and vectors, delete versions idempotently, and reset the one target table only for confirmed rebuild. |
+| `src/storage/chunk-payload.ts` | Create | Compute the exact SHA-256 digest for the canonical non-vector indexed chunk payload; vectors, scores, and distances are not included. |
 | `src/documents/chunker.ts` | Modify | Keep the current v1 helper for historical tests and add deterministic `chunkMarkdownAtomicV2`. |
 | `src/documents/managed-source.ts` | Modify | Add exact staged/final reads and idempotent version cleanup while retaining all current filesystem protections. |
 | `src/documents/import-request.ts` | Modify | Turn a confirmed changed-content decision into replacement import while preserving every current request bound. |
@@ -75,7 +76,8 @@
 | `test/storage/registry.test.ts` | Modify | Preserve existing registry security and active-ready behavior under schema 2. |
 | `test/storage/registry-lifecycle.test.ts` | Create | Test migration, transition matrix, expected identities, atomic activation/cleanup, removal, and rebuild-operation state. |
 | `test/storage/lance-index.test.ts` | Modify | Preserve current Lance schema/search/delete behavior for exact-version rows. |
-| `test/storage/lance-index-verification.test.ts` | Create | Test metadata and exact count/chunk/row/vector verification failures. |
+| `test/storage/lance-index-verification.test.ts` | Create | Test metadata, exact count/chunk/row/payload-digest/vector verification failures, and corrupted candidate rows. |
+| `test/storage/chunk-payload.test.ts` | Create | Lock the canonical field order, covered fields, SHA-256 result, and explicit vector/score/distance exclusion. |
 | `test/documents/chunker.test.ts` | Modify | Keep current v1 coordinate/identity regression coverage. |
 | `test/documents/chunker-atomic.test.ts` | Create | Test v2 fences, tables, oversized atomic blocks, prose splitting, zero overlap, and coordinates. |
 | `test/documents/managed-source.test.ts` | Modify | Test staged/final reads, private modes, no-follow behavior, and repeated cleanup. |
@@ -109,6 +111,7 @@ export type ChunkingVersion = "heading-v1" | "markdown-atomic-v2";
 export interface ExpectedChunkIdentity {
   readonly chunkId: ChunkId;
   readonly rowId: string;
+  readonly payloadDigest: string;
 }
 
 export type CleanupKind =
@@ -546,9 +549,11 @@ it("migrates a valid schema-1 registry without changing its v1 fingerprint", asy
 });
 ```
 
-Retain the complete legal/illegal matrix test for the seven existing states and assert no eighth value is accepted by SQLite or TypeScript schemas.
+Retain the complete legal/illegal matrix test for the seven existing states and assert no eighth value is accepted by SQLite or TypeScript schemas. Keep the registry at schema2 while persisting `payload_digest` with each expected chunk/row identity.
 
 - [ ] **Step 2: Write atomic activation, cleanup, and removal tests**
+
+Expected identities in these tests include the persisted lowercase SHA-256 `payloadDigest` for the canonical non-vector indexed payload; this digest is internal and is not part of public status or tool output.
 
 ```ts
 it("switches the active pointer and records superseded cleanup in one transaction", async () => {
@@ -667,8 +672,8 @@ git commit -m "feat: persist durable corpus lifecycle state"
 - Modify: `test/helpers.ts`
 
 **Interfaces:**
-- Consumes: exact fingerprint union, `ExpectedChunkIdentity`, `VersionVerification`, current `IndexedChunk`/`VectorHit`, current Arrow schema metadata key, secure predicate validation, and Shared `VectorIndex` signatures.
-- Produces: `readFingerprint`, exact `verify`, idempotent `deleteVersion`, and `resetForConfirmedRebuild`. `LanceChunkIndex.open(uri, initialFingerprint?: IndexFingerprint)` creates metadata only when an initial fingerprint is available for an empty database, can open an existing index when the profile is invalid, opens valid v1/v2 existing tables without coercion, and leaves mismatch classification to health.
+- Consumes: exact fingerprint union, `ExpectedChunkIdentity` including `payloadDigest`, `VersionVerification`, current `IndexedChunk`/`VectorHit`, current Arrow schema metadata key, secure predicate validation, and Shared `VectorIndex` signatures.
+- Produces: `readFingerprint`, exact `verify` of identities, canonical non-vector payload digests, and vectors, idempotent `deleteVersion`, and `resetForConfirmedRebuild`. `LanceChunkIndex.open(uri, initialFingerprint?: IndexFingerprint)` creates metadata only when an initial fingerprint is available for an empty database, can open an existing index when the profile is invalid, opens valid v1/v2 existing tables without coercion, and leaves mismatch classification to health.
 
 - [ ] **Step 1: Write exact identity and vector tests**
 
@@ -697,7 +702,7 @@ it.each(["wrong_dimensions", "nan", "infinite", "zero", "not_normalized"] as con
 );
 ```
 
-Use raw `@lancedb/lancedb` connections only in `test/helpers.ts` to insert duplicate/corrupt rows. Production code exposes no unchecked test method.
+Add focused cases that mutate each covered non-vector field (text, heading path, content hash, or coordinates) and expect the persisted digest check to fail. Use raw `@lancedb/lancedb` connections only in `test/helpers.ts` to insert duplicate/corrupt rows. Production code exposes no unchecked test method.
 
 - [ ] **Step 2: Write metadata/open/reset tests**
 
@@ -738,14 +743,20 @@ const normalizedExpected = expected.map((item) => typeof item === "string"
   : item);
 const rows = await rowsForVersion(versionId);
 if (rows.length !== normalizedExpected.length || normalizedExpected.length === 0) throw verifyMismatch();
-const expectedByChunk = new Map(normalizedExpected.map((item) => [item.chunkId, item.rowId]));
+const expectedByChunk = new Map(normalizedExpected.map((item) => [item.chunkId, item]));
 if (expectedByChunk.size !== normalizedExpected.length) throw verifyMismatch();
 const actualChunks = new Set<string>();
 const actualRows = new Set<string>();
 for (const row of rows) {
   const chunk = readStoredChunk(row);
   if (actualChunks.has(chunk.chunkId) || actualRows.has(chunk.rowId)) throw verifyMismatch();
-  if (expectedByChunk.get(chunk.chunkId) !== chunk.rowId) throw verifyMismatch();
+  const identity = expectedByChunk.get(chunk.chunkId);
+  if (
+    identity === undefined ||
+    identity.rowId !== chunk.rowId ||
+    ("payloadDigest" in identity &&
+      nonVectorChunkPayloadDigest(chunk) !== identity.payloadDigest)
+  ) throw verifyMismatch();
   actualChunks.add(chunk.chunkId);
   actualRows.add(chunk.rowId);
   assertRowFingerprint(chunk, fingerprint);
@@ -754,7 +765,7 @@ for (const row of rows) {
 return { versionId, expectedChunkCount: normalizedExpected.length, actualChunkCount: rows.length };
 ```
 
-Validate unit norm without spreading 1,536 values. `index` rejects mixed version/document/fingerprint batches, duplicate row/chunk IDs, wrong chunking version, and vectors outside `1e-6` before writing. `deleteVersion` verifies zero rows remain and succeeds repeatedly. `resetForConfirmedRebuild` closes/drops the existing `chunks` table and creates the same one-table schema with v2 metadata; it does not create a second target.
+Validate unit norm without spreading 1,536 values. `index` rejects mixed version/document/fingerprint batches, duplicate row/chunk IDs, wrong chunking version, and vectors outside `1e-6` before writing. `verify` recomputes the exact SHA-256 digest from the stored non-vector fields in canonical order; vectors, scores, and distances are not hashed, and no vector digest exists. `deleteVersion` verifies zero rows remain and succeeds repeatedly. `resetForConfirmedRebuild` closes/drops the existing `chunks` table and creates the same one-table schema with v2 metadata; it does not create a second target.
 
 - [ ] **Step 5: Run GREEN tests and typecheck**
 
@@ -914,7 +925,7 @@ it("activates once then leaves durable cleanup when immediate cleanup fails", as
 });
 ```
 
-Add failures at stage, registry creation, each lifecycle transition, chunk count, embedding/cardinality, index write, exact verify, final-source hash verification, finalization, verification record, activation, vector deletion, source deletion, and metadata completion. Every pre-activation case keeps the old pointer/source/rows; post-activation cleanup failure keeps the new pointer and durable cleanup.
+Add failures at stage, registry creation, each lifecycle transition, chunk count, embedding/cardinality, index write, exact identity/payload-digest/vector verification, raw non-vector payload corruption, final-source hash verification, finalization, verification record, activation, vector deletion, source deletion, and metadata completion. Every pre-activation case keeps the old pointer/source/rows; post-activation cleanup failure keeps the new pointer and durable cleanup.
 
 - [ ] **Step 3: Run RED tests**
 
@@ -935,10 +946,14 @@ const normalized = normalizeText(await sources.readStaged(pending.documentId, pe
 await registry.markState(pending.versionId, "chunking");
 const chunks = chunkMarkdownAtomicV2(normalized, pending.versionId);
 if (chunks.length === 0) throw zeroChunksFailure();
-const expected = chunks.map((chunk) => ({ chunkId: chunk.chunkId, rowId: `${pending.versionId}_${chunk.chunkId}` }));
-await registry.recordExpectedChunks(pending.versionId, expected);
 await registry.markState(pending.versionId, "embedding");
 const indexed = await embedInBatchesOf32(chunks);
+const expected = indexed.map(({ vector: _vector, ...chunk }) => ({
+  chunkId: chunk.chunkId,
+  rowId: chunk.rowId,
+  payloadDigest: nonVectorChunkPayloadDigest(chunk),
+}));
+await registry.recordExpectedChunks(pending.versionId, expected);
 await index.index(indexed);
 await registry.markState(pending.versionId, "indexed", { actualChunkCount: chunks.length });
 await index.verify(pending.versionId, expected, v2);
@@ -1060,7 +1075,7 @@ if ((await registry.getCleanup(id))?.step === "source_deleted") {
 
 `runPending(limit)` rejects limits outside `1..25`, processes creation order, continues after a failed record without deleting it, and reports completed/remaining safe counts.
 
-At recovery start, call `markInterruptedRebuildFailed` only; never reset/index/embed rebuild data. Read exact profile/registry/Lance agreement and the rebuild operation before processing incomplete versions. Unless all stores agree on v2 and no rebuild operation exists, skip incomplete-version activation/failure transitions and perform only unrelated idempotent cleanup. In unanimous current-v2 state, load at most 25 incomplete versions. For `indexed`, re-read and hash staged or final managed data, require persisted expected identities and count, call exact index verify, finalize staged data if needed, re-read/hash final data, record verification, and activate. For `pending`, `copied`, `chunking`, or `embedding`, and for any unsafe indexed work, call `failAndScheduleCleanup`. Then run at most 25 cleanup records. Catch and retain stable redacted failures so startup returns a report and status remains blocked/recovering rather than exposing an exception.
+At recovery start, call `markInterruptedRebuildFailed` only; never reset/index/embed rebuild data. Read exact profile/registry/Lance agreement and the rebuild operation before processing incomplete versions. Unless all stores agree on v2 and no rebuild operation exists, skip incomplete-version activation/failure transitions and perform only unrelated idempotent cleanup. In unanimous current-v2 state, load at most 25 incomplete versions. For `indexed`, re-read and hash staged or final managed data, derive the canonical non-vector chunk payloads, require persisted expected identities/counts/digests, call exact index verify, finalize staged data if needed, re-read/hash final data, record verification, and activate. A digest mismatch is unsafe work and is failed with stable redacted recovery behavior. For `pending`, `copied`, `chunking`, or `embedding`, and for any unsafe indexed work, call `failAndScheduleCleanup`. Then run at most 25 cleanup records. Catch and retain stable redacted failures so startup returns a report and status remains blocked/recovering rather than exposing an exception.
 
 - [ ] **Step 5: Run GREEN tests and no-provider regression**
 
@@ -1136,12 +1151,16 @@ it("issues no partial evidence when one bounded active candidate fails verificat
   await app.seedActive("bad.md", "# Bad\ntext");
   await app.corruptActiveVector("bad.md");
   const response = await app.search.search("text");
-  expect(response).toMatchObject({ kind: "retrieval_error", results: [] });
+  expect(response).toMatchObject({
+    kind: "retrieval_error",
+    results: [],
+    error: { code: "ARCHIVIST_RETRIEVAL_FAILED" },
+  });
   expect(app.issuedEvidenceCount()).toBe(0);
 });
 ```
 
-Test that `recovering` permits search of valid active-ready rows, current successful empty search remains success, candidate search remains 12, returned evidence remains at most 8, only candidate version IDs are looked up/verified, every error has queryRunId, and Pi remains responsible for terminal trace closure.
+Test that `recovering` permits search of valid active-ready rows, current successful empty search remains success, candidate search remains 12, returned evidence remains at most 8, only candidate version IDs are looked up/verified, every candidate's canonical non-vector payload digest is checked before issuance, corrupted payload issues zero evidence with stable `ARCHIVIST_RETRIEVAL_FAILED`, every error has queryRunId, and Pi remains responsible for terminal trace closure.
 
 - [ ] **Step 3: Run RED tests**
 
@@ -1206,7 +1225,7 @@ try {
 }
 ```
 
-Map known blocked codes through unchanged; sanitize all other failures to the existing retrieval/integrity public errors. Never issue selected evidence until all selected active versions verify.
+Map known blocked codes through unchanged; sanitize all other failures to the existing retrieval/integrity public errors. Never issue selected evidence until all selected active versions verify their identities, canonical non-vector payload digests, and vectors. A corrupted candidate therefore returns `results: []` and issues zero evidence with the stable retrieval error.
 
 - [ ] **Step 5: Run GREEN tests plus query/trace regressions**
 
@@ -1290,7 +1309,7 @@ it("rebuilds the one target from managed sources and becomes exact v2", async ()
 });
 ```
 
-Add failures before operation creation, after operation creation, after target reset, during source read/hash, chunking, embedding, index, exact verify, profile replacement, and SQLite completion. Before operation creation leaves v1 unchanged. Every later failure keeps managed sources, leaves operation failed and health blocked, and startup does not continue it. A fresh confirmed call creates a new operation ID and restarts from managed sources. Test an empty v1 corpus can be confirmed-rebuilt to empty v2.
+Add failures before operation creation, after operation creation, after target reset, during source read/hash, chunking, embedding, index, exact identity/payload-digest/vector verify, corrupted non-vector payload, profile replacement, and SQLite completion. Before operation creation leaves v1 unchanged. Every later failure keeps managed sources, leaves operation failed and health blocked, and startup does not continue it. A fresh confirmed call creates a new operation ID and restarts from managed sources. Test an empty v1 corpus can be confirmed-rebuilt to empty v2.
 
 - [ ] **Step 3: Run RED tests**
 
@@ -1310,7 +1329,7 @@ For `confirmed: false`, return only safe active-document and approved legacy-inc
 2. Run every returned cleanup ID to completion in vector, source, metadata order. On any failure, fail the operation and retain its cleanup/fence; do not reset the index or read rebuild sources.
 3. Securely read all authoritative final managed sources selected after the operation begins and verify each against its registry content hash.
 4. Call `resetForConfirmedRebuild(v2)` on the one `chunks` table.
-5. For each existing active version, normalize its managed bytes, call `chunkMarkdownAtomicV2` with the same version ID, embed in batches of 32, index v2 rows, and exact-verify expected chunk/row IDs and vectors. Keep the computed expected identities/counts in bounded per-document data; do not create replacement versions.
+5. For each existing active version, normalize its managed bytes, call `chunkMarkdownAtomicV2` with the same version ID, embed in batches of 32, compute and persist the expected identities plus canonical non-vector payload digests, index v2 rows, and exact-verify chunk/row identities, payload digests, and vectors. Keep the computed expected identities/counts/digests in bounded per-document data; do not create replacement versions.
 6. After every document verifies, call `replaceCorpusProfileForConfirmedRebuild(layout, previouslyReadProfile, v2)`.
 7. Call `completeRebuild(operationId, verifiedVersions, v2)` in one SQLite transaction. That updates active version expected identities/counts/fingerprint and registry fingerprint while retaining the running singleton and its fence.
 8. Re-read all three fingerprints, require profile/Lance/registry agreement, and run the readiness checks.
@@ -1576,7 +1595,7 @@ git commit -m "feat: ship layer 2 durable ingestion"
 - **Sections 18 and 33, Layer 2 scope/acceptance:** Tasks 1-9 implement storage, ingestion, integrity, recovery, administration, tools, docs, and offline acceptance without query-intelligence work.
 - **Section 19, durable lifecycle:** Task 2 persists the exact seven-state machine, expected identities, verification marker, active pointers, cleanup, and rebuild state. Tasks 5-6 exercise durable transitions and restart boundaries.
 - **Section 20, `markdown-atomic-v2`:** Task 4 implements target 1,800, overlap 0, headings, atomic fences/tables, oversized blocks, deterministic normalization, IDs, and coordinates. Task 5 makes it the only production import format.
-- **Section 21, exact integrity:** Tasks 1-3 cover exact three-store fingerprints, exact chunk/row sets, counts, dimensions, finite values, and L2 norm. Tasks 5, 7, and 8 require checks before activation, evidence, and rebuild completion.
+- **Section 21, exact integrity:** Tasks 1-3 cover exact three-store fingerprints, exact chunk/row sets, counts, canonical non-vector payload digests, dimensions, finite values, and L2 norm. Tasks 5, 6, 7, and 8 require digest checks before activation, recovery activation, candidate evidence, and rebuild completion; vectors, scores, and distances remain excluded and no vector digest exists.
 - **Section 22, replacement:** Task 5 keeps the old pointer searchable through new-version verification, switches/records cleanup in one SQLite transaction, performs immediate cleanup, and preserves the pointer on every pre-activation failure.
 - **Section 23, removal/cleanup:** Tasks 2, 5, 6, and 8 persist vector/source/metadata cleanup steps in that order, make absence safe, report committed replacement with safe cleanup-pending state, inactivate before deletion, retain failed work, serialize removal against rebuild in SQLite, and preserve unrelated active-ready search during recovering health.
 - **Section 24, existing-corpus rebuild:** Tasks 1, 2, 5, 7, and 8 open unanimous valid v1 as blocked, expose administration, prohibit search/import/mixing, require confirmation, establish a transactional mutation gate before reading sources or changing target data, rebuild the one target from managed sources, and require fresh confirmation after failure/interruption.
@@ -1589,7 +1608,7 @@ git commit -m "feat: ship layer 2 durable ingestion"
 ### Interface reconciliation
 
 - `IndexFingerprint` is one exact v1/v2 union in Task 1 and is used unchanged by registry, Lance, health, import, search, and rebuild.
-- Expected verification identity is always `{ chunkId, rowId }`; registry persists it, Lance verifies it, import/recovery/rebuild produce it, and search consumes it.
+- Expected verification identity is always `{ chunkId, rowId, payloadDigest }` for Layer 2; the registry remains schema2, Lance recomputes the digest from canonical non-vector indexed fields, import/recovery/rebuild produce it, and search consumes it before evidence issuance.
 - Lifecycle remains the current seven-value `DocumentVersionState`; successful verification is a persisted marker and method, not another state.
 - Cleanup uses one `CleanupRecord` and one progress enum through registry, immediate import cleanup, startup recovery, removal, and status counts.
 - Rebuild uses one singleton `RebuildOperation`; successful completion removes it, failure retains only current failed operation state, and fresh confirmation replaces it.
@@ -1600,7 +1619,7 @@ git commit -m "feat: ship layer 2 durable ingestion"
 ### Completeness and stale-term scan results
 
 - Every task contains exact paths, fixed interfaces, concrete tests, implementation algorithms, commands, expected RED/GREEN outcomes, and one commit.
-- The plan contains no unfinished implementation marker, no cross-task shorthand, and no omitted error-policy choice.
+- The plan contains no unfinished implementation marker, no cross-task shorthand, and no omitted error-policy choice. It names the exact non-vector digest contract, its covered fields, the schema2 registry boundary, the zero-evidence stable-error behavior, and the explicit exclusion of vector/score/distance digests.
 - Stale-plan behavior has been removed: there is no extra CLI health command, raw fingerprint status, broad automatic recovery, provider-spending startup work, destructive rebuild continuation, old response discriminant, extra corpus tool, second index target, vector digest, retained version history, rollback, or automatic migration.
 - Self-review tightened four load-bearing boundaries: profile security failures remain startup-fatal rather than entering administration mode; SQLite transaction gates serialize rebuild against import/removal; blocked or legacy recovery cannot activate incomplete versions; and post-mutation cancellation cannot hide a completed destructive result.
 - `src/config/profile.ts` is correctly marked Modify and its existing secure functions are refactored rather than recreated.
