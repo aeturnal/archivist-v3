@@ -423,8 +423,11 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		return this.database.prepare(`${this.versionSql()} WHERE v.state NOT IN ('ready', 'failed') ORDER BY v.created_at, v.version_id LIMIT ?`).all(limit).map((row) => {
 			const version = readPendingVersion(row as SqlRow); const fingerprint = fingerprintForValue(version.indexFingerprint);
 			const raw = row as SqlRow; const actual = raw.actual_chunk_count; const verified = raw.verification_completed_at;
-			const base = { documentId: version.documentId, versionId: version.versionId, state: version.state as IncompleteVersion["state"], contentHash: version.contentHash, expected: this.expectedFor(version.versionId), verificationCompleted: typeof verified === "number" };
-			const withFingerprint = fingerprint === undefined ? base : { ...base, fingerprint };
+			const base = { documentId: version.documentId, versionId: version.versionId, state: version.state as IncompleteVersion["state"], contentHash: version.contentHash, verificationCompleted: typeof verified === "number" };
+			let expected: readonly ExpectedChunkIdentity[] | undefined;
+			try { expected = this.expectedFor(version.versionId); } catch { /* Malformed persisted identities fail only this version during recovery. */ }
+			const withExpected = expected === undefined ? base : { ...base, expected };
+			const withFingerprint = fingerprint === undefined ? withExpected : { ...withExpected, fingerprint };
 			return typeof actual === "number" ? { ...withFingerprint, actualChunkCount: actual } : withFingerprint;
 		});
 	} catch (error) { throw publicError(error); } }

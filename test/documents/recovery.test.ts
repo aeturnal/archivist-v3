@@ -167,6 +167,67 @@ it("fails a malformed incomplete fingerprint and continues later records", async
 		.sort()).toEqual(["ver_a_malformed", "ver_z_valid"]);
 });
 
+it("isolates a SQL-corrupted uppercase expected digest, schedules cleanup, and activates a later indexed version without embedding", async () => {
+	const embeddings = new CountingFakeEmbeddingProvider();
+	const app = await makeLayer2Container({ embeddings });
+	const malformed = await seedIndexedNeverActive(
+		app,
+		"a-malformed-digest.md",
+		"# Malformed\nsource",
+	);
+	const valid = await seedIndexedNeverActive(
+		app,
+		"z-valid-indexed.md",
+		"# Valid\nsource",
+	);
+	const malformedDigest = "A".repeat(64);
+	const database = new DatabaseSync(app.layout.registryPath);
+	try {
+		database.prepare("UPDATE expected_chunk_identities SET payload_digest = ? WHERE version_id = ?")
+			.run(malformedDigest, malformed.versionId);
+	} finally {
+		database.close();
+	}
+	const recovery = new RecoveryService({
+		layout: app.layout,
+		registry: app.registry,
+		index: app.index,
+		sources: app.sources,
+		cleanup: {
+			async run() {},
+			async runPending() {
+				throw new Error("Keep cleanup records for inspection.");
+			},
+		},
+	});
+
+	const report = await recovery.recover();
+
+	expect(report).toMatchObject({
+		inspectedVersions: 2,
+		activatedVersions: 1,
+		failedVersions: 1,
+	});
+	expect(JSON.stringify(report)).not.toContain(malformedDigest);
+	expect(embeddings.calls).toBe(0);
+	expect(await app.registry.getActive(malformed.documentId)).toBeUndefined();
+	expect((await app.registry.getActive(valid.documentId))?.versionId).toBe(valid.versionId);
+	expect(await app.registry.listIncomplete(RECOVERY_ITEM_LIMIT)).toEqual([]);
+	expect(await app.registry.listPendingCleanup(RECOVERY_ITEM_LIMIT)).toMatchObject([{
+		kind: "failed_version",
+		documentId: malformed.documentId,
+		versionId: malformed.versionId,
+		step: "pending",
+	}]);
+	const inspection = new DatabaseSync(app.layout.registryPath);
+	try {
+		expect(inspection.prepare("SELECT stable_error_code FROM document_versions WHERE version_id = ?")
+			.get(malformed.versionId)).toEqual({ stable_error_code: "ARCHIVIST_RECOVERY_FAILED" });
+	} finally {
+		inspection.close();
+	}
+});
+
 it("locally verifies and activates staged and finalized indexed versions", async () => {
 	const app = await makeLayer2Container();
 	const staged = await seedIndexedNeverActive(app, "staged.md", "# Staged\ncomplete");

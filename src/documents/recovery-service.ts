@@ -139,6 +139,7 @@ export class RecoveryService implements RecoveryServiceLike {
 				if (
 					version.fingerprint !== undefined &&
 					version.fingerprint.value === fingerprint.value &&
+					version.expected !== undefined &&
 					version.state === "indexed"
 				) {
 					try {
@@ -206,6 +207,7 @@ export class RecoveryService implements RecoveryServiceLike {
 		fingerprint: IndexFingerprintV2,
 	): Promise<void> {
 		if (
+			version.expected === undefined ||
 			version.expected.length === 0 ||
 			version.actualChunkCount !== version.expected.length
 		) {
