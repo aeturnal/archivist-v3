@@ -335,6 +335,38 @@ it.each([
 	},
 );
 
+it.each(["constructor", "__proto__"] as const)(
+	"fails closed when embeddings throw the inherited health lookup key %s",
+	async (code) => {
+		const app = await makeOfflineSearchService();
+		const privateDetails = "credential=private-token path=/private/corpus";
+		const embeddings: EmbeddingProvider = {
+			...app.embeddings,
+			embed: async () => {
+				throw { code, message: privateDetails };
+			},
+		};
+
+		const responsePromise = serviceWith(app, { embeddings }).search("question-secret");
+		await expect(responsePromise).resolves.toMatchObject({
+			kind: "retrieval_error",
+			results: [],
+			error: retrievalFailure(),
+		});
+		const response = await responsePromise;
+
+		expect(JSON.stringify(response)).not.toContain(privateDetails);
+		expect(app.traces.get(response.queryRunId)?.events).toEqual([
+			expect.objectContaining({
+				type: "search_failed",
+				code: "ARCHIVIST_RETRIEVAL_FAILED",
+				details: {},
+			}),
+		]);
+		expect(app.traces.render(response.queryRunId)).not.toContain(privateDetails);
+	},
+);
+
 it.each([
 	{ name: "an empty embedding response", vectors: [] },
 	{

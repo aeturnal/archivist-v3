@@ -76,3 +76,55 @@ This review fix changes only the public failure reconstruction in search and its
 ## Concerns
 
 No blocking concerns. The original Task 7 focused command was rerun after this fix, but its historical pre-fix output was not retained in the repository.
+
+## Re-review Fix: Prototype-Safe Public Health Lookup
+
+### Finding and Root Cause
+
+`publicHealthFailures` was a normal object typed as `Readonly<Record<string, StableError>>`. Looking up an untrusted caught code such as `constructor` or `__proto__` therefore traversed `Object.prototype` and returned an inherited value instead of the generic retrieval failure. This could place a function or prototype object in the public error response rather than a `StableError`.
+
+### RED
+
+Added a table-driven regression in `test/retrieval/search-service.test.ts`. The embedding boundary throws each inherited lookup key with private details. The test requires the search promise to resolve to the sanitized `ARCHIVIST_RETRIEVAL_FAILED` response, verifies the resulting `search_failed` trace has the same stable code and empty details, and checks that private text is absent from both response and rendered trace.
+
+Command:
+
+```text
+npm test -- test/retrieval/search-service.test.ts
+```
+
+Result: exit `1`; 1 test file failed; 2 new table cases failed; 26 tests passed. The `constructor` case returned `[Function Object]` as `error`, and the `__proto__` case returned `{}`, confirming the inherited-property lookup.
+
+### GREEN
+
+Replaced the public health object with a `ReadonlyMap<string, StableError>` and use `Map#get` in `publicFailure()`. Unknown caught codes now have no inherited lookup path and fall back to the existing canonical `ARCHIVIST_RETRIEVAL_FAILED` value. The five allowlisted health mappings and deadline behavior remain unchanged.
+
+Command:
+
+```text
+npm test -- test/retrieval/search-service.test.ts
+```
+
+Result: exit `0`; 1 test file passed; 28 tests passed; 0 failed.
+
+### Re-review Verification
+
+Command:
+
+```text
+npm test -- test/retrieval/search-service.test.ts test/trace/trace.test.ts
+```
+
+Result: exit `0`; 2 test files passed; 40 tests passed; 0 failed. Node printed its existing SQLite experimental warning.
+
+Command:
+
+```text
+npm run typecheck
+```
+
+Result: exit `0`; `tsc -p tsconfig.json --noEmit` completed with no diagnostics.
+
+### Scope
+
+This re-review fix only makes public health failure lookup prototype-safe, adds focused caught-code regressions, and appends this evidence. It adds no dependencies and does not change health evaluation, evidence issuance, or trace rendering.

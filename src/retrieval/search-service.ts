@@ -65,28 +65,43 @@ const deadlineFailure: StableError = {
 	message: "The query deadline has been exceeded.",
 };
 
-const publicHealthFailures: Readonly<Record<string, StableError>> = {
-	ARCHIVIST_REBUILD_REQUIRED: {
-		code: "ARCHIVIST_REBUILD_REQUIRED",
-		message: "The corpus must be rebuilt before importing documents.",
-	},
-	ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN: {
-		code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
-		message: "The corpus integrity could not be verified.",
-	},
-	ARCHIVIST_REBUILD_IN_PROGRESS: {
-		code: "ARCHIVIST_REBUILD_IN_PROGRESS",
-		message: "A corpus rebuild is in progress.",
-	},
-	ARCHIVIST_REBUILD_INTERRUPTED: {
-		code: "ARCHIVIST_REBUILD_INTERRUPTED",
-		message: "The corpus rebuild was interrupted.",
-	},
-	ARCHIVIST_REBUILD_FAILED: {
-		code: "ARCHIVIST_REBUILD_FAILED",
-		message: "The corpus rebuild failed.",
-	},
-};
+const publicHealthFailures: ReadonlyMap<string, StableError> = new Map([
+	[
+		"ARCHIVIST_REBUILD_REQUIRED",
+		{
+			code: "ARCHIVIST_REBUILD_REQUIRED",
+			message: "The corpus must be rebuilt before importing documents.",
+		},
+	],
+	[
+		"ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+		{
+			code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+			message: "The corpus integrity could not be verified.",
+		},
+	],
+	[
+		"ARCHIVIST_REBUILD_IN_PROGRESS",
+		{
+			code: "ARCHIVIST_REBUILD_IN_PROGRESS",
+			message: "A corpus rebuild is in progress.",
+		},
+	],
+	[
+		"ARCHIVIST_REBUILD_INTERRUPTED",
+		{
+			code: "ARCHIVIST_REBUILD_INTERRUPTED",
+			message: "The corpus rebuild was interrupted.",
+		},
+	],
+	[
+		"ARCHIVIST_REBUILD_FAILED",
+		{
+			code: "ARCHIVIST_REBUILD_FAILED",
+			message: "The corpus rebuild failed.",
+		},
+	],
+]);
 
 function assertDeadline(budget: QueryRunBudget, nowMs: number): void {
 	if (nowMs > budget.deadlineMs) throw deadlineFailure;
@@ -196,7 +211,9 @@ function isStableError(value: unknown): value is StableError {
 
 function publicFailure(error: unknown): StableError {
 	if (isStableError(error) && error.code === deadlineFailure.code) return deadlineFailure;
-	return isStableError(error) ? publicHealthFailures[error.code] ?? retrievalFailure : retrievalFailure;
+	return isStableError(error)
+		? publicHealthFailures.get(error.code) ?? retrievalFailure
+		: retrievalFailure;
 }
 
 function elapsedSince(startedAt: number): number {
