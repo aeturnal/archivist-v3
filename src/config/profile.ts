@@ -269,12 +269,19 @@ async function rawProfileToken(
 	try {
 		await verifyProfileHandle(layout, path, handle);
 		const before = await handle.stat();
+		if (before.size > MAX_PROFILE_BYTES) throw integrityError();
 		const hash = createHash("sha256");
-		const buffer = Buffer.alloc(64 * 1024);
+		const buffer = Buffer.alloc(MAX_PROFILE_BYTES + 1);
 		let position = 0;
 		for (;;) {
-			const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+			const { bytesRead } = await handle.read(
+				buffer,
+				0,
+				MAX_PROFILE_BYTES + 1 - position,
+				position,
+			);
 			if (bytesRead === 0) break;
+			if (bytesRead > MAX_PROFILE_BYTES - position) throw integrityError();
 			hash.update(buffer.subarray(0, bytesRead));
 			position += bytesRead;
 		}

@@ -1,5 +1,5 @@
 import * as fs from "node:fs/promises";
-import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
+import { type FileHandle, chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -144,6 +144,30 @@ async function expectRedactedFailure(
 	expect(JSON.stringify(thrown)).not.toContain(privateValue);
 }
 
+async function monitorProfileReads(
+	profilePath: string,
+	afterFirstRead?: () => Promise<void>,
+): Promise<{ readonly requestedLengths: number[] }> {
+	const probe = await fs.open(profilePath, "r");
+	const fileHandlePrototype = Object.getPrototypeOf(probe) as {
+		read: FileHandle["read"];
+	};
+	await probe.close();
+	const originalRead = fileHandlePrototype.read;
+	const requestedLengths: number[] = [];
+	let calls = 0;
+	vi.spyOn(fileHandlePrototype, "read").mockImplementation(
+		(async function (this: FileHandle, ...arguments_: Parameters<FileHandle["read"]>) {
+			const requestedLength = arguments_[2];
+			if (typeof requestedLength === "number") requestedLengths.push(requestedLength);
+			const result = await originalRead.apply(this, arguments_);
+			if (++calls === 1) await afterFirstRead?.();
+			return result;
+		}) as FileHandle["read"],
+	);
+	return { requestedLengths };
+}
+
 it("initializes a fresh empty corpus with v2 and reads a valid v1 profile", async () => {
 	const fresh = await temporaryLayout();
 	const v2 = createLayer2Fingerprint();
@@ -191,6 +215,40 @@ it("rejects confirmed replacement when the raw profile token changes", async () 
 		"private-raced-profile",
 	);
 	expect(await fs.readFile(layout.profilePath, "utf8")).toBe(racedContent);
+});
+
+it("rejects oversized malformed raw tokens without exceeding the profile read bound", async () => {
+	const layout = await temporaryLayout();
+	const privateValue = "private-oversized-profile";
+	await writeFile(
+		layout.profilePath,
+		`{${privateValue}${" ".repeat(16 * 1024 + 1)}`,
+		{ mode: 0o600 },
+	);
+	const reads = await monitorProfileReads(layout.profilePath);
+
+	await expectRedactedFailure(
+		prepareCorpusProfileReplacementForConfirmedRebuild(layout),
+		"ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+		privateValue,
+	);
+	expect(reads.requestedLengths.every((length) => length <= 16 * 1024 + 1)).toBe(true);
+});
+
+it("rejects raw token growth beyond the profile bound while hashing", async () => {
+	const layout = await temporaryLayout();
+	const privateValue = "private-growing-profile";
+	await writeFile(layout.profilePath, "{", { mode: 0o600 });
+	const reads = await monitorProfileReads(layout.profilePath, async () => {
+		await fs.appendFile(layout.profilePath, `${privateValue}${" ".repeat(16 * 1024)}`);
+	});
+
+	await expectRedactedFailure(
+		prepareCorpusProfileReplacementForConfirmedRebuild(layout),
+		"ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+		privateValue,
+	);
+	expect(reads.requestedLengths).toEqual([16 * 1024 + 1, 16 * 1024]);
 });
 
 it("preserves a directory swapped immediately before confirmed claim", async () => {

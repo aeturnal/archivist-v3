@@ -403,6 +403,43 @@ it.each(["malformed", "missing"] as const)(
 	},
 );
 
+it("does not start rebuild target work or replace an oversized malformed profile", async () => {
+	const embeddings = new CountingFakeEmbeddingProvider();
+	const app = await makeLegacyLayer1Container({ embeddings });
+	await app.seedLegacyActive("guide.md", "# Guide\nprotected evidence");
+	embeddings.calls = 0;
+	const oversizedProfile = Buffer.from(`{private-oversized-profile${" ".repeat(16 * 1024 + 1)}`);
+	await writeFile(app.layout.profilePath, oversizedProfile, { mode: 0o600 });
+	const reset = vi.spyOn(app.index, "resetForConfirmedRebuild");
+	const readFinal = vi.spyOn(app.sources, "readFinal");
+	const replaceProfile = vi.fn();
+	const corpus = new CorpusAdminService({
+		layout: app.layout,
+		registry: app.registry,
+		index: app.index,
+		sources: app.sources,
+		embeddings,
+		health: app.health,
+		cleanup: app.cleanup,
+		replaceProfile,
+	});
+
+	expect(await corpus.rebuild({ confirmed: true })).toEqual({
+		outcome: "failed",
+		documentCount: 1,
+		errors: [{
+			code: "ARCHIVIST_REBUILD_FAILED",
+			message: "The corpus rebuild failed.",
+		}],
+		legacyIncompleteCount: 0,
+	});
+	expect(readFinal).not.toHaveBeenCalled();
+	expect(reset).not.toHaveBeenCalled();
+	expect(embeddings.calls).toBe(0);
+	expect(replaceProfile).not.toHaveBeenCalled();
+	expect(await readFile(app.layout.profilePath)).toEqual(oversizedProfile);
+});
+
 it.each(["malformed", "missing"] as const)(
 	"preserves a %s profile when target verification fails before replacement",
 	async (state) => {
