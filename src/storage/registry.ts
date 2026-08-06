@@ -465,7 +465,14 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	async rebuildPreview(): Promise<RebuildPreview> { try {
 		const incomplete = this.incompleteRows();
 		const fingerprint = this.profileFingerprint();
-		if (incomplete.length > 0 && fingerprint.schemaVersion !== 1) throw registryError();
+		const legacyFingerprint = createLayer1Fingerprint();
+		if (
+			incomplete.length > 0 &&
+			(fingerprint.value !== legacyFingerprint.value || incomplete.some((row) =>
+				row.active_version_id === row.version_id ||
+				requiredString(row, "index_fingerprint") !== legacyFingerprint.value,
+			))
+		) throw registryError();
 		return {
 			documentCount: requiredNumber(this.database.prepare("SELECT COUNT(*) AS count FROM documents WHERE active_version_id IS NOT NULL").get() as SqlRow, "count"),
 			legacyIncompleteCount: incomplete.length,

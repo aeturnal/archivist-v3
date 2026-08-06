@@ -159,6 +159,17 @@ it("rejects a v1 incomplete version referenced by an active pointer without muta
 	);
 	registries.add(registry);
 
+	await expect(registry.rebuildPreview()).rejects.toEqual({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+		message: "The corpus registry operation failed.",
+	});
+	expect(await registry.listIncomplete(1)).toMatchObject([{
+		versionId: "ver_legacy_active",
+		state: "copied",
+	}]);
+	expect(await registry.listPendingCleanup(1)).toEqual([]);
+	expect(await registry.readRebuildOperation()).toBeUndefined();
+
 	await expect(registry.beginRebuild(createLayer2Fingerprint())).rejects.toEqual({
 		code: "ARCHIVIST_REGISTRY_ERROR",
 		message: "The corpus registry operation failed.",
@@ -184,6 +195,17 @@ it("rejects malformed v1 incomplete version metadata without mutation", async ()
 		createLayer2Fingerprint(),
 	);
 	registries.add(registry);
+
+	await expect(registry.rebuildPreview()).rejects.toEqual({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+		message: "The corpus registry operation failed.",
+	});
+	expect(await registry.listIncomplete(1)).toMatchObject([{
+		versionId: "ver_legacy_malformed",
+		state: "copied",
+	}]);
+	expect(await registry.listPendingCleanup(1)).toEqual([]);
+	expect(await registry.readRebuildOperation()).toBeUndefined();
 
 	await expect(registry.beginRebuild(createLayer2Fingerprint())).rejects.toEqual({
 		code: "ARCHIVIST_REGISTRY_ERROR",
