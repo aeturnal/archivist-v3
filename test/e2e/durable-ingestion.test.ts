@@ -7,6 +7,73 @@ import {
 import { createArchivistContainer } from "../../src/app/container.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 
+async function seedLegacyNeverActive(
+	app: Awaited<ReturnType<typeof makeLegacyLayer1Container>>,
+): Promise<{ readonly documentId: string; readonly versionId: string }> {
+	const original = await writeFixture(app.layout.home, "interrupted.md", "# Interrupted\nlegacy residue");
+	const copy = await app.sources.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_legacy_incomplete",
+		versionId: "ver_legacy_incomplete",
+		mediaType: "text/markdown",
+	});
+	await app.registry.createPending({
+		documentId: copy.documentId,
+		versionId: copy.versionId,
+		normalizedName: "interrupted.md",
+		displayName: "interrupted.md",
+		contentHash: copy.contentHash,
+		mediaType: copy.mediaType,
+		expectedChunkCount: 0,
+		indexFingerprint: (await app.registry.readFingerprint()).value,
+	});
+	await app.registry.markState(copy.versionId, "copied");
+	return copy;
+}
+
+it("rebuilds a blocked v1 corpus after previewing and cleaning a never-active legacy attempt", async () => {
+	const legacy = await makeLegacyLayer1Container();
+	expect(await legacy.health.status()).toEqual({
+		health: "blocked",
+		incompleteVersionCount: 0,
+		pendingCleanupCount: 0,
+		codes: ["ARCHIVIST_REBUILD_REQUIRED"],
+	});
+	await legacy.seedLegacyActive("legacy.md", "# Legacy\nsearchable rebuilt evidence");
+	const interrupted = await seedLegacyNeverActive(legacy);
+
+	expect(await legacy.health.status()).toMatchObject({
+		health: "blocked",
+		incompleteVersionCount: 1,
+		codes: ["ARCHIVIST_REBUILD_REQUIRED"],
+	});
+	expect((await legacy.search.search("searchable rebuilt evidence")).kind).toBe("retrieval_error");
+	expect(await legacy.corpus.rebuild({ confirmed: false })).toEqual({
+		outcome: "confirmation_required",
+		documentCount: 1,
+		errors: [],
+		legacyIncompleteCount: 1,
+		legacyIncompleteWarning: true,
+	});
+
+	expect(await legacy.corpus.rebuild({ confirmed: true })).toEqual({
+		outcome: "rebuilt",
+		documentCount: 1,
+		errors: [],
+		legacyIncompleteCount: 1,
+	});
+	expect(await legacy.sources.exists(interrupted.documentId, interrupted.versionId)).toBe(false);
+	expect(await legacy.registry.counts()).toEqual({
+		incompleteVersionCount: 0,
+		pendingCleanupCount: 0,
+	});
+	expect(await legacy.registry.readFingerprint()).toMatchObject({ schemaVersion: 2 });
+	expect(await legacy.search.search("searchable rebuilt evidence")).toMatchObject({
+		kind: "success",
+		results: [expect.objectContaining({ text: "# Legacy\nsearchable rebuilt evidence" })],
+	});
+});
+
 it("demonstrates durable Layer 2 lifecycle offline", async () => {
 	const embeddings = new DeterministicFakeEmbeddingProvider();
 	const app = await makeOfflineContainer({ embeddings });

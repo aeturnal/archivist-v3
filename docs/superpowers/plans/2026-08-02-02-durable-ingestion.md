@@ -25,15 +25,15 @@
 - `IndexFingerprintSchema` is a validated union of exact v1 and exact v2 objects. It does not accept partial, mixed, semantically close, or unknown-field values.
 - Fresh empty corpora initialize v2. Three valid stores agreeing on v1 produce blocked health with `ARCHIVIST_REBUILD_REQUIRED`; status, inspection/listing, confirmed removal, and confirmed rebuild remain available. Malformed values or disagreement produce blocked health with `ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN`.
 - There is no mixed-fingerprint indexing/search, compatibility search/import, implicit migration, automatic rebuild, retained version history, rollback command, vector digest, extra generation, or extra lifecycle stage.
-- A confirmed rebuild is the only code path allowed to replace v1 profile/registry/Lance metadata with v2. It records the singleton rebuild operation before reading sources or changing target index data and never runs during startup recovery.
-- Registry mutation gates prevent races: `createPending` and confirmed removal reject a running rebuild in their own SQLite transactions; `beginRebuild` rejects any incomplete version and establishes the running singleton before it returns. These checks, not a prompt or process-local timing assumption, serialize import/removal against rebuild.
+- A confirmed rebuild is the only code path allowed to replace v1 profile/registry/Lance metadata with v2. Before creating its singleton operation, it may consume only never-active nonterminal attempts from an exact v1 registry in the same `BEGIN IMMEDIATE` transaction: it marks them failed, creates cleanup records, returns their opaque cleanup IDs/count internally, and establishes the running fence. It runs that authorized cleanup in vector/source/metadata order before reading rebuild sources or changing target index data. A cleanup failure fails the rebuild and retains the cleanup and fence; startup never creates new legacy failure transitions.
+- Registry mutation gates prevent races: `createPending` and confirmed removal reject a running rebuild in their own SQLite transactions; `beginRebuild` rejects existing cleanup, a running operation, current-v2 incomplete work, and any legacy candidate named by an active pointer. Its legacy preview exposes only a safe count and warning, never identities or private data. These checks, not a prompt or process-local timing assumption, serialize import/removal against rebuild.
 - Keep lifecycle states exactly `pending -> copied -> chunking -> embedding -> indexed -> ready`, with any nonterminal state able to transition to `failed`. Do not add another lifecycle value.
 - Only a `ready` version named by `documents.active_version_id` is searchable. Replacement keeps the old active-ready version searchable until the new source, exact identities, rows, and vectors pass verification.
 - Activation is one SQLite transaction that marks the candidate ready, switches the active pointer, and inserts superseded-version cleanup. A pre-activation failure never changes the old pointer.
 - Confirmed removal first atomically clears active pointers and inserts cleanup records, then performs idempotent external deletion. An absent row/file during cleanup counts as completed work.
 - Cleanup order is vectors, managed source, then eligible SQLite version/document metadata. Persist progress after each store boundary. Never remove an active version.
-- Startup recovery handles at most `25` incomplete versions and `25` cleanup records per launch. It performs no provider call. It may locally re-verify/finalize/activate an already indexed version only when all stores already agree on v2 and no rebuild operation exists; otherwise it performs only unrelated idempotent cleanup. In current v2 state it marks other never-active incomplete work failed.
-- Startup never resumes or continues rebuild target changes. It changes an interrupted `running` rebuild operation to `failed` with `ARCHIVIST_REBUILD_INTERRUPTED`, performs only unrelated idempotent cleanup, and leaves the corpus blocked until a new confirmed request.
+- Startup recovery handles at most `25` incomplete versions and `25` cleanup records per launch. It performs no provider call. It may locally re-verify/finalize/activate an already indexed version only when all stores already agree on v2 and no rebuild operation exists; otherwise it finishes only already-authorized idempotent cleanup. In current v2 state it marks other never-active incomplete work failed.
+- Startup never resumes or continues rebuild target changes. It changes an interrupted `running` rebuild operation to `failed` with `ARCHIVIST_REBUILD_INTERRUPTED`, may finish only cleanup already authorized by completed activation, removal, or the confirmed rebuild, and leaves the corpus blocked until a new confirmed request.
 - Layer 2 public `CorpusStatus` stays exactly lean: `health`, `incompleteVersionCount`, `pendingCleanupCount`, and `codes`. It contains no raw fingerprint, store-match marker, path, identity, exhaustive diagnostic, or private error.
 - Keep `SearchResponse` discriminated only by `kind: "success" | "retrieval_error"`. Every service failure includes a `queryRunId` and returns `results: []` with a stable error.
 - Search starts its evidence run and trace first. It then performs status/integrity preflight before embedding or vector search. A blocked preflight returns retrieval error for that run, issues no evidence, and leaves trace closure to the current Pi tool mapping.
@@ -263,7 +263,11 @@ interface CorpusRegistry {
     readonly cleanupIds: readonly string[];
   }>;
   listManagedActiveVersions(): Promise<readonly ReadyDocumentVersion[]>;
-  beginRebuild(target: IndexFingerprintV2): Promise<RebuildOperation>;
+  rebuildPreview(): Promise<{ readonly documentCount: number; readonly legacyIncompleteCount: number }>;
+  beginRebuild(target: IndexFingerprintV2): Promise<RebuildOperation & {
+    readonly cleanupIds: readonly string[];
+    readonly legacyIncompleteCount: number;
+  }>;
   readRebuildOperation(): Promise<RebuildOperation | undefined>;
   markInterruptedRebuildFailed(): Promise<boolean>;
   failRebuild(operationId: string, error: StableError): Promise<void>;
@@ -585,7 +589,7 @@ it("stores one rebuild operation and requires its ID to complete or fail", async
 });
 ```
 
-Add transaction-race tests proving `createPending` and `deactivateDocuments` reject `ARCHIVIST_REBUILD_IN_PROGRESS` while the singleton is running, and `beginRebuild` rejects while any incomplete version exists. A fresh `beginRebuild` overwrites only the failed singleton row with a new opaque operation ID. `markInterruptedRebuildFailed` changes only `running` to `failed` and returns whether it changed a row. Successful completion updates all supplied active-version expected identities/counts/fingerprints plus registry profile fingerprint in one transaction and removes the singleton operation row; it retains no operation history.
+Add schema-1 fixture and transaction-race tests proving that a preview exposes only a safe never-active legacy count/warning, and confirmed `beginRebuild` atomically rejects existing cleanup, a running operation, current-v2 incomplete work, and active-pointer legacy work. It alone transitions approved exact-v1 never-active attempts to failed, creates cleanup, and returns their opaque cleanup IDs/count with the running singleton. A fresh `beginRebuild` overwrites only the failed singleton row with a new opaque operation ID. `markInterruptedRebuildFailed` changes only `running` to `failed` and returns whether it changed a row. Successful completion updates all supplied active-version expected identities/counts/fingerprints plus registry profile fingerprint in one transaction and removes the singleton operation row; it retains no operation history.
 
 - [ ] **Step 4: Run RED tests**
 
@@ -635,7 +639,7 @@ CREATE TABLE rebuild_operation (
 
 Migrate `profile_fingerprint.value` into canonical `fingerprint_json` after mapping only the exact known v1/v2 hash to its validated object. Unknown/malformed values remain readable only as an integrity error from `readFingerprint`; registry open itself stays available for status/removal/rebuild.
 
-`createPending` checks in the same SQLite transaction that no running rebuild exists. `deactivateDocuments` performs the same running-rebuild check before clearing any pointer. `beginRebuild` checks that no incomplete version exists before replacing a failed singleton with a running operation. `recordExpectedChunks` is valid only in `chunking`, validates nonempty unique chunk/row IDs, inserts in ordinal order, and updates expected count. `recordVerification` is valid only in `indexed`, requires positive actual count equal to persisted expected rows, and stores the timestamp. For v2, `activateReady` rechecks the timestamp/count/fingerprint, then updates state/pointer and inserts cleanup for the old pointer in one `BEGIN IMMEDIATE` transaction. Keep the current count/fingerprint-only v1 activation branch solely so existing schema-1 fixtures remain constructible through Task 4; Task 5's production health gate rejects all v1 import work before `createPending`, so the final application has no v1 import path.
+`createPending` checks in the same SQLite transaction that no running rebuild exists. `deactivateDocuments` performs the same running-rebuild check before clearing any pointer. `rebuildPreview` reports only document and approved legacy-incomplete counts. In `beginRebuild`, a `BEGIN IMMEDIATE` transaction first rejects existing cleanup and a running singleton. If incomplete rows exist, it requires an exact v1 registry and exact-v1 never-active rows; it rejects current-v2 incomplete or active-pointer work. It transitions every approved row to failed, inserts `failed_version` cleanup records, and then writes the running singleton. `recordExpectedChunks` is valid only in `chunking`, validates nonempty unique chunk/row IDs, inserts in ordinal order, and updates expected count. `recordVerification` is valid only in `indexed`, requires positive actual count equal to persisted expected rows, and stores the timestamp. For v2, `activateReady` rechecks the timestamp/count/fingerprint, then updates state/pointer and inserts cleanup for the old pointer in one `BEGIN IMMEDIATE` transaction. Keep the current count/fingerprint-only v1 activation branch solely so existing schema-1 fixtures remain constructible through Task 4; Task 5's production health gate rejects all v1 import work before `createPending`, so the final application has no v1 import path.
 
 `finishCleanup` rechecks that the target version is not active, deletes eligible version metadata, deletes an empty inactive logical document, and removes the cleanup row in one transaction. Calling it after the cleanup row is absent succeeds. Every method sanitizes SQLite exceptions.
 
@@ -1298,17 +1302,18 @@ Validate and clone the TypeBox request first. For `confirmed: false`, resolve sa
 
 - [ ] **Step 5: Implement confirmed rebuild protocol**
 
-For `confirmed: false`, read only safe document count and return. For `confirmed: true`:
+For `confirmed: false`, return only safe active-document and approved legacy-incomplete counts, with a warning when the latter is nonzero. For `confirmed: true`:
 
-1. Call `beginRebuild(v2)` before reading sources or changing Lance data. Its SQLite transaction rejects any incomplete version and makes later import/removal transactions reject while the rebuild runs. This immediately blocks search/import/removal.
-2. Securely read all authoritative final managed sources selected after the operation begins and verify each against its registry content hash.
-3. Call `resetForConfirmedRebuild(v2)` on the one `chunks` table.
-4. For each existing active version, normalize its managed bytes, call `chunkMarkdownAtomicV2` with the same version ID, embed in batches of 32, index v2 rows, and exact-verify expected chunk/row IDs and vectors. Keep the computed expected identities/counts in bounded per-document data; do not create replacement versions.
-5. After every document verifies, call `replaceCorpusProfileForConfirmedRebuild(layout, previouslyReadProfile, v2)`.
-6. Call `completeRebuild(operationId, verifiedVersions, v2)` in one SQLite transaction. That updates active version expected identities/counts/fingerprint, registry fingerprint, and removes the singleton operation.
-7. Re-read all three fingerprints and status; return rebuilt only when health is ready.
+1. Call `beginRebuild(v2)` before reading sources or changing Lance data. Its SQLite transaction consumes only qualifying exact-v1 never-active incomplete attempts, rejects all other incomplete work, and makes later import/removal transactions reject while the rebuild runs. This immediately blocks search/import/removal.
+2. Run every returned cleanup ID to completion in vector, source, metadata order. On any failure, fail the operation and retain its cleanup/fence; do not reset the index or read rebuild sources.
+3. Securely read all authoritative final managed sources selected after the operation begins and verify each against its registry content hash.
+4. Call `resetForConfirmedRebuild(v2)` on the one `chunks` table.
+5. For each existing active version, normalize its managed bytes, call `chunkMarkdownAtomicV2` with the same version ID, embed in batches of 32, index v2 rows, and exact-verify expected chunk/row IDs and vectors. Keep the computed expected identities/counts in bounded per-document data; do not create replacement versions.
+6. After every document verifies, call `replaceCorpusProfileForConfirmedRebuild(layout, previouslyReadProfile, v2)`.
+7. Call `completeRebuild(operationId, verifiedVersions, v2)` in one SQLite transaction. That updates active version expected identities/counts/fingerprint, registry fingerprint, and removes the singleton operation.
+8. Re-read all three fingerprints and status; return rebuilt only when health is ready.
 
-On any failure after step 2, call `failRebuild` with an allowlisted stable code. Do not delete managed sources, restore old vectors, report ready, or continue automatically. A crash after profile replacement but before SQLite completion leaves disagreement plus an interrupted operation; startup marks it failed and a fresh confirmed request resets/rebuilds again.
+On any failure after beginning the operation, call `failRebuild` with an allowlisted stable code. Do not delete managed sources other than already authorized cleanup, restore old vectors, report ready, or continue automatically. A crash after profile replacement but before SQLite completion leaves disagreement plus an interrupted operation; startup marks it failed and a fresh confirmed request resets/rebuilds again.
 
 - [ ] **Step 6: Run GREEN administration, recovery, and search tests**
 

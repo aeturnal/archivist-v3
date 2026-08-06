@@ -253,6 +253,76 @@ export async function createSchema1RegistryFixture(
 	}
 }
 
+export async function createSchema1InterruptedRegistryFixture(
+	path: string,
+	fingerprint: IndexFingerprintV1,
+): Promise<void> {
+	await createSchema1RegistryFixture(path, fingerprint);
+	const database = new DatabaseSync(path, { enableForeignKeyConstraints: true });
+	try {
+		database.prepare(`INSERT INTO documents (
+			document_id, normalized_name, display_name, active_version_id, created_at, updated_at
+		) VALUES ('doc_interrupted', 'interrupted.md', 'interrupted.md', NULL, 1, 1)`).run();
+		database.prepare(`INSERT INTO document_versions (
+			version_id, document_id, content_hash, media_type, state, expected_chunk_count,
+			actual_chunk_count, index_fingerprint, stable_error_code, created_at, updated_at
+		) VALUES ('ver_interrupted', 'doc_interrupted', 'hash_interrupted', 'text/markdown',
+			'copied', 0, NULL, ?, NULL, 1, 1)`).run(fingerprint.value);
+	} finally {
+		database.close();
+	}
+}
+
+export async function createSchema1InterruptedCorpusFixture(
+	layout: ArchivistLayout,
+	fingerprint: IndexFingerprintV1,
+): Promise<{
+	readonly documentId: "doc_interrupted";
+	readonly versionId: "ver_interrupted";
+	readonly contents: string;
+	readonly expected: { readonly chunkId: "chunk_interrupted"; readonly rowId: "ver_interrupted_chunk_interrupted" };
+}> {
+	const documentId = "doc_interrupted" as const;
+	const versionId = "ver_interrupted" as const;
+	const contents = "# Interrupted\nlegacy residue";
+	await ensureCorpusProfile(layout, fingerprint);
+	await createSchema1InterruptedRegistryFixture(layout.registryPath, fingerprint);
+	const sources = new ManagedSourceStore(layout.sourcesDir);
+	const originalPath = await writeFixture(layout.home, "fixture/interrupted.md", contents);
+	const copy = await sources.stageFromOriginal({
+		originalPath,
+		documentId,
+		versionId,
+		mediaType: "text/markdown",
+	});
+	const database = new DatabaseSync(layout.registryPath);
+	try {
+		database.prepare("UPDATE document_versions SET content_hash = ? WHERE version_id = ?")
+			.run(copy.contentHash, versionId);
+	} finally {
+		database.close();
+	}
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
+	try {
+		await index.index([indexedChunk(fingerprint, versionId, "interrupted", {
+			documentId,
+			text: contents,
+			contentHash: copy.contentHash,
+		})]);
+	} finally {
+		index.close();
+	}
+	return {
+		documentId,
+		versionId,
+		contents,
+		expected: {
+			chunkId: "chunk_interrupted",
+			rowId: "ver_interrupted_chunk_interrupted",
+		},
+	};
+}
+
 export async function makeRegistryFixture(
 	fingerprint: IndexFingerprint,
 ): Promise<RegistryFixture> {

@@ -626,13 +626,13 @@ There is:
 
 Inspection, redacted status, confirmed removal, and confirmed rebuild remain available while blocked.
 
-`rebuild_corpus` is the second new corpus tool. After explicit confirmation, it records durable rebuild-operation state before changing index target data, rebuilds the single existing index target in place from authoritative managed sources, and permits search only after the rebuilt corpus verifies successfully. Search remains blocked throughout the operation. If rebuilding fails or is interrupted, the authoritative managed sources remain available and the corpus stays blocked until a fresh explicit confirmation starts another rebuild. Startup never resumes or continues a rebuild operation that changes index target data.
+`rebuild_corpus` is the second new corpus tool. An unconfirmed legacy preview may disclose only a count and warning for never-active legacy incomplete attempts; it never exposes their identities or storage details. After explicit confirmation, one `BEGIN IMMEDIATE` transaction may consume only exact-v1, never-active nonterminal attempts: it rejects current-v2 incomplete work, existing cleanup, and a running rebuild; marks each approved legacy attempt failed; records its cleanup; and establishes the running rebuild fence. The service completes those authorized cleanup records in vector, source, metadata order before resetting index data or reading rebuild sources. A cleanup failure fails the rebuild and retains both the cleanup record and fence. It then rebuilds the single existing index target in place from authoritative managed sources, and permits search only after the rebuilt corpus verifies successfully. Search remains blocked throughout the operation. If rebuilding fails or is interrupted, active-ready authoritative managed sources remain available and the corpus stays blocked until a fresh explicit confirmation starts another rebuild. Startup never resumes or continues a rebuild operation that changes index target data.
 
 ## 25. Layer 2 bounded startup recovery
 
 Startup examines at most 25 incomplete versions and 25 cleanup records per launch. It performs no embedding or other provider call. When all stores already agree on v2 and no rebuild operation exists, it may locally verify, finalize, and activate a fully indexed version. It marks earlier or unsafe never-active stages failed and records cleanup rather than repeating chunking or embedding.
 
-Startup may resume durable cleanup created by completed activation or removal. It cannot resume or continue a rebuild operation that changes index target data. In legacy, blocked, or rebuild state it performs only unrelated idempotent cleanup and never activates incomplete work. A failed or interrupted rebuild remains blocked until a fresh explicit confirmation starts another rebuild. Startup never performs an implicit migration, broad destructive cleanup, or rebuild. Work beyond either 25-item bound remains durable and visible through health reporting.
+Startup may resume durable cleanup created by completed activation or removal, and may finish cleanup already authorized by a confirmed rebuild. It cannot schedule new legacy failure transitions, or resume or continue a rebuild operation that changes index target data. In legacy, blocked, or rebuild state it performs only that idempotent cleanup and never activates incomplete work. A failed or interrupted rebuild remains blocked until a fresh explicit confirmation starts another rebuild. Startup never performs an implicit migration, broad destructive cleanup, or rebuild. Work beyond either 25-item bound remains durable and visible through health reporting.
 
 A `recovering` corpus may search verified active-ready versions, but it cannot start a new import. A `blocked` corpus cannot search or import.
 
@@ -814,6 +814,7 @@ Layer 2 adds focused tests for:
 - blocked `heading-v1` search and indexing;
 - no implicit migration or automatic rebuild;
 - interrupted rebuild remains blocked and cannot continue at startup without fresh confirmation;
+- safe preview, confirmed cleanup, restart, active-pointer, and race behavior for never-active schema-1 incomplete attempts;
 - successful confirmed rebuild;
 - confirmed removal and cancellation before confirmation;
 - truthful completed administration results when cancellation arrives after work starts;
@@ -911,11 +912,11 @@ Layer 2 is accepted only when:
 2. no version activates before exact source, fingerprint, chunk identity, row identity, and vector verification succeeds;
 3. confirmed replacement leaves the old version active until verified atomic activation;
 4. superseded versions are deleted in vector/source/metadata order through durable idempotent cleanup and are not kept for rollback or history;
-5. startup recovery examines at most 25 incomplete versions and 25 cleanup records, makes no provider call, locally resumes only fully indexed verifiable v2 work, and reports remaining work;
+5. startup recovery examines at most 25 incomplete versions and 25 cleanup records, makes no provider call, locally resumes only fully indexed verifiable v2 work, finishes only already-authorized cleanup in legacy or interrupted-rebuild state, and reports remaining work;
 6. confirmed removal is durable and cannot expose inactive rows through search;
-7. any existing `heading-v1` corpus is blocked until an explicit confirmed rebuild succeeds;
+7. any existing `heading-v1` corpus is blocked until an explicit confirmed rebuild succeeds; its safe preview may count never-active nonterminal legacy attempts, and a confirmed rebuild may abandon only those attempts through durable cleanup;
 8. there is no compatibility mode, implicit migration, automatic destructive rebuild, or mixed-fingerprint search;
-9. failed or interrupted in-place rebuild preserves authoritative managed sources, leaves the corpus blocked, and cannot continue at startup; a fresh explicit confirmation is required to start another rebuild;
+9. failed or interrupted in-place rebuild preserves active-ready authoritative managed sources, leaves the corpus blocked, never schedules new legacy failure transitions or resumes target changes at startup, rejects current-v2 incomplete work, and requires a fresh explicit confirmation to start another rebuild;
 10. a recovering corpus permits search of verified active-ready versions but blocks new import;
 11. committed activation remains successful when cleanup is pending and reports that state safely;
 12. confirmed removal/rebuild reports the actual result and terminates the agent turn even if cancellation arrives after work begins, while previews remain nonterminal;

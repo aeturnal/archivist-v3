@@ -1,4 +1,5 @@
 import { link, symlink, unlink } from "node:fs/promises";
+import { createArchivistContainer } from "../../src/app/container.js";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
@@ -10,6 +11,7 @@ import {
 import type { VersionId } from "../../src/domain/contracts.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import {
+	createSchema1InterruptedCorpusFixture,
 	indexedChunk,
 	makeLayer2Container,
 	temporaryLayout,
@@ -352,6 +354,88 @@ it("persists each cleanup boundary and resumes after a source failure", async ()
 		cleanup,
 	}).recover();
 	expect(await app.registry.getCleanup(cleanupId)).toBeUndefined();
+});
+
+it("keeps a real schema-1 incomplete attempt blocked without scheduling cleanup at startup", async () => {
+	const layout = await temporaryLayout();
+	const legacy = createLayer1Fingerprint();
+	const fixture = await createSchema1InterruptedCorpusFixture(layout, legacy);
+	const app = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+	});
+	try {
+		expect(await app.health.status()).toEqual({
+			health: "blocked",
+			incompleteVersionCount: 1,
+			pendingCleanupCount: 0,
+			codes: ["ARCHIVIST_REBUILD_REQUIRED"],
+		});
+		expect(Buffer.from(await new ManagedSourceStore(layout.sourcesDir).readStaged(
+			fixture.documentId,
+			fixture.versionId,
+		)).toString()).toBe(fixture.contents);
+	} finally {
+		await app.dispose();
+	}
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
+	try {
+		await expect(index.verify(fixture.versionId, [fixture.expected], legacy)).resolves.toMatchObject({
+			actualChunkCount: 1,
+		});
+	} finally {
+		index.close();
+	}
+});
+
+it("on restart finishes only cleanup authorized by an interrupted legacy rebuild", async () => {
+	const layout = await temporaryLayout();
+	const legacy = createLayer1Fingerprint();
+	const fixture = await createSchema1InterruptedCorpusFixture(layout, legacy);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, legacy);
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
+	const operation = await registry.beginRebuild(createLayer2Fingerprint());
+	expect(operation.cleanupIds).toHaveLength(1);
+	registry.close();
+	index.close();
+
+	const app = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+	});
+	try {
+		expect(await app.registry.readRebuildOperation()).toMatchObject({
+			operationId: operation.operationId,
+			state: "failed",
+			stableErrorCode: "ARCHIVIST_REBUILD_INTERRUPTED",
+		});
+		expect(await app.registry.counts()).toEqual({
+			incompleteVersionCount: 0,
+			pendingCleanupCount: 0,
+		});
+		expect(await app.health.status()).toEqual({
+			health: "blocked",
+			incompleteVersionCount: 0,
+			pendingCleanupCount: 0,
+			codes: ["ARCHIVIST_REBUILD_REQUIRED", "ARCHIVIST_REBUILD_INTERRUPTED"],
+		});
+		expect((await app.search.search("interrupted residue")).kind).toBe("retrieval_error");
+		expect(await app.corpus.rebuild({ confirmed: false })).toMatchObject({
+			outcome: "confirmation_required",
+			legacyIncompleteCount: 0,
+		});
+	} finally {
+		await app.dispose();
+	}
+	const sources = new ManagedSourceStore(layout.sourcesDir);
+	expect(await sources.exists(fixture.documentId, fixture.versionId)).toBe(false);
+	const restartedIndex = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
+	try {
+		expect(await restartedIndex.readFingerprint()).toEqual(legacy);
+		await expect(restartedIndex.verify(fixture.versionId, [fixture.expected], legacy)).rejects.toBeDefined();
+	} finally {
+		restartedIndex.close();
+	}
 });
 
 it("fails an interrupted rebuild without touching index data or calling embeddings", async () => {
