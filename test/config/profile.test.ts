@@ -96,9 +96,27 @@ async function monitorProfileReads(
 	const originalRead = fileHandlePrototype.read;
 	const requestedLengths: number[] = [];
 	let calls = 0;
+	type ReadBufferInvocation = [
+		NodeJS.ArrayBufferView,
+		number | null | undefined,
+		number | null | undefined,
+		number | bigint | null | undefined,
+	];
+	const readLength = (
+		arguments_: Parameters<FileHandle["read"]>,
+	): number | null | undefined => {
+		if (
+			arguments_.length >= 3 &&
+			arguments_[0] !== null &&
+			ArrayBuffer.isView(arguments_[0])
+		) {
+			return (arguments_ as unknown as ReadBufferInvocation)[2];
+		}
+		return undefined;
+	};
 	vi.spyOn(fileHandlePrototype, "read").mockImplementation(
 		(async function (this: FileHandle, ...arguments_: Parameters<FileHandle["read"]>) {
-			const requestedLength = arguments_[2];
+			const requestedLength = readLength(arguments_);
 			if (typeof requestedLength === "number") requestedLengths.push(requestedLength);
 			const result = await originalRead.apply(this, arguments_);
 			if (++calls === 1) await afterFirstRead?.();
