@@ -18,6 +18,12 @@ const openSwap = vi.hoisted(() => ({
 	replacement: undefined as string | undefined,
 }));
 
+const openModeChange = vi.hoisted(() => ({
+	target: undefined as string | undefined,
+	mode: undefined as number | undefined,
+	skip: 0,
+}));
+
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const real = await importOriginal<typeof import("node:fs/promises")>();
 	return {
@@ -26,6 +32,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 			if (args[0] === openSwap.target) {
 				await real.rename(openSwap.replacement as string, openSwap.target);
 				openSwap.target = undefined;
+			}
+			if (args[0] === openModeChange.target) {
+				if (openModeChange.skip === 0) {
+					await real.chmod(
+						openModeChange.target as string,
+						openModeChange.mode as number,
+					);
+					openModeChange.target = undefined;
+				} else {
+					openModeChange.skip -= 1;
+				}
 			}
 			return real.open(...args);
 		},
@@ -438,6 +455,76 @@ it.each(["staged", "final"] as const)(
 		} finally {
 			openSwap.target = undefined;
 			openSwap.replacement = undefined;
+		}
+	},
+);
+
+it.skipIf(process.platform === "win32")(
+	"fails closed when a staged entry mode changes after lstat but before read open",
+	async () => {
+		const fixture = await managedReadFixture("staged");
+		openModeChange.target = fixture.entryPath;
+		openModeChange.mode = 0o644;
+
+		try {
+			await expect(readExact(fixture, "staged")).rejects.toThrow(
+				"Managed source entry is unsafe.",
+			);
+			expect((await stat(fixture.entryPath)).mode & 0o777).toBe(0o644);
+		} finally {
+			openModeChange.target = undefined;
+			openModeChange.mode = undefined;
+			openModeChange.skip = 0;
+		}
+	},
+);
+
+it.skipIf(process.platform === "win32")(
+	"fails closed when a final entry mode changes after lstat but before finalization open",
+	async () => {
+		const fixture = await managedReadFixture("staged");
+		const finalPath = fixture.entryPath.replace(/\.staged$/, "");
+		await link(fixture.entryPath, finalPath);
+		openModeChange.target = finalPath;
+		openModeChange.mode = 0o644;
+
+		try {
+			await expect(fixture.store.finalize(fixture.documentId, fixture.versionId)).rejects.toThrow(
+				"Managed source entry is unsafe.",
+			);
+			expect((await stat(finalPath)).mode & 0o777).toBe(0o644);
+		} finally {
+			openModeChange.target = undefined;
+			openModeChange.mode = undefined;
+			openModeChange.skip = 0;
+		}
+	},
+);
+
+it.skipIf(process.platform === "win32")(
+	"fails closed when a sync directory mode changes after lstat but before open",
+	async () => {
+		const layout = await temporaryLayout();
+		const original = await writeFixture(layout.home, "sync-mode.md", "managed");
+		const documentId = "doc_sync_mode";
+		const documentDir = join(layout.sourcesDir, documentId);
+		const store = new ManagedSourceStore(layout.sourcesDir);
+		openModeChange.target = documentDir;
+		openModeChange.mode = 0o755;
+		openModeChange.skip = 1;
+
+		try {
+			await expect(store.stageFromOriginal({
+				originalPath: original,
+				documentId,
+				versionId: "ver_sync_mode",
+				mediaType: "text/markdown",
+			})).rejects.toThrow("Managed source entry is unsafe.");
+			expect((await stat(documentDir)).mode & 0o777).toBe(0o755);
+		} finally {
+			openModeChange.target = undefined;
+			openModeChange.mode = undefined;
+			openModeChange.skip = 0;
 		}
 	},
 );

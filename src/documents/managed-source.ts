@@ -186,7 +186,10 @@ async function openVerifiedRegularFile(
 	);
 	try {
 		const openedDetails = await handle.stat();
-		if (!openedDetails.isFile()) {
+		if (
+			!openedDetails.isFile() ||
+			(process.platform !== "win32" && (openedDetails.mode & 0o777) !== 0o600)
+		) {
 			throw new ManagedSourceError("Managed source entry is unsafe.");
 		}
 		assertSameEntry(entry.details, openedDetails);
@@ -220,7 +223,10 @@ async function syncSecureDirectory(path: string): Promise<void> {
 	);
 	try {
 		const openedDetails = await handle.stat();
-		if (!openedDetails.isDirectory()) {
+		if (
+			!openedDetails.isDirectory() ||
+			(process.platform !== "win32" && (openedDetails.mode & 0o777) !== 0o700)
+		) {
 			throw new ManagedSourceError("Managed source entry is unsafe.");
 		}
 		assertSameEntry(pathDetails, openedDetails);
