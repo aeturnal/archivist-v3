@@ -35,7 +35,7 @@ import {
 	type VersionPatch,
 } from "../domain/contracts.js";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 2;
 const TRANSITIONS: Record<DocumentVersionState, readonly DocumentVersionState[]> = {
 	pending: ["copied", "failed"],
 	copied: ["chunking", "failed"],
@@ -264,7 +264,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		if (profile === undefined) throw registryError();
 		const fingerprint = fingerprintForValue(requiredString(profile, "value"));
 		if (fingerprint !== undefined) database.prepare("UPDATE profile_fingerprint SET fingerprint_json = ? WHERE id = 1").run(JSON.stringify(fingerprint));
-		database.prepare("UPDATE schema_meta SET version = 3 WHERE id = 1").run();
+		database.prepare("UPDATE schema_meta SET version = 2 WHERE id = 1").run();
 	}
 
 	close(): void { try { this.database.close(); } catch (error) { throw publicError(error); } }

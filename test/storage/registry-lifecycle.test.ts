@@ -61,13 +61,13 @@ it("migrates a valid schema-1 registry without changing its v1 fingerprint", asy
 	try {
 		expect(
 			database.prepare("SELECT version FROM schema_meta WHERE id = 1").get(),
-		).toEqual({ version: 3 });
+		).toEqual({ version: 2 });
 	} finally {
 		database.close();
 	}
 });
 
-it("rejects a schema-2 registry because expected payload digests were not part of that durable contract", async () => {
+it("opens a schema-2 registry containing expected payload digests", async () => {
 	const layout = await temporaryLayout();
 	const registry = await SqliteCorpusRegistry.open(
 		layout.registryPath,
@@ -81,13 +81,14 @@ it("rejects a schema-2 registry because expected payload digests were not part o
 		database.close();
 	}
 
-	await expect(SqliteCorpusRegistry.open(
+	const reopened = await SqliteCorpusRegistry.open(
 		layout.registryPath,
 		createLayer2Fingerprint(),
-	)).rejects.toEqual({
-		code: "ARCHIVIST_REGISTRY_ERROR",
-		message: "The corpus registry operation failed.",
-	});
+	);
+	registries.add(reopened);
+	await expect(reopened.readFingerprint()).resolves.toEqual(
+		createLayer2Fingerprint(),
+	);
 });
 
 it("consumes never-active v1 incomplete versions into exact cleanup IDs when starting a v2 rebuild", async () => {

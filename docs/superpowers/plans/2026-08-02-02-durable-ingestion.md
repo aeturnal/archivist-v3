@@ -611,6 +611,7 @@ CREATE TABLE expected_chunk_identities (
   ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
   chunk_id TEXT NOT NULL,
   row_id TEXT NOT NULL,
+  payload_digest TEXT NOT NULL,
   PRIMARY KEY (version_id, ordinal),
   UNIQUE (version_id, chunk_id),
   UNIQUE (version_id, row_id)
