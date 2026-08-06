@@ -110,6 +110,10 @@ export type RebuildOperation = {
 	readonly targetFingerprint: IndexFingerprintV2;
 	readonly stableErrorCode?: string;
 };
+export interface RebuildStart extends RebuildOperation {
+	readonly cleanupIds: readonly string[];
+	readonly legacyIncompleteCount: number;
+}
 export interface IndexedChunk {
 	rowId: string;
 	documentId: DocumentId;
@@ -195,7 +199,7 @@ export interface CorpusRegistry {
 		readonly cleanupIds: readonly string[];
 	}>;
 	listManagedActiveVersions(): Promise<readonly ReadyDocumentVersion[]>;
-	beginRebuild(target: IndexFingerprintV2): Promise<RebuildOperation>;
+	beginRebuild(target: IndexFingerprintV2): Promise<RebuildStart>;
 	readRebuildOperation(): Promise<RebuildOperation | undefined>;
 	markInterruptedRebuildFailed(): Promise<boolean>;
 	failRebuild(operationId: string, error: StableError): Promise<void>;

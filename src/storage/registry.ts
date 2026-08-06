@@ -26,6 +26,7 @@ import {
 	type PendingDocumentVersion,
 	type ReadyDocumentVersion,
 	type RebuildOperation,
+	type RebuildStart,
 	type RegistryCounts,
 	type StableError,
 	type VersionId,
@@ -460,14 +461,28 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		return { displayNames, cleanupIds };
 	}); } catch (error) { throw publicError(error); } }
 
-	async beginRebuild(target: IndexFingerprintV2): Promise<RebuildOperation> { try {
+	async beginRebuild(target: IndexFingerprintV2): Promise<RebuildStart> { try {
 		const fingerprint = validateV2Fingerprint(target);
 		return this.transaction(() => {
-			if (this.database.prepare("SELECT 1 FROM document_versions WHERE state NOT IN ('ready', 'failed') LIMIT 1").get() !== undefined || this.database.prepare("SELECT 1 FROM cleanup_records LIMIT 1").get() !== undefined) throw registryError();
+			if (this.database.prepare("SELECT 1 FROM cleanup_records LIMIT 1").get() !== undefined) throw registryError();
 			const existing = this.database.prepare("SELECT state FROM rebuild_operation WHERE id = 1").get() as SqlRow | undefined;
 			if (existing !== undefined && requiredString(existing, "state") === "running") throw rebuildInProgress();
-			const operation: RebuildOperation = { operationId: randomUUID(), state: "running", targetFingerprint: fingerprint };
-			this.database.prepare("INSERT INTO rebuild_operation (id, operation_id, state, target_fingerprint_json, stable_error_code, updated_at) VALUES (1, ?, 'running', ?, NULL, ?) ON CONFLICT(id) DO UPDATE SET operation_id = excluded.operation_id, state = excluded.state, target_fingerprint_json = excluded.target_fingerprint_json, stable_error_code = NULL, updated_at = excluded.updated_at").run(operation.operationId, JSON.stringify(fingerprint), Date.now());
+			const registryFingerprint = this.profileFingerprint();
+			const legacyFingerprint = createLayer1Fingerprint();
+			const incomplete = this.incompleteRows();
+			if (incomplete.length > 0 && registryFingerprint.value !== legacyFingerprint.value) throw registryError();
+			const now = Date.now();
+			const cleanupIds: string[] = [];
+			for (const row of incomplete) {
+				const versionId = requiredString(row, "version_id");
+				if (row.active_version_id === versionId || requiredString(row, "index_fingerprint") !== legacyFingerprint.value) throw registryError();
+				const cleanupId = randomUUID();
+				if (this.database.prepare("UPDATE document_versions SET state = 'failed', stable_error_code = 'ARCHIVIST_REBUILD_REQUIRED', updated_at = ? WHERE version_id = ? AND state NOT IN ('ready', 'failed')").run(now, versionId).changes !== 1) throw registryError();
+				this.database.prepare("INSERT INTO cleanup_records (cleanup_id, kind, document_id, version_id, step, created_at, updated_at) VALUES (?, 'failed_version', ?, ?, 'pending', ?, ?)").run(cleanupId, requiredString(row, "document_id"), versionId, now, now);
+				cleanupIds.push(cleanupId);
+			}
+			const operation: RebuildStart = { operationId: randomUUID(), state: "running", targetFingerprint: fingerprint, cleanupIds, legacyIncompleteCount: incomplete.length };
+			this.database.prepare("INSERT INTO rebuild_operation (id, operation_id, state, target_fingerprint_json, stable_error_code, updated_at) VALUES (1, ?, 'running', ?, NULL, ?) ON CONFLICT(id) DO UPDATE SET operation_id = excluded.operation_id, state = excluded.state, target_fingerprint_json = excluded.target_fingerprint_json, stable_error_code = NULL, updated_at = excluded.updated_at").run(operation.operationId, JSON.stringify(fingerprint), now);
 			return operation;
 		});
 	} catch (error) { throw publicError(error); } }
@@ -509,6 +524,13 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	} catch (error) { throw publicError(error); } }
 
 	private profileFingerprint(): IndexFingerprint { const row = this.database.prepare("SELECT fingerprint_json FROM profile_fingerprint WHERE id = 1").get() as SqlRow | undefined; if (row === undefined) throw registryError(); return parseFingerprint(row.fingerprint_json as string | null); }
+	private incompleteRows(): SqlRow[] { return this.database.prepare(`
+		SELECT v.version_id, v.document_id, v.index_fingerprint, d.active_version_id
+		FROM document_versions AS v
+		JOIN documents AS d ON d.document_id = v.document_id
+		WHERE v.state NOT IN ('ready', 'failed')
+		ORDER BY v.created_at, v.version_id
+	`).all() as SqlRow[]; }
 	private assertNoRunningRebuild(): void { const row = this.database.prepare("SELECT state FROM rebuild_operation WHERE id = 1").get() as SqlRow | undefined; if (row !== undefined && requiredString(row, "state") === "running") throw rebuildInProgress(); }
 	private assertExpected(expected: readonly ExpectedChunkIdentity[]): void { if (expected.length === 0) throw invalidState(); const chunks = new Set<string>(); const rows = new Set<string>(); for (const identity of expected) { if (typeof identity.chunkId !== "string" || identity.chunkId.length === 0 || typeof identity.rowId !== "string" || identity.rowId.length === 0 || chunks.has(identity.chunkId) || rows.has(identity.rowId)) throw invalidState(); chunks.add(identity.chunkId); rows.add(identity.rowId); } }
 	private expectedFor(versionId: VersionId): readonly ExpectedChunkIdentity[] { return this.database.prepare("SELECT chunk_id, row_id FROM expected_chunk_identities WHERE version_id = ? ORDER BY ordinal").all(versionId).map((row) => ({ chunkId: requiredString(row as SqlRow, "chunk_id"), rowId: requiredString(row as SqlRow, "row_id") })); }

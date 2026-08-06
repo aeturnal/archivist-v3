@@ -16,6 +16,28 @@ import { temporaryLayout } from "../helpers.js";
 
 const registries = new Set<SqliteCorpusRegistry>();
 
+async function createSchema1IncompleteRegistry(
+	path: string,
+	documentId: string,
+	versionId: string,
+	indexFingerprint = createLayer1Fingerprint().value,
+): Promise<void> {
+	await createSchema1RegistryFixture(path, createLayer1Fingerprint());
+	const database = new DatabaseSync(path, { enableForeignKeyConstraints: true });
+	try {
+		database.prepare(`INSERT INTO documents (
+			document_id, normalized_name, display_name, active_version_id, created_at, updated_at
+		) VALUES (?, ?, ?, NULL, 1, 1)`).run(documentId, `${documentId}.md`, `${documentId}.md`);
+		database.prepare(`INSERT INTO document_versions (
+			version_id, document_id, content_hash, media_type, state, expected_chunk_count,
+			actual_chunk_count, index_fingerprint, stable_error_code, created_at, updated_at
+		) VALUES (?, ?, 'hash', 'text/markdown', 'copied', 0, NULL, ?, NULL, 1, 1)`)
+			.run(versionId, documentId, indexFingerprint);
+	} finally {
+		database.close();
+	}
+}
+
 afterEach(() => {
 	for (const registry of registries) registry.close();
 	registries.clear();
@@ -43,6 +65,226 @@ it("migrates a valid schema-1 registry without changing its v1 fingerprint", asy
 	} finally {
 		database.close();
 	}
+});
+
+it("consumes never-active v1 incomplete versions into exact cleanup IDs when starting a v2 rebuild", async () => {
+	const layout = await temporaryLayout();
+	await createSchema1IncompleteRegistry(
+		layout.registryPath,
+		"doc_legacy_incomplete",
+		"ver_legacy_incomplete",
+	);
+	const registry = await SqliteCorpusRegistry.open(
+		layout.registryPath,
+		createLayer2Fingerprint(),
+	);
+	registries.add(registry);
+
+	const started = await registry.beginRebuild(createLayer2Fingerprint());
+
+	expect(started).toMatchObject({
+		state: "running",
+		targetFingerprint: createLayer2Fingerprint(),
+		legacyIncompleteCount: 1,
+	});
+	expect(started.cleanupIds).toHaveLength(1);
+	expect(await registry.getCleanup(started.cleanupIds[0]!)).toEqual({
+		cleanupId: started.cleanupIds[0],
+		kind: "failed_version",
+		documentId: "doc_legacy_incomplete",
+		versionId: "ver_legacy_incomplete",
+		step: "pending",
+	});
+	expect(await registry.listIncomplete(1)).toEqual([]);
+	expect(await registry.readRebuildOperation()).toMatchObject({
+		operationId: started.operationId,
+		state: "running",
+		targetFingerprint: createLayer2Fingerprint(),
+	});
+});
+
+it("consumes a never-active v1 replacement while preserving another active version", async () => {
+	const layout = await temporaryLayout();
+	await createSchema1IncompleteRegistry(
+		layout.registryPath,
+		"doc_legacy_replacement",
+		"ver_legacy_replacement",
+	);
+	const database = new DatabaseSync(layout.registryPath);
+	try {
+		database.prepare(`INSERT INTO document_versions (
+			version_id, document_id, content_hash, media_type, state, expected_chunk_count,
+			actual_chunk_count, index_fingerprint, stable_error_code, created_at, updated_at
+		) VALUES ('ver_legacy_active', 'doc_legacy_replacement', 'hash-active', 'text/markdown',
+			'ready', 1, 1, ?, NULL, 2, 2)`)
+			.run(createLayer1Fingerprint().value);
+		database.prepare("UPDATE documents SET active_version_id = 'ver_legacy_active' WHERE document_id = 'doc_legacy_replacement'").run();
+	} finally {
+		database.close();
+	}
+	const registry = await SqliteCorpusRegistry.open(
+		layout.registryPath,
+		createLayer2Fingerprint(),
+	);
+	registries.add(registry);
+
+	const started = await registry.beginRebuild(createLayer2Fingerprint());
+
+	expect(started.legacyIncompleteCount).toBe(1);
+	expect(await registry.getActive("doc_legacy_replacement")).toMatchObject({
+		versionId: "ver_legacy_active",
+	});
+	expect(await registry.getCleanup(started.cleanupIds[0]!)).toMatchObject({
+		versionId: "ver_legacy_replacement",
+	});
+});
+
+it("rejects a v1 incomplete version referenced by an active pointer without mutation", async () => {
+	const layout = await temporaryLayout();
+	await createSchema1IncompleteRegistry(
+		layout.registryPath,
+		"doc_legacy_active",
+		"ver_legacy_active",
+	);
+	const database = new DatabaseSync(layout.registryPath);
+	try {
+		database.prepare("UPDATE documents SET active_version_id = ? WHERE document_id = ?")
+			.run("ver_legacy_active", "doc_legacy_active");
+	} finally {
+		database.close();
+	}
+	const registry = await SqliteCorpusRegistry.open(
+		layout.registryPath,
+		createLayer2Fingerprint(),
+	);
+	registries.add(registry);
+
+	await expect(registry.beginRebuild(createLayer2Fingerprint())).rejects.toEqual({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+		message: "The corpus registry operation failed.",
+	});
+	expect(await registry.listIncomplete(1)).toMatchObject([{
+		versionId: "ver_legacy_active",
+		state: "copied",
+	}]);
+	expect(await registry.listPendingCleanup(1)).toEqual([]);
+	expect(await registry.readRebuildOperation()).toBeUndefined();
+});
+
+it("rejects malformed v1 incomplete version metadata without mutation", async () => {
+	const layout = await temporaryLayout();
+	await createSchema1IncompleteRegistry(
+		layout.registryPath,
+		"doc_legacy_malformed",
+		"ver_legacy_malformed",
+		"not-the-v1-fingerprint",
+	);
+	const registry = await SqliteCorpusRegistry.open(
+		layout.registryPath,
+		createLayer2Fingerprint(),
+	);
+	registries.add(registry);
+
+	await expect(registry.beginRebuild(createLayer2Fingerprint())).rejects.toEqual({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+		message: "The corpus registry operation failed.",
+	});
+	expect(await registry.listIncomplete(1)).toMatchObject([{
+		versionId: "ver_legacy_malformed",
+		state: "copied",
+	}]);
+	expect(await registry.listPendingCleanup(1)).toEqual([]);
+	expect(await registry.readRebuildOperation()).toBeUndefined();
+});
+
+it("retains the v2 rejection for every incomplete version without mutation", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	await app.registry.createPending({
+		documentId: "doc_current_incomplete",
+		versionId: "ver_current_incomplete",
+		normalizedName: "current-incomplete.md",
+		displayName: "current-incomplete.md",
+		contentHash: "hash_current_incomplete",
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: app.fingerprint.value,
+	});
+
+	await expect(app.registry.beginRebuild(createLayer2Fingerprint())).rejects.toEqual({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+		message: "The corpus registry operation failed.",
+	});
+	expect(await app.registry.listIncomplete(1)).toMatchObject([{
+		versionId: "ver_current_incomplete",
+		state: "pending",
+	}]);
+	expect(await app.registry.listPendingCleanup(1)).toEqual([]);
+	expect(await app.registry.readRebuildOperation()).toBeUndefined();
+});
+
+it("rejects an existing cleanup before starting a rebuild", async () => {
+	const layout = await temporaryLayout();
+	await createSchema1IncompleteRegistry(
+		layout.registryPath,
+		"doc_existing_cleanup",
+		"ver_existing_cleanup",
+	);
+	const registry = await SqliteCorpusRegistry.open(
+		layout.registryPath,
+		createLayer2Fingerprint(),
+	);
+	registries.add(registry);
+	const cleanupId = await registry.failAndScheduleCleanup(
+		"ver_existing_cleanup",
+		stable("ARCHIVIST_REBUILD_REQUIRED"),
+	);
+
+	await expect(registry.beginRebuild(createLayer2Fingerprint())).rejects.toEqual({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+		message: "The corpus registry operation failed.",
+	});
+	expect(await registry.getCleanup(cleanupId)).toMatchObject({
+		kind: "failed_version",
+		versionId: "ver_existing_cleanup",
+		step: "pending",
+	});
+	expect(await registry.readRebuildOperation()).toBeUndefined();
+});
+
+it("rolls legacy consumption back when cleanup insertion fails", async () => {
+	const layout = await temporaryLayout();
+	await createSchema1IncompleteRegistry(
+		layout.registryPath,
+		"doc_legacy_rollback",
+		"ver_legacy_rollback",
+	);
+	const registry = await SqliteCorpusRegistry.open(
+		layout.registryPath,
+		createLayer2Fingerprint(),
+	);
+	registries.add(registry);
+	const database = new DatabaseSync(layout.registryPath);
+	try {
+		database.exec(`
+			CREATE TRIGGER abort_legacy_cleanup
+			BEFORE INSERT ON cleanup_records
+			BEGIN SELECT RAISE(ABORT, 'forced cleanup failure'); END;
+		`);
+	} finally {
+		database.close();
+	}
+
+	await expect(registry.beginRebuild(createLayer2Fingerprint())).rejects.toEqual({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+		message: "The corpus registry operation failed.",
+	});
+	expect(await registry.listIncomplete(1)).toMatchObject([{
+		versionId: "ver_legacy_rollback",
+		state: "copied",
+	}]);
+	expect(await registry.listPendingCleanup(1)).toEqual([]);
+	expect(await registry.readRebuildOperation()).toBeUndefined();
 });
 
 it("rejects an eighth lifecycle state in SQLite and through the registry", async () => {
@@ -437,7 +679,11 @@ it("stores one rebuild operation and requires its ID to complete or fail", async
 	const app = await makeRegistryFixture(createLayer1Fingerprint());
 	registries.add(app.registry);
 	const operation = await app.registry.beginRebuild(createLayer2Fingerprint());
-	expect(await app.registry.readRebuildOperation()).toEqual(operation);
+	expect(await app.registry.readRebuildOperation()).toMatchObject({
+		operationId: operation.operationId,
+		state: operation.state,
+		targetFingerprint: operation.targetFingerprint,
+	});
 	await expect(
 		app.registry.failRebuild("wrong_operation", stable("ARCHIVIST_REBUILD_FAILED")),
 	).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
@@ -547,7 +793,11 @@ it.each(invalidV2Fingerprints)("rejects %s when completing a rebuild without mut
 			fingerprint as never,
 		),
 	).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
-	await expect(app.registry.readRebuildOperation()).resolves.toEqual(operation);
+	await expect(app.registry.readRebuildOperation()).resolves.toMatchObject({
+		operationId: operation.operationId,
+		state: operation.state,
+		targetFingerprint: operation.targetFingerprint,
+	});
 	await expect(app.registry.readFingerprint()).resolves.toEqual(createLayer1Fingerprint());
 });
 
