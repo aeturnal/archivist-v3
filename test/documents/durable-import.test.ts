@@ -105,6 +105,49 @@ it("keeps active names and exact old data when a casing-only replacement fails b
 	await expectOldEvidenceToRemain(app, old);
 });
 
+it("cannot reactivate a document when removal commits before its replacement is created", async () => {
+	const app = await makeLayer2Container();
+	const first = await writeFixture(app.layout.home, "old/guide.md", "# Guide\nold evidence");
+	const changed = await writeFixture(app.layout.home, "new/guide.md", "# Guide\nnew evidence");
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	const [active] = await app.registry.listActive();
+	if (active === undefined) throw new Error("Expected an active document.");
+	let enteredResolve: (() => void) | undefined;
+	let releaseResolve: (() => void) | undefined;
+	const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
+	const imports = app.makeImportService({
+		sources: new Proxy(app.sources, {
+			get(target, property, receiver) {
+				const value = Reflect.get(target, property, receiver);
+				if (property !== "stageFromOriginal" || typeof value !== "function") return value;
+				return async (...arguments_: unknown[]) => {
+					enteredResolve?.();
+					await new Promise<void>((resolve) => { releaseResolve = resolve; });
+					return Reflect.apply(value, target, arguments_);
+				};
+			},
+		}),
+	});
+
+	const replacing = imports.import({ paths: [changed], confirmReplacement: true });
+	await entered;
+	await app.registry.deactivateDocuments([active.documentId]);
+	if (releaseResolve === undefined) throw new Error("Expected staging to pause.");
+	releaseResolve();
+
+	await expect(replacing).resolves.toEqual({
+		items: [{
+			normalizedName: "guide.md",
+			outcome: "failed",
+			error: {
+				code: "ARCHIVIST_IMPORT_FAILED",
+				message: "The document import could not be completed.",
+			},
+		}],
+	});
+	expect(await app.registry.getActive(active.documentId)).toBeUndefined();
+});
+
 it("activates once then leaves durable cleanup when immediate cleanup fails", async () => {
 	const app = await makeLayer2Container();
 	await app.seedActive("guide.md", "# Guide\nold");

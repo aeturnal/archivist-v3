@@ -181,6 +181,56 @@ it("inactivates all confirmed removal targets before external cleanup", async ()
 	expect(result.cleanupIds).toHaveLength(2);
 });
 
+it("rejects removal after a pending replacement without deactivating the document", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const active = await seedReadyVersion(app, {
+		documentId: "doc_race_pending_first",
+		versionId: "ver_race_pending_first_active",
+	});
+	await app.registry.createPending({
+		documentId: active.documentId,
+		versionId: "ver_race_pending_first_replacement",
+		normalizedName: "race-pending-first.md",
+		displayName: "race-pending-first.md",
+		contentHash: "hash_race_pending_first_replacement",
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: app.fingerprint.value,
+	});
+
+	await expect(app.registry.deactivateDocuments([active.documentId])).rejects.toEqual({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+		message: "The corpus registry operation failed.",
+	});
+	expect((await app.registry.getActive(active.documentId))?.versionId).toBe(active.versionId);
+});
+
+it("rejects a replacement after removal commits so the document cannot reactivate", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const active = await seedReadyVersion(app, {
+		documentId: "doc_race_removal_first",
+		versionId: "ver_race_removal_first_active",
+	});
+	await app.registry.deactivateDocuments([active.documentId]);
+
+	await expect(app.registry.createPending({
+		documentId: active.documentId,
+		versionId: "ver_race_removal_first_replacement",
+		normalizedName: "race-removal-first.md",
+		displayName: "race-removal-first.md",
+		contentHash: "hash_race_removal_first_replacement",
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: app.fingerprint.value,
+	})).rejects.toEqual({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+		message: "The corpus registry operation failed.",
+	});
+	expect(await app.registry.getActive(active.documentId)).toBeUndefined();
+});
+
 it("rejects duplicate and unknown removal targets without mutation", async () => {
 	const app = await makeRegistryFixture(createLayer2Fingerprint());
 	registries.add(app.registry);

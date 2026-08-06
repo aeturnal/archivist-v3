@@ -271,6 +271,17 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 			assertChunkCount(input.expectedChunkCount);
 			this.transaction(() => {
 				this.assertNoRunningRebuild();
+				const existing = this.database.prepare(`
+					SELECT d.active_version_id, v.state AS active_state
+					FROM documents AS d
+					LEFT JOIN document_versions AS v
+						ON v.document_id = d.document_id AND v.version_id = d.active_version_id
+					WHERE d.document_id = ?
+				`).get(input.documentId) as SqlRow | undefined;
+				if (existing !== undefined &&
+					(typeof existing.active_version_id !== "string" || existing.active_state !== "ready")) {
+					throw registryError();
+				}
 				const now = Date.now();
 				this.database.prepare(`INSERT INTO documents (document_id, normalized_name, display_name, active_version_id, created_at, updated_at)
 					VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(document_id) DO UPDATE SET normalized_name = excluded.normalized_name, display_name = excluded.display_name, updated_at = excluded.updated_at`)
@@ -422,8 +433,17 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	async deactivateDocuments(documentIds: readonly DocumentId[]): Promise<{ readonly displayNames: readonly string[]; readonly cleanupIds: readonly string[] }> { try { return this.transaction(() => {
 		this.assertNoRunningRebuild();
 		if (documentIds.length === 0 || new Set(documentIds).size !== documentIds.length) throw registryError();
-		const targets = documentIds.map((documentId) => this.database.prepare("SELECT document_id, display_name, active_version_id FROM documents WHERE document_id = ?").get(documentId) as SqlRow | undefined);
-		if (targets.some((target) => target === undefined || typeof target.active_version_id !== "string")) throw registryError();
+		const targets = documentIds.map((documentId) => this.database.prepare(`
+			SELECT d.document_id, d.display_name, d.active_version_id,
+				(SELECT COUNT(*) FROM document_versions AS v
+				 WHERE v.document_id = d.document_id AND v.state NOT IN ('ready', 'failed')) AS incomplete_count
+			FROM documents AS d WHERE d.document_id = ?
+		`).get(documentId) as SqlRow | undefined);
+		if (targets.some((target) =>
+			target === undefined ||
+			typeof target.active_version_id !== "string" ||
+			requiredNumber(target, "incomplete_count") !== 0,
+		)) throw registryError();
 		const now = Date.now(); const cleanupIds: string[] = []; const displayNames: string[] = [];
 		for (const target of targets as SqlRow[]) {
 			const documentId = requiredString(target, "document_id"); const versionId = requiredString(target, "active_version_id");

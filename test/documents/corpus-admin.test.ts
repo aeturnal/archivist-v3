@@ -98,6 +98,34 @@ it("inactivates removal before idempotent source and vector cleanup", async () =
 	expect(await app.sources.exists(active.documentId, active.activeVersionId)).toBe(false);
 });
 
+it("returns a redacted failure when a pending replacement races confirmed removal", async () => {
+	const app = await makeLayer2Container();
+	await app.seedActive("guide.md", "# Guide\nactive");
+	const [active] = await app.registry.listActive();
+	if (active === undefined) throw new Error("Expected an active document.");
+	await app.registry.createPending({
+		documentId: active.documentId,
+		versionId: "ver_admin_race_pending",
+		normalizedName: active.normalizedName,
+		displayName: active.displayName,
+		contentHash: "hash_admin_race_pending",
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: app.layout.fingerprint.value,
+	});
+
+	expect(await app.corpus.remove({ documentIds: [active.documentId], confirmed: true })).toEqual({
+		outcome: "failed",
+		documentCount: 0,
+		displayNames: [],
+		errors: [{
+			code: "ARCHIVIST_CORPUS_ADMIN_REQUEST_INVALID",
+			message: "The corpus administration request is invalid.",
+		}],
+	});
+	expect((await app.registry.getActive(active.documentId))?.versionId).toBe(active.activeVersionId);
+});
+
 it("reports committed removal truthfully when external cleanup fails", async () => {
 	const app = await makeLayer2Container();
 	await app.seedActive("guide.md", "# Guide\ntext");
