@@ -1,4 +1,5 @@
 import { readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { createArchivistContainer } from "../../src/app/container.js";
 import { expect, it, vi } from "vitest";
 import { createLayer2Fingerprint } from "../../src/config/fingerprint.js";
 import { readCorpusProfile } from "../../src/config/profile.js";
@@ -17,6 +18,30 @@ import {
 type CorpusContainer = {
 	readonly corpus: CorpusAdminServiceLike;
 };
+
+async function seedLegacyNeverActive(
+	app: Awaited<ReturnType<typeof makeLegacyLayer1Container>>,
+): Promise<{ readonly documentId: string; readonly versionId: string }> {
+	const original = await writeFixture(app.layout.home, "interrupted.md", "# Interrupted\nsource");
+	const copy = await app.sources.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_legacy_incomplete",
+		versionId: "ver_legacy_incomplete",
+		mediaType: "text/markdown",
+	});
+	await app.registry.createPending({
+		documentId: copy.documentId,
+		versionId: copy.versionId,
+		normalizedName: "interrupted.md",
+		displayName: "interrupted.md",
+		contentHash: copy.contentHash,
+		mediaType: copy.mediaType,
+		expectedChunkCount: 0,
+		indexFingerprint: (await app.registry.readFingerprint()).value,
+	});
+	await app.registry.markState(copy.versionId, "copied");
+	return copy;
+}
 
 it("does nothing before removal confirmation", async () => {
 	const app = await makeLayer2Container();
@@ -55,7 +80,7 @@ it("does not spend on an unconfirmed rebuild", async () => {
 	expect(await app.registry.readFingerprint()).toEqual(beforeFingerprint);
 });
 
-it("uses only the active document count for an unconfirmed rebuild", async () => {
+it("uses only the safe rebuild preview for an unconfirmed rebuild", async () => {
 	const app = await makeLegacyLayer1Container();
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
@@ -78,7 +103,95 @@ it("uses only the active document count for an unconfirmed rebuild", async () =>
 		outcome: "confirmation_required",
 		documentCount: 0,
 		errors: [],
+		legacyIncompleteCount: 0,
 	});
+});
+
+it("discloses and consumes a never-active legacy attempt before resetting the index", async () => {
+	const app = await makeLegacyLayer1Container();
+	const legacy = await seedLegacyNeverActive(app);
+	const resetForConfirmedRebuild = app.index.resetForConfirmedRebuild.bind(app.index);
+	const reset = vi.spyOn(app.index, "resetForConfirmedRebuild").mockImplementation(async (fingerprint) => {
+		expect(await app.sources.exists(legacy.documentId, legacy.versionId)).toBe(false);
+		return resetForConfirmedRebuild(fingerprint);
+	});
+
+	const preview = await app.corpus.rebuild({ confirmed: false });
+	expect(preview).toEqual({
+		outcome: "confirmation_required",
+		documentCount: 0,
+		errors: [],
+		legacyIncompleteCount: 1,
+		legacyIncompleteWarning: true,
+	});
+	expect(JSON.stringify(preview)).not.toMatch(new RegExp(`${legacy.documentId}|${legacy.versionId}|interrupted\\.md`));
+
+	expect(await app.corpus.rebuild({ confirmed: true })).toEqual({
+		outcome: "rebuilt",
+		documentCount: 0,
+		errors: [],
+		legacyIncompleteCount: 1,
+	});
+	expect(reset).toHaveBeenCalledTimes(1);
+	expect(await app.sources.exists(legacy.documentId, legacy.versionId)).toBe(false);
+	expect(await app.registry.counts()).toEqual({
+		incompleteVersionCount: 0,
+		pendingCleanupCount: 0,
+	});
+	reset.mockRestore();
+});
+
+it("fails before index reset, retains legacy cleanup, and retries it at restart", async () => {
+	const app = await makeLegacyLayer1Container();
+	await seedLegacyNeverActive(app);
+	const reset = vi.spyOn(app.index, "resetForConfirmedRebuild");
+	const corpus = new CorpusAdminService({
+		layout: app.layout,
+		registry: app.registry,
+		index: app.index,
+		sources: app.sources,
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+		health: app.health,
+		cleanup: {
+			async run() { throw new Error("injected cleanup failure"); },
+			async runPending(limit) { return app.cleanup.runPending(limit); },
+		},
+	});
+
+	expect(await corpus.rebuild({ confirmed: true })).toEqual({
+		outcome: "failed",
+		documentCount: 0,
+		errors: [{
+			code: "ARCHIVIST_REBUILD_FAILED",
+			message: "The corpus rebuild failed.",
+		}],
+		legacyIncompleteCount: 1,
+	});
+	expect(reset).not.toHaveBeenCalled();
+	expect(await app.registry.readRebuildOperation()).toMatchObject({
+		state: "failed",
+		stableErrorCode: "ARCHIVIST_REBUILD_FAILED",
+	});
+	expect((await app.registry.counts()).pendingCleanupCount).toBe(1);
+	reset.mockRestore();
+	const home = app.layout.home;
+	await app.dispose();
+	const restarted = await createArchivistContainer({
+		home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+	});
+	try {
+		expect(await restarted.registry.readRebuildOperation()).toMatchObject({
+			state: "failed",
+			stableErrorCode: "ARCHIVIST_REBUILD_FAILED",
+		});
+		expect(await restarted.registry.counts()).toEqual({
+			incompleteVersionCount: 0,
+			pendingCleanupCount: 0,
+		});
+	} finally {
+		await restarted.dispose();
+	}
 });
 
 it("inactivates removal before idempotent source and vector cleanup", async () => {
@@ -225,6 +338,7 @@ it.each(["malformed", "missing"] as const)(
 			outcome: "rebuilt",
 			documentCount: 1,
 			errors: [],
+			legacyIncompleteCount: 0,
 		});
 		expect(await readCorpusProfile(app.layout)).toEqual(createLayer2Fingerprint());
 	},
@@ -268,6 +382,7 @@ it.each(["malformed", "missing"] as const)(
 				code: "ARCHIVIST_REBUILD_FAILED",
 				message: "The corpus rebuild failed.",
 			}],
+			legacyIncompleteCount: 0,
 		});
 		expect(JSON.stringify(report)).not.toContain("private target verification failure");
 		if (state === "malformed") {
@@ -544,7 +659,7 @@ it("returns a redacted failure when a rebuild preview cannot count documents", a
 		layout: app.layout,
 		registry: new Proxy(app.registry, {
 			get(target, property, receiver) {
-				if (property === "countActiveDocuments") return async () => { throw new Error("private preview failure"); };
+				if (property === "rebuildPreview") return async () => { throw new Error("private preview failure"); };
 				return Reflect.get(target, property, receiver);
 			},
 		}),
@@ -562,6 +677,7 @@ it("returns a redacted failure when a rebuild preview cannot count documents", a
 			code: "ARCHIVIST_CORPUS_ADMIN_REQUEST_INVALID",
 			message: "The corpus administration request is invalid.",
 		}],
+		legacyIncompleteCount: 0,
 	});
 });
 
@@ -571,7 +687,7 @@ it("begins a confirmed rebuild before any preview count", async () => {
 		layout: app.layout,
 		registry: new Proxy(app.registry, {
 			get(target, property, receiver) {
-				if (property === "countActiveDocuments") return async () => { throw new Error("confirmed rebuild must not preview"); };
+				if (property === "rebuildPreview") return async () => { throw new Error("confirmed rebuild must not preview"); };
 				return Reflect.get(target, property, receiver);
 			},
 		}),

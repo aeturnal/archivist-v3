@@ -36,6 +36,7 @@ export interface CorpusAdminServiceDependencies {
 		CorpusRegistry,
 		| "listActive"
 		| "countActiveDocuments"
+		| "rebuildPreview"
 		| "deactivateDocuments"
 		| "listManagedActiveVersions"
 		| "beginRebuild"
@@ -154,27 +155,35 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 
 	public async rebuild(request: RebuildRequest): Promise<RebuildReport> {
 		if (!Value.Check(RebuildRequestSchema, request)) {
-			return { outcome: "failed", documentCount: 0, errors: [requestError()] };
+			return { outcome: "failed", documentCount: 0, errors: [requestError()], legacyIncompleteCount: 0 };
 		}
 		const validated = Value.Clone(request);
 		if (!validated.confirmed) {
 			try {
+				const preview = await this.dependencies.registry.rebuildPreview();
 				return {
 					outcome: "confirmation_required",
-					documentCount: await this.dependencies.registry.countActiveDocuments(),
+					documentCount: preview.documentCount,
 					errors: [],
+					legacyIncompleteCount: preview.legacyIncompleteCount,
+					...(preview.legacyIncompleteCount === 0 ? {} : { legacyIncompleteWarning: true as const }),
 				};
 			} catch {
-				return { outcome: "failed", documentCount: 0, errors: [requestError()] };
+				return { outcome: "failed", documentCount: 0, errors: [requestError()], legacyIncompleteCount: 0 };
 			}
 		}
 		const releaseRebuild = await this.rebuildGate.enterRebuild();
 		const target = createLayer2Fingerprint();
 		let operationId: string | undefined;
 		let documentCount = 0;
+		let legacyIncompleteCount = 0;
 		try {
 			const operation = await this.dependencies.registry.beginRebuild(target);
 			operationId = operation.operationId;
+			legacyIncompleteCount = operation.legacyIncompleteCount;
+			for (const cleanupId of operation.cleanupIds) {
+				await this.dependencies.cleanup.run(cleanupId);
+			}
 			const active = await this.dependencies.registry.listManagedActiveVersions();
 			documentCount = active.length;
 			const profileToken = await prepareCorpusProfileReplacementForConfirmedRebuild(
@@ -238,7 +247,7 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 			}
 			await this.dependencies.health.assertReadyForRebuildCompletion(operationId);
 			await this.dependencies.registry.finishRebuild(operationId, target);
-			return { outcome: "rebuilt", documentCount, errors: [] };
+			return { outcome: "rebuilt", documentCount, errors: [], legacyIncompleteCount };
 		} catch {
 			if (operationId !== undefined) {
 				try {
@@ -247,7 +256,7 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 					// The stored operation remains the durable search and import fence.
 				}
 			}
-			return { outcome: "failed", documentCount, errors: [rebuildError()] };
+			return { outcome: "failed", documentCount, errors: [rebuildError()], legacyIncompleteCount };
 		} finally {
 			releaseRebuild();
 		}

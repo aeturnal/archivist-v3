@@ -217,6 +217,34 @@ it("renders lean status and requires explicit administration confirmation", asyn
 	});
 });
 
+it("renders only the safe legacy incomplete count and warning in a rebuild preview", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	app.corpus.rebuild = async () => ({
+		outcome: "confirmation_required",
+		documentCount: 2,
+		errors: [],
+		legacyIncompleteCount: 1,
+		legacyIncompleteWarning: true,
+	});
+
+	const preview = await executeTool(createArchivistTools(app), "rebuild_corpus", { confirmed: false });
+
+	expect(preview).toEqual({
+		content: [{ type: "text", text: "Corpus rebuild confirmation_required: 2 document(s)." }],
+		details: {
+			kind: "rebuild",
+			outcome: "confirmation_required",
+			documentCount: 2,
+			legacyIncompleteCount: 1,
+			legacyIncompleteWarning: true,
+			codes: [],
+		},
+	});
+	expect(JSON.stringify(preview)).not.toMatch(/cleanupId|versionId|documentId|private/i);
+});
+
 it("renders redacted administration reports and makes confirmed failures terminal", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),

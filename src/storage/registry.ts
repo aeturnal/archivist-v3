@@ -26,6 +26,7 @@ import {
 	type PendingDocumentVersion,
 	type ReadyDocumentVersion,
 	type RebuildOperation,
+	type RebuildPreview,
 	type RebuildStart,
 	type RegistryCounts,
 	type StableError,
@@ -460,6 +461,16 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		}
 		return { displayNames, cleanupIds };
 	}); } catch (error) { throw publicError(error); } }
+
+	async rebuildPreview(): Promise<RebuildPreview> { try {
+		const incomplete = this.incompleteRows();
+		const fingerprint = this.profileFingerprint();
+		if (incomplete.length > 0 && fingerprint.schemaVersion !== 1) throw registryError();
+		return {
+			documentCount: requiredNumber(this.database.prepare("SELECT COUNT(*) AS count FROM documents WHERE active_version_id IS NOT NULL").get() as SqlRow, "count"),
+			legacyIncompleteCount: incomplete.length,
+		};
+	} catch (error) { throw publicError(error); } }
 
 	async beginRebuild(target: IndexFingerprintV2): Promise<RebuildStart> { try {
 		const fingerprint = validateV2Fingerprint(target);

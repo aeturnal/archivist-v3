@@ -431,6 +431,8 @@ export function createArchivistTools(
 						kind: "rebuild" as const,
 						outcome: report.outcome,
 						documentCount: report.documentCount,
+						legacyIncompleteCount: report.legacyIncompleteCount,
+						...(report.legacyIncompleteWarning === true ? { legacyIncompleteWarning: true as const } : {}),
 						codes: report.errors.map((item) => publicCode(item.code)),
 					}, params.confirmed);
 				} catch (cause) {
