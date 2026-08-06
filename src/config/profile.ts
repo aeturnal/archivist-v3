@@ -257,8 +257,9 @@ async function createProfileWithoutReplacement(
 
 async function rawProfileToken(
 	layout: ArchivistLayout,
+	profilePath = layout.profilePath,
 ): Promise<ConfirmedRebuildProfileToken> {
-	const path = assertContained(layout, layout.profilePath);
+	const path = assertContained(layout, profilePath);
 	let handle: FileHandle;
 	try {
 		handle = await open(path, constants.O_RDONLY | NO_FOLLOW);
@@ -390,19 +391,73 @@ export async function replaceCorpusProfileForConfirmedRebuild(
 
 		const destination = assertContained(layout, layout.profilePath);
 		const temporaryPath = await writeTemporaryProfile(layout, replacement);
+		let backupPath: string | undefined;
+		let claimed = false;
+		let published = false;
+		let directoryChanged = false;
+		let failure: unknown;
 		try {
-			if (!sameRawProfileToken(await rawProfileToken(layout), token)) {
-				throw integrityError();
+			if (token.state === "present") {
+				backupPath = assertContained(
+					layout,
+					join(dirname(destination), `.profile.${process.pid}.${randomUUID()}.bak`),
+				);
+				try {
+					await rename(destination, backupPath);
+				} catch (error) {
+					if (hasCode(error, "ENOENT")) throw integrityError();
+					throw error;
+				}
+				claimed = true;
+				directoryChanged = true;
+				if (!sameRawProfileToken(await rawProfileToken(layout, backupPath), token)) {
+					throw integrityError();
+				}
 			}
-			await rename(temporaryPath, destination);
-			await syncParentDirectory(layout, destination);
-		} finally {
 			try {
-				await unlink(temporaryPath);
+				await link(temporaryPath, destination);
 			} catch (error) {
-				if (!hasCode(error, "ENOENT")) throw error;
+				if (hasCode(error, "EEXIST")) throw integrityError();
+				throw error;
+			}
+			published = true;
+			directoryChanged = true;
+		} catch (error) {
+			failure = error;
+		}
+
+		let removeBackup = published;
+		if (failure !== undefined && claimed && !published && backupPath !== undefined) {
+			try {
+				await link(backupPath, destination);
+				directoryChanged = true;
+				removeBackup = true;
+			} catch (error) {
+				if (hasCode(error, "EEXIST")) removeBackup = true;
 			}
 		}
+		if (removeBackup && backupPath !== undefined) {
+			try {
+				await unlink(backupPath);
+				directoryChanged = true;
+			} catch (error) {
+				if (failure === undefined && !hasCode(error, "ENOENT")) failure = error;
+			}
+		}
+		try {
+			await unlink(temporaryPath);
+			directoryChanged = true;
+		} catch (error) {
+			if (failure === undefined && !hasCode(error, "ENOENT")) failure = error;
+		}
+		if (directoryChanged) {
+			try {
+				await syncParentDirectory(layout, destination);
+			} catch (error) {
+				if (failure === undefined) failure = error;
+			}
+		}
+		if (failure !== undefined) throw failure;
 
 		const replaced = await readCorpusProfile(layout);
 		try {

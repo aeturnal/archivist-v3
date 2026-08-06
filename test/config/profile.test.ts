@@ -9,11 +9,30 @@ const profileLstat = vi.hoisted(() => ({
 	mutation: undefined as undefined | (() => Promise<void>),
 	failure: undefined as unknown,
 }));
+const profilePublication = vi.hoisted(() => ({
+	destinationPath: "",
+	mutation: undefined as undefined | (() => Promise<void>),
+}));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	const mutateBeforePublication = async (source: unknown, destination: unknown) => {
+		if (
+			destination === profilePublication.destinationPath &&
+			typeof source === "string" &&
+			source.includes(".profile.")
+		) {
+			const mutation = profilePublication.mutation;
+			profilePublication.mutation = undefined;
+			await mutation?.();
+		}
+	};
 	return {
 		...actual,
+		link: async (...arguments_: Parameters<typeof actual.link>) => {
+			await mutateBeforePublication(arguments_[0], arguments_[1]);
+			return actual.link(...arguments_);
+		},
 		lstat: async (...arguments_: Parameters<typeof actual.lstat>) => {
 			if (
 				arguments_[0] === profileLstat.profilePath &&
@@ -23,6 +42,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 				await profileLstat.mutation?.();
 			}
 			return actual.lstat(...arguments_);
+		},
+		rename: async (...arguments_: Parameters<typeof actual.rename>) => {
+			await mutateBeforePublication(arguments_[0], arguments_[1]);
+			return actual.rename(...arguments_);
 		},
 	};
 });
@@ -45,6 +68,8 @@ afterEach(() => {
 	profileLstat.calls = 0;
 	profileLstat.mutation = undefined;
 	profileLstat.failure = undefined;
+	profilePublication.destinationPath = "";
+	profilePublication.mutation = undefined;
 });
 
 async function expectRedactedFailure(
@@ -110,6 +135,37 @@ it("rejects confirmed replacement when the raw profile token changes", async () 
 		"private-raced-profile",
 	);
 	expect(await fs.readFile(layout.profilePath, "utf8")).toBe(racedContent);
+});
+
+it("preserves a destination swapped immediately before confirmed publication", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.profilePath, JSON.stringify(createLayer1Fingerprint()), {
+		mode: 0o600,
+	});
+	const token = await prepareCorpusProfileReplacementForConfirmedRebuild(layout);
+	const racedContent = '{"private-raced-profile":"published-first"}';
+	const racedPath = join(dirname(layout.profilePath), "raced-profile.json");
+	profilePublication.destinationPath = layout.profilePath;
+	profilePublication.mutation = async () => {
+		await writeFile(racedPath, racedContent, { mode: 0o600 });
+		await fs.rename(racedPath, layout.profilePath);
+	};
+
+	await expectRedactedFailure(
+		replaceCorpusProfileForConfirmedRebuild(
+			layout,
+			token,
+			createLayer2Fingerprint(),
+		),
+		"ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+		"private-raced-profile",
+	);
+	expect(await fs.readFile(layout.profilePath, "utf8")).toBe(racedContent);
+	expect(
+		(await fs.readdir(dirname(layout.profilePath))).filter((name) =>
+			name.startsWith(".profile."),
+		),
+	).toEqual([]);
 });
 
 it.skipIf(process.platform === "win32")(

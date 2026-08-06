@@ -1,4 +1,4 @@
-import { unlink, writeFile } from "node:fs/promises";
+import { readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { createLayer2Fingerprint } from "../../src/config/fingerprint.js";
 import { readCorpusProfile } from "../../src/config/profile.js";
@@ -198,6 +198,59 @@ it.each(["malformed", "missing"] as const)(
 			errors: [],
 		});
 		expect(await readCorpusProfile(app.layout)).toEqual(createLayer2Fingerprint());
+	},
+);
+
+it.each(["malformed", "missing"] as const)(
+	"preserves a %s profile when target verification fails before replacement",
+	async (state) => {
+		const app = await makeLegacyLayer1Container();
+		await app.seedLegacyActive("guide.md", "# Guide\nrepairable evidence");
+		const malformed = Buffer.from("{private malformed profile");
+		if (state === "malformed") {
+			await writeFile(app.layout.profilePath, malformed, { mode: 0o600 });
+		} else {
+			await unlink(app.layout.profilePath);
+		}
+		const index = new Proxy(app.index, {
+			get(target, property, receiver) {
+				if (property === "verify") {
+					return async () => { throw new Error("private target verification failure"); };
+				}
+				return Reflect.get(target, property, receiver);
+			},
+		});
+		const corpus = new CorpusAdminService({
+			layout: app.layout,
+			registry: app.registry,
+			index,
+			sources: app.sources,
+			embeddings: app.embeddings,
+			health: app.health,
+			cleanup: app.cleanup,
+		});
+
+		const report = await corpus.rebuild({ confirmed: true });
+
+		expect(report).toEqual({
+			outcome: "failed",
+			documentCount: 1,
+			errors: [{
+				code: "ARCHIVIST_REBUILD_FAILED",
+				message: "The corpus rebuild failed.",
+			}],
+		});
+		expect(JSON.stringify(report)).not.toContain("private target verification failure");
+		if (state === "malformed") {
+			expect(await readFile(app.layout.profilePath)).toEqual(malformed);
+		} else {
+			await expect(stat(app.layout.profilePath)).rejects.toMatchObject({ code: "ENOENT" });
+		}
+		expect(await app.registry.readRebuildOperation()).toMatchObject({
+			state: "failed",
+			stableErrorCode: "ARCHIVIST_REBUILD_FAILED",
+		});
+		expect(await app.health.status()).toMatchObject({ health: "blocked" });
 	},
 );
 
