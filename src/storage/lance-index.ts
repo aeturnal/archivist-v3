@@ -570,8 +570,8 @@ export class LanceChunkIndex implements VectorIndex {
 
 	async deleteVersion(versionId: VersionId): Promise<void> {
 		try {
-			await this.assertFingerprint(this.configuredFingerprint());
 			const predicate = versionPredicate(versionId);
+			await this.storedFingerprint();
 			await this.table.delete(predicate);
 			const rows = await this.table.query().where(predicate).toArray();
 			if (rows.length !== 0) throw indexError();

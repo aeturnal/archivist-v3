@@ -620,6 +620,33 @@ it("deletes only the named version and preserves every other version", async () 
 	}
 });
 
+it("deletes a version using verified stored metadata when no fingerprint is configured", async () => {
+	const layout = await temporaryLayout();
+	const created = await LanceChunkIndex.open(
+		layout.lanceDbDir,
+		layout.fingerprint,
+	);
+	const deleted = indexedChunk(
+		layout.fingerprint.value,
+		"ver_unconfigured_delete",
+		"unconfigured_delete",
+	);
+	try {
+		await created.index([deleted]);
+	} finally {
+		created.close();
+	}
+	const reopened = await LanceChunkIndex.open(layout.lanceDbDir);
+	try {
+		await reopened.deleteVersion("ver_unconfigured_delete");
+		await expect(
+			reopened.verify("ver_unconfigured_delete", [deleted.chunkId], layout.fingerprint),
+		).rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
+	} finally {
+		reopened.close();
+	}
+});
+
 it("rejects predicate-unsafe version IDs without deleting safe rows", async () => {
 	const layout = await temporaryLayout();
 	const index = await LanceChunkIndex.open(

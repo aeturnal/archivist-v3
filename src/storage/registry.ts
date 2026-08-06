@@ -400,10 +400,11 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	async listIncomplete(limit: number): Promise<readonly IncompleteVersion[]> { try {
 		if (!Number.isInteger(limit) || limit < 0) throw registryError();
 		return this.database.prepare(`${this.versionSql()} WHERE v.state NOT IN ('ready', 'failed') ORDER BY v.created_at, v.version_id LIMIT ?`).all(limit).map((row) => {
-			const version = readPendingVersion(row as SqlRow); const fingerprint = fingerprintForValue(version.indexFingerprint); if (fingerprint === undefined) throw integrityError();
+			const version = readPendingVersion(row as SqlRow); const fingerprint = fingerprintForValue(version.indexFingerprint);
 			const raw = row as SqlRow; const actual = raw.actual_chunk_count; const verified = raw.verification_completed_at;
-			const base = { documentId: version.documentId, versionId: version.versionId, state: version.state as IncompleteVersion["state"], contentHash: version.contentHash, fingerprint, expected: this.expectedFor(version.versionId), verificationCompleted: typeof verified === "number" };
-			return typeof actual === "number" ? { ...base, actualChunkCount: actual } : base;
+			const base = { documentId: version.documentId, versionId: version.versionId, state: version.state as IncompleteVersion["state"], contentHash: version.contentHash, expected: this.expectedFor(version.versionId), verificationCompleted: typeof verified === "number" };
+			const withFingerprint = fingerprint === undefined ? base : { ...base, fingerprint };
+			return typeof actual === "number" ? { ...withFingerprint, actualChunkCount: actual } : withFingerprint;
 		});
 	} catch (error) { throw publicError(error); } }
 

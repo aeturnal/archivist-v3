@@ -90,7 +90,11 @@ export class RecoveryService implements RecoveryServiceLike {
 			}
 			for (const version of incomplete) {
 				inspectedVersions += 1;
-				if (version.state === "indexed") {
+				if (
+					version.fingerprint !== undefined &&
+					version.fingerprint.value === fingerprint.value &&
+					version.state === "indexed"
+				) {
 					try {
 						await this.resumeIndexed(version, fingerprint);
 						activatedVersions += 1;

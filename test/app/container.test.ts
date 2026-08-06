@@ -8,6 +8,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { createArchivistContainer } from "../../src/app/container.js";
@@ -312,6 +313,174 @@ it.skipIf(process.platform === "win32")(
 		);
 	},
 );
+
+it("marks an interrupted rebuild before classifying a target-index disagreement on restart", async () => {
+	const layout = await temporaryLayout();
+	const legacy = createLayer1Fingerprint();
+	const target = createLayer2Fingerprint();
+	await ensureCorpusProfile(layout, legacy);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, legacy);
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
+	await registry.beginRebuild(target);
+	await index.resetForConfirmedRebuild(target);
+	registry.close();
+	index.close();
+
+	const app = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+	});
+
+	expect(await app.registry.readRebuildOperation()).toMatchObject({
+		state: "failed",
+		stableErrorCode: "ARCHIVIST_REBUILD_INTERRUPTED",
+	});
+	expect(await app.health.status()).toEqual({
+		health: "blocked",
+		incompleteVersionCount: 0,
+		pendingCleanupCount: 0,
+		codes: ["ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN"],
+	});
+	await app.dispose();
+});
+
+it("runs pending cleanup when the corpus profile is malformed", async () => {
+	const layout = await temporaryLayout();
+	const fingerprint = createLayer2Fingerprint();
+	await ensureCorpusProfile(layout, fingerprint);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
+	await registry.createPending({
+		documentId: "doc_malformed_cleanup",
+		versionId: "ver_malformed_cleanup",
+		normalizedName: "malformed-cleanup.md",
+		displayName: "malformed-cleanup.md",
+		contentHash: "hash",
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: fingerprint.value,
+	});
+	const cleanupId = await registry.failAndScheduleCleanup("ver_malformed_cleanup", {
+		code: "ARCHIVIST_RECOVERY_FAILED",
+		message: "Recovery could not complete this document version.",
+	});
+	registry.close();
+	index.close();
+	await writeFile(layout.profilePath, "{", { mode: 0o600 });
+
+	const app = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+	});
+
+	expect(await app.registry.getCleanup(cleanupId)).toBeUndefined();
+	await app.dispose();
+});
+
+it("runs pending cleanup when profile and Lance fingerprints disagree", async () => {
+	const layout = await temporaryLayout();
+	const legacy = createLayer1Fingerprint();
+	const target = createLayer2Fingerprint();
+	await ensureCorpusProfile(layout, legacy);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, legacy);
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
+	await registry.createPending({
+		documentId: "doc_disagreement_cleanup",
+		versionId: "ver_disagreement_cleanup",
+		normalizedName: "disagreement-cleanup.md",
+		displayName: "disagreement-cleanup.md",
+		contentHash: "hash",
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: legacy.value,
+	});
+	const cleanupId = await registry.failAndScheduleCleanup("ver_disagreement_cleanup", {
+		code: "ARCHIVIST_RECOVERY_FAILED",
+		message: "Recovery could not complete this document version.",
+	});
+	await index.resetForConfirmedRebuild(target);
+	registry.close();
+	index.close();
+
+	const app = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+	});
+
+	expect(await app.registry.getCleanup(cleanupId)).toBeUndefined();
+	expect(await app.health.status()).toMatchObject({
+		health: "blocked",
+		codes: ["ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN"],
+	});
+	await app.dispose();
+});
+
+it("reports readable counts when malformed profile integrity blocks startup", async () => {
+	const layout = await temporaryLayout();
+	const fingerprint = createLayer2Fingerprint();
+	await ensureCorpusProfile(layout, fingerprint);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
+	await registry.createPending({
+		documentId: "doc_incomplete_count",
+		versionId: "ver_incomplete_count",
+		normalizedName: "incomplete-count.md",
+		displayName: "incomplete-count.md",
+		contentHash: "hash",
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: fingerprint.value,
+	});
+	await registry.markState("ver_incomplete_count", "copied");
+	await registry.createPending({
+		documentId: "doc_active_cleanup_count",
+		versionId: "ver_active_cleanup_count",
+		normalizedName: "active-cleanup-count.md",
+		displayName: "active-cleanup-count.md",
+		contentHash: "hash",
+		mediaType: "text/markdown",
+		expectedChunkCount: 1,
+		indexFingerprint: fingerprint.value,
+	});
+	await registry.markState("ver_active_cleanup_count", "copied");
+	await registry.markState("ver_active_cleanup_count", "chunking");
+	await registry.recordExpectedChunks("ver_active_cleanup_count", [{
+		chunkId: "chunk_active_cleanup_count",
+		rowId: "ver_active_cleanup_count_chunk_active_cleanup_count",
+	}]);
+	await registry.markState("ver_active_cleanup_count", "embedding");
+	await registry.markState("ver_active_cleanup_count", "indexed", { actualChunkCount: 1 });
+	await registry.recordVerification("ver_active_cleanup_count", 1);
+	await registry.activateReady("ver_active_cleanup_count");
+	const database = new DatabaseSync(layout.registryPath);
+	try {
+		database.prepare(`INSERT INTO cleanup_records (
+			cleanup_id, kind, document_id, version_id, step, created_at, updated_at
+		) VALUES (?, 'failed_version', ?, ?, 'pending', 1, 1)`).run(
+			"cleanup_active_count",
+			"doc_active_cleanup_count",
+			"ver_active_cleanup_count",
+		);
+	} finally {
+		database.close();
+	}
+	registry.close();
+	index.close();
+	await writeFile(layout.profilePath, "{", { mode: 0o600 });
+
+	const app = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+	});
+
+	expect(await app.health.status()).toEqual({
+		health: "blocked",
+		incompleteVersionCount: 1,
+		pendingCleanupCount: 1,
+		codes: ["ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN"],
+	});
+	await app.dispose();
+});
 
 it("runs one bounded local recovery pass on startup without embedding", async () => {
 	const layout = await temporaryLayout();

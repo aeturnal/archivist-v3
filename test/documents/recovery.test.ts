@@ -114,6 +114,50 @@ it("processes at most 25 incomplete versions and makes no embedding call", async
 	expect(embeddings.calls).toBe(0);
 });
 
+it("fails a malformed incomplete fingerprint and continues later records", async () => {
+	const app = await makeLayer2Container();
+	for (const versionId of ["ver_a_malformed", "ver_z_valid"] as const) {
+		await app.registry.createPending({
+			documentId: `doc_${versionId}`,
+			versionId,
+			normalizedName: `${versionId}.md`,
+			displayName: `${versionId}.md`,
+			contentHash: "hash",
+			mediaType: "text/markdown",
+			expectedChunkCount: 0,
+			indexFingerprint: app.layout.fingerprint.value,
+		});
+		await app.registry.markState(versionId, "copied");
+	}
+	const database = new DatabaseSync(app.layout.registryPath);
+	try {
+		database.prepare("UPDATE document_versions SET index_fingerprint = ? WHERE version_id = ?")
+			.run("malformed", "ver_a_malformed");
+	} finally {
+		database.close();
+	}
+	const recovery = new RecoveryService({
+		layout: app.layout,
+		registry: app.registry,
+		index: app.index,
+		sources: app.sources,
+		cleanup: {
+			async run() {},
+			async runPending() {
+				throw new Error("Keep cleanup records for inspection.");
+			},
+		},
+	});
+
+	const report = await recovery.recover();
+
+	expect(report).toMatchObject({ inspectedVersions: 2, failedVersions: 2 });
+	expect(await app.registry.listIncomplete(RECOVERY_ITEM_LIMIT)).toEqual([]);
+	expect((await app.registry.listPendingCleanup(RECOVERY_ITEM_LIMIT))
+		.map((record) => record.versionId)
+		.sort()).toEqual(["ver_a_malformed", "ver_z_valid"]);
+});
+
 it("locally verifies and activates staged and finalized indexed versions", async () => {
 	const app = await makeLayer2Container();
 	const staged = await seedIndexedNeverActive(app, "staged.md", "# Staged\ncomplete");

@@ -34,3 +34,34 @@ Exit 0: 4 test files and 99 tests passed; typecheck and diff check passed.
 ## Concerns
 
 None.
+
+## Review follow-up
+
+### Commit
+
+`fix: address Task 6 recovery review findings`
+
+### RED/GREEN evidence
+
+RED:
+
+```text
+npm test -- test/app/container.test.ts test/documents/recovery.test.ts test/storage/lance-index.test.ts
+```
+
+Exit 1: the new tests exposed premature startup fingerprint enforcement, cleanup blocked by an unavailable configured fingerprint, zeroed readable health counts, malformed incomplete records stopping the recovery queue, and unconfigured Lance deletion rejection.
+
+GREEN:
+
+```text
+npm test -- test/documents/recovery.test.ts test/storage/registry-lifecycle.test.ts test/storage/lance-index.test.ts test/storage/lance-index-verification.test.ts test/app/container.test.ts && npm run typecheck
+```
+
+Exit 0: 5 test files and 110 tests passed; TypeScript typecheck passed.
+
+### Review fixes
+
+- Startup now opens existing stores without forcing cross-store agreement, so interrupted rebuilds are marked failed before health blocks disagreement.
+- Cleanup can delete a non-active version using Lance's independently validated stored metadata when profile/configured fingerprint state is unavailable or disagrees.
+- Blocked health retains readable registry counts and uses zero only when counting fails.
+- Recovery classifies malformed incomplete fingerprints per record, atomically schedules their cleanup, and continues the bounded ordered queue.

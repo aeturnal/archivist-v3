@@ -85,7 +85,7 @@ export interface IncompleteVersion {
 	readonly versionId: VersionId;
 	readonly state: Exclude<DocumentVersionState, "ready" | "failed">;
 	readonly contentHash: string;
-	readonly fingerprint: IndexFingerprint;
+	readonly fingerprint?: IndexFingerprint;
 	readonly expected: readonly ExpectedChunkIdentity[];
 	readonly actualChunkCount?: number;
 	readonly verificationCompleted: boolean;

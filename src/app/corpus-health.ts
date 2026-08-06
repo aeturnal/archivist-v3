@@ -87,6 +87,9 @@ export class CorpusHealthService implements CorpusHealthServiceLike {
 			this.dependencies.registry.readRebuildOperation(),
 			this.dependencies.registry.counts(),
 		]);
+		const readableCounts = failedResult(counts)
+			? { incompleteVersionCount: 0, pendingCleanupCount: 0 }
+			: counts.value;
 		if (
 			this.dependencies.initialIntegrityError !== undefined ||
 			failedResult(profile) ||
@@ -95,7 +98,12 @@ export class CorpusHealthService implements CorpusHealthServiceLike {
 			failedResult(operation) ||
 			failedResult(counts)
 		) {
-			return this.report("blocked", 0, 0, ["ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN"]);
+			return this.report(
+				"blocked",
+				readableCounts.incompleteVersionCount,
+				readableCounts.pendingCleanupCount,
+				["ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN"],
+			);
 		}
 
 		const agreement = classifyFingerprintAgreement({
