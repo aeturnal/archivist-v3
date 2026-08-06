@@ -6,7 +6,6 @@ import {
 	lstat,
 	open,
 	readdir,
-	rename,
 	unlink,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -393,6 +392,7 @@ export async function replaceCorpusProfileForConfirmedRebuild(
 		const temporaryPath = await writeTemporaryProfile(layout, replacement);
 		let backupPath: string | undefined;
 		let claimed = false;
+		let destinationRemoved = false;
 		let published = false;
 		let directoryChanged = false;
 		let failure: unknown;
@@ -403,16 +403,26 @@ export async function replaceCorpusProfileForConfirmedRebuild(
 					join(dirname(destination), `.profile.${process.pid}.${randomUUID()}.bak`),
 				);
 				try {
-					await rename(destination, backupPath);
+					await link(destination, backupPath);
 				} catch (error) {
 					if (hasCode(error, "ENOENT")) throw integrityError();
 					throw error;
 				}
 				claimed = true;
 				directoryChanged = true;
-				if (!sameRawProfileToken(await rawProfileToken(layout, backupPath), token)) {
+				const claimedDetails = await lstat(backupPath);
+				if (!claimedDetails.isFile() || claimedDetails.isSymbolicLink()) {
+					throw securityError();
+				}
+				if (
+					!sameRawProfileToken(await rawProfileToken(layout, backupPath), token) ||
+					!sameRawProfileToken(await rawProfileToken(layout), token)
+				) {
 					throw integrityError();
 				}
+				await unlink(destination);
+				destinationRemoved = true;
+				directoryChanged = true;
 			}
 			try {
 				await link(temporaryPath, destination);
@@ -426,14 +436,23 @@ export async function replaceCorpusProfileForConfirmedRebuild(
 			failure = error;
 		}
 
-		let removeBackup = published;
-		if (failure !== undefined && claimed && !published && backupPath !== undefined) {
+		let removeBackup = claimed && (!destinationRemoved || published);
+		if (
+			failure !== undefined &&
+			destinationRemoved &&
+			!published &&
+			backupPath !== undefined
+		) {
 			try {
 				await link(backupPath, destination);
 				directoryChanged = true;
 				removeBackup = true;
 			} catch (error) {
-				if (hasCode(error, "EEXIST")) removeBackup = true;
+				if (hasCode(error, "EEXIST")) {
+					removeBackup = true;
+				} else {
+					failure = error;
+				}
 			}
 		}
 		if (removeBackup && backupPath !== undefined) {

@@ -13,9 +13,43 @@ const profilePublication = vi.hoisted(() => ({
 	destinationPath: "",
 	mutation: undefined as undefined | (() => Promise<void>),
 }));
+const profileClaim = vi.hoisted(() => ({
+	destinationPath: "",
+	mutation: undefined as undefined | (() => Promise<void>),
+}));
+const profileRestoration = vi.hoisted(() => ({
+	destinationPath: "",
+	failure: undefined as unknown,
+	mutation: undefined as undefined | (() => Promise<void>),
+}));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	const mutateBeforeClaim = async (source: unknown, destination: unknown) => {
+		if (
+			source === profileClaim.destinationPath &&
+			typeof destination === "string" &&
+			destination.includes(".profile.") &&
+			destination.endsWith(".bak")
+		) {
+			const mutation = profileClaim.mutation;
+			profileClaim.mutation = undefined;
+			await mutation?.();
+		}
+	};
+	const failRestoration = async (source: unknown, destination: unknown) => {
+		if (
+			destination === profileRestoration.destinationPath &&
+			typeof source === "string" &&
+			source.endsWith(".bak") &&
+			profileRestoration.failure !== undefined
+		) {
+			const failure = profileRestoration.failure;
+			profileRestoration.failure = undefined;
+			await profileRestoration.mutation?.();
+			throw failure;
+		}
+	};
 	const mutateBeforePublication = async (source: unknown, destination: unknown) => {
 		if (
 			destination === profilePublication.destinationPath &&
@@ -30,6 +64,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 	return {
 		...actual,
 		link: async (...arguments_: Parameters<typeof actual.link>) => {
+			await mutateBeforeClaim(arguments_[0], arguments_[1]);
+			await failRestoration(arguments_[0], arguments_[1]);
 			await mutateBeforePublication(arguments_[0], arguments_[1]);
 			return actual.link(...arguments_);
 		},
@@ -44,6 +80,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 			return actual.lstat(...arguments_);
 		},
 		rename: async (...arguments_: Parameters<typeof actual.rename>) => {
+			await mutateBeforeClaim(arguments_[0], arguments_[1]);
 			await mutateBeforePublication(arguments_[0], arguments_[1]);
 			return actual.rename(...arguments_);
 		},
@@ -70,6 +107,11 @@ afterEach(() => {
 	profileLstat.failure = undefined;
 	profilePublication.destinationPath = "";
 	profilePublication.mutation = undefined;
+	profileClaim.destinationPath = "";
+	profileClaim.mutation = undefined;
+	profileRestoration.destinationPath = "";
+	profileRestoration.failure = undefined;
+	profileRestoration.mutation = undefined;
 });
 
 async function expectRedactedFailure(
@@ -137,6 +179,35 @@ it("rejects confirmed replacement when the raw profile token changes", async () 
 	expect(await fs.readFile(layout.profilePath, "utf8")).toBe(racedContent);
 });
 
+it("preserves a directory swapped immediately before confirmed claim", async () => {
+	const layout = await temporaryLayout();
+	await writeFile(layout.profilePath, JSON.stringify(createLayer1Fingerprint()), {
+		mode: 0o600,
+	});
+	const token = await prepareCorpusProfileReplacementForConfirmedRebuild(layout);
+	profileClaim.destinationPath = layout.profilePath;
+	profileClaim.mutation = async () => {
+		await fs.unlink(layout.profilePath);
+		await mkdir(layout.profilePath);
+	};
+
+	await expectRedactedFailure(
+		replaceCorpusProfileForConfirmedRebuild(
+			layout,
+			token,
+			createLayer2Fingerprint(),
+		),
+		"ARCHIVIST_PROFILE_SECURITY_ERROR",
+		layout.profilePath,
+	);
+	expect((await fs.lstat(layout.profilePath)).isDirectory()).toBe(true);
+	expect(
+		(await fs.readdir(dirname(layout.profilePath))).filter((name) =>
+			name.startsWith(".profile."),
+		),
+	).toEqual([]);
+});
+
 it("preserves a destination swapped immediately before confirmed publication", async () => {
 	const layout = await temporaryLayout();
 	await writeFile(layout.profilePath, JSON.stringify(createLayer1Fingerprint()), {
@@ -166,6 +237,44 @@ it("preserves a destination swapped immediately before confirmed publication", a
 			name.startsWith(".profile."),
 		),
 	).toEqual([]);
+});
+
+it("propagates a failed restoration and retains the recoverable backup", async () => {
+	const layout = await temporaryLayout();
+	const original = JSON.stringify(createLayer1Fingerprint());
+	await writeFile(layout.profilePath, original, { mode: 0o600 });
+	const token = await prepareCorpusProfileReplacementForConfirmedRebuild(layout);
+	const racedPath = join(dirname(layout.profilePath), "raced-profile.json");
+	profilePublication.destinationPath = layout.profilePath;
+	profilePublication.mutation = async () => {
+		await writeFile(racedPath, "raced", { mode: 0o600 });
+		await fs.rename(racedPath, layout.profilePath);
+	};
+	const privateFailure = "private profile restoration failure";
+	profileRestoration.destinationPath = layout.profilePath;
+	profileRestoration.failure = Object.assign(new Error(privateFailure), {
+		code: "EIO",
+	});
+	profileRestoration.mutation = async () => fs.unlink(layout.profilePath);
+
+	await expectRedactedFailure(
+		replaceCorpusProfileForConfirmedRebuild(
+			layout,
+			token,
+			createLayer2Fingerprint(),
+		),
+		"ARCHIVIST_PROFILE_SECURITY_ERROR",
+		privateFailure,
+	);
+	await expect(fs.lstat(layout.profilePath)).rejects.toMatchObject({ code: "ENOENT" });
+	const artifacts = (await fs.readdir(dirname(layout.profilePath))).filter((name) =>
+		name.startsWith(".profile."),
+	);
+	expect(artifacts).toHaveLength(1);
+	expect(artifacts[0]).toMatch(/\.bak$/);
+	expect(
+		await fs.readFile(join(dirname(layout.profilePath), artifacts[0] ?? ""), "utf8"),
+	).toBe(original);
 });
 
 it.skipIf(process.platform === "win32")(
