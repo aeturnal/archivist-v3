@@ -364,6 +364,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	}
 
 	async getActive(documentId: DocumentId): Promise<ReadyDocumentVersion | undefined> { try { const row = this.activeVersionRow(documentId); return row === undefined ? undefined : readReadyVersion(row); } catch (error) { throw publicError(error); } }
+	async countActiveDocuments(): Promise<number> { try { return requiredNumber(this.database.prepare("SELECT COUNT(*) AS count FROM documents WHERE active_version_id IS NOT NULL").get() as SqlRow, "count"); } catch (error) { throw publicError(error); } }
 	async listActive(): Promise<readonly DocumentSummary[]> { try { return this.activeSummaries().map(readSummary); } catch (error) { throw publicError(error); } }
 	async listActiveVersionIds(): Promise<readonly VersionId[]> { try { return this.activeSummaries().map((row) => requiredString(row, "active_version_id")); } catch (error) { throw publicError(error); } }
 	async findByNormalizedName(normalizedName: string): Promise<DocumentSummary | undefined> { try { const row = this.database.prepare(`${this.activeSummarySql()} WHERE d.normalized_name = ? LIMIT 1`).get(normalizedName) as SqlRow | undefined; return row === undefined ? undefined : readSummary(row); } catch (error) { throw publicError(error); } }

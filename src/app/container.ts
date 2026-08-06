@@ -14,6 +14,7 @@ import type {
 } from "../domain/contracts.js";
 import { CorpusHealthService } from "./corpus-health.js";
 import { CleanupService } from "../documents/cleanup-service.js";
+import { CorpusAdminService } from "../documents/corpus-admin-service.js";
 import { ImportService } from "../documents/import-service.js";
 import { RecoveryService } from "../documents/recovery-service.js";
 import { ManagedSourceStore } from "../documents/managed-source.js";
@@ -58,6 +59,7 @@ export interface ArchivistContainer {
 	readonly registry: CorpusRegistry;
 	readonly health: CorpusHealthService;
 	readonly cleanup: CleanupService;
+	readonly corpus: CorpusAdminService;
 	readonly recovery: RecoveryService;
 	readonly imports: ImportService;
 	readonly search: SearchService;
@@ -139,6 +141,7 @@ class ComposedArchivistContainer implements ArchivistContainer {
 		private readonly index: LanceChunkIndex,
 		readonly health: CorpusHealthService,
 		readonly cleanup: CleanupService,
+		readonly corpus: CorpusAdminService,
 		readonly recovery: RecoveryService,
 		readonly imports: ImportService,
 		readonly search: SearchService,
@@ -271,6 +274,7 @@ export async function createArchivistContainer(
 			...(initialIntegrityError === undefined ? {} : { initialIntegrityError }),
 		});
 		const cleanup = new CleanupService({ registry, index, sources });
+		const corpus = new CorpusAdminService({ layout, registry, index, sources, embeddings, health, cleanup });
 		const recovery = new RecoveryService({
 			layout,
 			registry,
@@ -306,6 +310,7 @@ export async function createArchivistContainer(
 			index,
 			health,
 			cleanup,
+			corpus,
 			recovery,
 			imports,
 			search,

@@ -32,6 +32,8 @@ import type {
 } from "../src/domain/contracts.js";
 import { CorpusHealthService } from "../src/app/corpus-health.js";
 import { CleanupService } from "../src/documents/cleanup-service.js";
+import { chunkMarkdown } from "../src/documents/chunker.js";
+import { CorpusAdminService } from "../src/documents/corpus-admin-service.js";
 import { ImportService } from "../src/documents/import-service.js";
 import { RecoveryService } from "../src/documents/recovery-service.js";
 import { ManagedSourceStore } from "../src/documents/managed-source.js";
@@ -324,7 +326,10 @@ export class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingPro
 
 export async function makeLegacyLayer1Container(options: {
 	readonly embeddings?: EmbeddingProvider;
-} = {}): Promise<ArchivistContainer> {
+} = {}): Promise<ArchivistContainer & {
+	readonly sources: ManagedSourceStore;
+	seedLegacyActive(name: string, contents: string): Promise<ReadyDocumentVersion>;
+}> {
 	const layout = await temporaryLayout();
 	const fingerprint = createLayer1Fingerprint();
 	await ensureCorpusProfile(layout, fingerprint);
@@ -332,12 +337,64 @@ export async function makeLegacyLayer1Container(options: {
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
 	registry.close();
 	index.close();
-	const app = await createArchivistContainer({
-		home: layout.home,
-		embeddingProvider: options.embeddings ?? new DeterministicFakeEmbeddingProvider(),
+	const embeddings = options.embeddings ?? new DeterministicFakeEmbeddingProvider();
+	const app = await createArchivistContainer({ home: layout.home, embeddingProvider: embeddings });
+	const sources = new ManagedSourceStore(layout.sourcesDir);
+	const activeIndex = (app as unknown as { readonly index: LanceChunkIndex }).index;
+	let seed = 0;
+	const seeded = Object.assign(app, {
+		sources,
+		async seedLegacyActive(name: string, contents: string): Promise<ReadyDocumentVersion> {
+			seed += 1;
+			const documentId = `doc_legacy_${seed}`;
+			const versionId = `ver_legacy_${seed}`;
+			const originalPath = await writeFixture(layout.home, `legacy/${name}`, contents);
+			const copy = await sources.stageFromOriginal({
+				originalPath,
+				documentId,
+				versionId,
+				mediaType: "text/markdown",
+			});
+			const pending = await app.registry.createPending({
+				documentId,
+				versionId,
+				normalizedName: name,
+				displayName: name,
+				contentHash: copy.contentHash,
+				mediaType: "text/markdown",
+				expectedChunkCount: 0,
+				indexFingerprint: fingerprint.value,
+			});
+			await app.registry.markState(versionId, "copied");
+			await app.registry.markState(versionId, "chunking");
+			const chunks = chunkMarkdown(contents, versionId);
+			await app.registry.setExpectedChunkCount(versionId, chunks.length);
+			await app.registry.markState(versionId, "embedding");
+			const vectors = await embeddings.embed(chunks.map((chunk) => chunk.text));
+			await activeIndex.index(chunks.map((chunk, index) => ({
+				rowId: `${versionId}_${chunk.chunkId}`,
+				documentId,
+				versionId,
+				chunkId: chunk.chunkId,
+				text: chunk.text,
+				vector: vectors[index]!,
+				headingPath: chunk.headingPath,
+				characterStart: chunk.characterStart,
+				characterEnd: chunk.characterEnd,
+				lineStart: chunk.lineStart,
+				lineEnd: chunk.lineEnd,
+				contentHash: copy.contentHash,
+				chunkingVersion: chunk.chunkingVersion,
+				indexFingerprint: fingerprint.value,
+			})));
+			await app.registry.markState(versionId, "indexed", { actualChunkCount: chunks.length });
+			await sources.finalize(documentId, versionId);
+			const activation = await app.registry.activateReady(pending.versionId);
+			return activation.ready;
+		},
 	});
 	onTestFinished(() => app.dispose());
-	return app;
+	return seeded;
 }
 
 export async function makeOfflineContainer(options: {
@@ -403,6 +460,7 @@ export interface Layer2ImportService {
 	readonly index: LanceChunkIndex;
 	readonly health: CorpusHealthService;
 	readonly cleanup: CleanupService;
+	readonly corpus: CorpusAdminService;
 	readonly recovery: RecoveryService;
 	readonly imports: ImportService;
 	readonly search: SearchService;
@@ -422,6 +480,7 @@ export async function makeLayer2Container(options: {
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
 	const health = new CorpusHealthService({ layout, registry, index });
 	const cleanup = new CleanupService({ registry, index, sources });
+	const corpus = new CorpusAdminService({ layout, registry, index, sources, embeddings, health, cleanup });
 	const recovery = new RecoveryService({ layout, registry, index, sources, cleanup });
 	const makeImportService = (
 		overrides: Partial<ConstructorParameters<typeof ImportService>[0]> = {},
@@ -459,6 +518,7 @@ export async function makeLayer2Container(options: {
 		index,
 		health,
 		cleanup,
+		corpus,
 		recovery,
 		imports,
 		search,

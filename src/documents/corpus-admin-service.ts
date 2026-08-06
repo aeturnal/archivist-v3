@@ -1,0 +1,255 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { Value } from "typebox/value";
+import { createLayer2Fingerprint } from "../config/fingerprint.js";
+import { readCorpusProfile, replaceCorpusProfileForConfirmedRebuild } from "../config/profile.js";
+import type { ArchivistLayout } from "../config/layout.js";
+import {
+	RebuildRequestSchema,
+	RemovalRequestSchema,
+	type CorpusAdminServiceLike,
+	type CorpusHealthServiceLike,
+	type CorpusRegistry,
+	type EmbeddingProvider,
+	type ExpectedChunkIdentity,
+	type IndexedChunk,
+	type ReadyDocumentVersion,
+	type RebuildReport,
+	type RebuildRequest,
+	type RemovalReport,
+	type RemovalRequest,
+	type StableError,
+	type VectorIndex,
+} from "../domain/contracts.js";
+import type { CleanupServiceLike } from "./cleanup-service.js";
+import { chunkMarkdownAtomicV2, type ChunkDraft } from "./chunker.js";
+import type { ManagedSourceOperations } from "./import-service.js";
+import { normalizeText } from "./text.js";
+
+export interface CorpusAdminServiceDependencies {
+	readonly layout: ArchivistLayout;
+	readonly registry: Pick<
+		CorpusRegistry,
+		| "listActive"
+		| "countActiveDocuments"
+		| "deactivateDocuments"
+		| "listManagedActiveVersions"
+		| "beginRebuild"
+		| "failRebuild"
+		| "completeRebuild"
+		| "readFingerprint"
+	>;
+	readonly index: Pick<VectorIndex, "index" | "verify" | "readFingerprint" | "resetForConfirmedRebuild">;
+	readonly sources: Pick<ManagedSourceOperations, "readFinal">;
+	readonly embeddings: EmbeddingProvider;
+	readonly health: CorpusHealthServiceLike;
+	readonly cleanup: CleanupServiceLike;
+}
+
+function requestError(): StableError {
+	return {
+		code: "ARCHIVIST_CORPUS_ADMIN_REQUEST_INVALID",
+		message: "The corpus administration request is invalid.",
+	};
+}
+
+function cleanupError(): StableError {
+	return {
+		code: "ARCHIVIST_CLEANUP_PENDING",
+		message: "Corpus cleanup must finish before importing documents.",
+	};
+}
+
+function rebuildError(): StableError {
+	return {
+		code: "ARCHIVIST_REBUILD_FAILED",
+		message: "The corpus rebuild failed.",
+	};
+}
+
+function assertHash(bytes: Uint8Array, expected: string): void {
+	const actual = createHash("sha256").update(bytes).digest("hex");
+	if (
+		actual.length !== expected.length ||
+		!timingSafeEqual(Buffer.from(actual), Buffer.from(expected))
+	) {
+		throw new Error("Managed source hash mismatch.");
+	}
+}
+
+export class CorpusAdminService implements CorpusAdminServiceLike {
+	public constructor(private readonly dependencies: CorpusAdminServiceDependencies) {}
+
+	public status() {
+		return this.dependencies.health.status();
+	}
+
+	public async remove(request: RemovalRequest): Promise<RemovalReport> {
+		if (!Value.Check(RemovalRequestSchema, request)) {
+			return { outcome: "failed", documentCount: 0, displayNames: [], errors: [requestError()] };
+		}
+		const validated = Value.Clone(request);
+		const active = await this.dependencies.registry.listActive();
+		const documents = validated.documentIds.map((documentId) =>
+			active.find((document) => document.documentId === documentId),
+		);
+		if (documents.some((document) => document === undefined)) {
+			return { outcome: "failed", documentCount: 0, displayNames: [], errors: [requestError()] };
+		}
+		const displayNames = documents.map((document) => document!.displayName);
+		if (!validated.confirmed) {
+			return {
+				outcome: "confirmation_required",
+				documentCount: displayNames.length,
+				displayNames,
+				errors: [],
+			};
+		}
+		let removed: { readonly displayNames: readonly string[]; readonly cleanupIds: readonly string[] };
+		try {
+			removed = await this.dependencies.registry.deactivateDocuments(validated.documentIds);
+		} catch {
+			return { outcome: "failed", documentCount: 0, displayNames: [], errors: [requestError()] };
+		}
+		for (const cleanupId of removed.cleanupIds) {
+			try {
+				await this.dependencies.cleanup.run(cleanupId);
+			} catch {
+				return {
+					outcome: "removed",
+					documentCount: removed.displayNames.length,
+					displayNames: removed.displayNames,
+					errors: [cleanupError()],
+				};
+			}
+		}
+		return {
+			outcome: "removed",
+			documentCount: removed.displayNames.length,
+			displayNames: removed.displayNames,
+			errors: [],
+		};
+	}
+
+	public async rebuild(request: RebuildRequest): Promise<RebuildReport> {
+		if (!Value.Check(RebuildRequestSchema, request)) {
+			return { outcome: "failed", documentCount: 0, errors: [requestError()] };
+		}
+		const validated = Value.Clone(request);
+		const previewDocumentCount = await this.dependencies.registry.countActiveDocuments();
+		if (!validated.confirmed) {
+			return { outcome: "confirmation_required", documentCount: previewDocumentCount, errors: [] };
+		}
+		const target = createLayer2Fingerprint();
+		let operationId: string | undefined;
+		let documentCount = 0;
+		try {
+			const operation = await this.dependencies.registry.beginRebuild(target);
+			operationId = operation.operationId;
+			const active = await this.dependencies.registry.listManagedActiveVersions();
+			documentCount = active.length;
+			const previousProfile = await readCorpusProfile(this.dependencies.layout);
+			for (const version of active) {
+				assertHash(
+					await this.dependencies.sources.readFinal(version.documentId, version.versionId),
+					version.contentHash,
+				);
+			}
+			await this.dependencies.index.resetForConfirmedRebuild(target);
+			const verified = [] as {
+				versionId: ReadyDocumentVersion["versionId"];
+				expected: readonly ExpectedChunkIdentity[];
+				actualChunkCount: number;
+			}[];
+			for (const version of active) {
+				const bytes = await this.dependencies.sources.readFinal(version.documentId, version.versionId);
+				assertHash(bytes, version.contentHash);
+				const chunks = chunkMarkdownAtomicV2(normalizeText(bytes).text, version.versionId);
+				if (chunks.length === 0) throw new Error("Managed source produced no chunks.");
+				const expected = chunks.map((chunk) => ({
+					chunkId: chunk.chunkId,
+					rowId: `${version.versionId}_${chunk.chunkId}`,
+				}));
+				await this.dependencies.index.index(
+					await this.embedChunks(chunks, version, target.value),
+				);
+				const confirmation = await this.dependencies.index.verify(
+					version.versionId,
+					expected,
+					target,
+				);
+				if (
+					confirmation.versionId !== version.versionId ||
+					confirmation.expectedChunkCount !== expected.length ||
+					confirmation.actualChunkCount !== expected.length
+				) {
+					throw new Error("Rebuild index verification failed.");
+				}
+				verified.push({ versionId: version.versionId, expected, actualChunkCount: expected.length });
+			}
+			await replaceCorpusProfileForConfirmedRebuild(
+				this.dependencies.layout,
+				previousProfile,
+				target,
+			);
+			await this.dependencies.registry.completeRebuild(operationId, verified, target);
+			const [profile, registry, index] = await Promise.all([
+				readCorpusProfile(this.dependencies.layout),
+				this.dependencies.registry.readFingerprint(),
+				this.dependencies.index.readFingerprint(),
+			]);
+			if (
+				profile.value !== target.value ||
+				registry.value !== target.value ||
+				index.value !== target.value ||
+				(await this.dependencies.health.status()).health !== "ready"
+			) {
+				throw new Error("Rebuild did not become ready.");
+			}
+			return { outcome: "rebuilt", documentCount, errors: [] };
+		} catch {
+			if (operationId !== undefined) {
+				try {
+					await this.dependencies.registry.failRebuild(operationId, rebuildError());
+				} catch {
+					// The stored operation remains the durable search and import fence.
+				}
+			}
+			return { outcome: "failed", documentCount, errors: [rebuildError()] };
+		}
+	}
+
+	private async embedChunks(
+		chunks: readonly ChunkDraft[],
+		version: ReadyDocumentVersion,
+		fingerprint: string,
+	): Promise<readonly IndexedChunk[]> {
+		const indexed: IndexedChunk[] = [];
+		for (let start = 0; start < chunks.length; start += 32) {
+			const batch = chunks.slice(start, start + 32);
+			const vectors = await this.dependencies.embeddings.embed(batch.map((chunk) => chunk.text));
+			if (vectors.length !== batch.length) throw new Error("Embedding count mismatch.");
+			for (let offset = 0; offset < batch.length; offset += 1) {
+				const chunk = batch[offset];
+				const vector = vectors[offset];
+				if (chunk === undefined || vector === undefined) throw new Error("Embedding is missing.");
+				indexed.push({
+					rowId: `${version.versionId}_${chunk.chunkId}`,
+					documentId: version.documentId,
+					versionId: version.versionId,
+					chunkId: chunk.chunkId,
+					text: chunk.text,
+					vector,
+					headingPath: chunk.headingPath,
+					characterStart: chunk.characterStart,
+					characterEnd: chunk.characterEnd,
+					lineStart: chunk.lineStart,
+					lineEnd: chunk.lineEnd,
+					contentHash: version.contentHash,
+					chunkingVersion: chunk.chunkingVersion,
+					indexFingerprint: fingerprint,
+				});
+			}
+		}
+		return indexed;
+	}
+}

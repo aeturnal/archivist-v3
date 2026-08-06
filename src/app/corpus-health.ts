@@ -94,6 +94,14 @@ export class CorpusHealthService implements CorpusHealthServiceLike {
 			);
 		}
 
+		if (operation.value?.state === "running") {
+			return this.report(
+				"blocked",
+				counts.value.incompleteVersionCount,
+				counts.value.pendingCleanupCount,
+				["ARCHIVIST_REBUILD_IN_PROGRESS"],
+			);
+		}
 		const agreement = classifyFingerprintAgreement({
 			profile: profile.value,
 			registry: registry.value,
@@ -120,9 +128,7 @@ export class CorpusHealthService implements CorpusHealthServiceLike {
 			);
 		}
 		if (operation.value !== undefined) {
-			const code = operation.value.state === "running"
-				? "ARCHIVIST_REBUILD_IN_PROGRESS"
-				: failedCode(operation.value.stableErrorCode) ?? "ARCHIVIST_REBUILD_FAILED";
+			const code = failedCode(operation.value.stableErrorCode) ?? "ARCHIVIST_REBUILD_FAILED";
 			return this.report("blocked", counts.value.incompleteVersionCount, counts.value.pendingCleanupCount, [code]);
 		}
 		const codes: CorpusStatusCode[] = [];
