@@ -259,7 +259,6 @@ export async function createArchivistContainer(
 			throw error;
 		}
 	}
-	const fingerprint = profileFingerprint ?? currentFingerprint;
 	let registry: SqliteCorpusRegistry | undefined;
 	let index: LanceChunkIndex | undefined;
 	try {
@@ -290,7 +289,7 @@ export async function createArchivistContainer(
 			sources,
 			embeddings,
 			index,
-			fingerprint,
+			fingerprint: currentFingerprint,
 			health,
 			cleanup,
 		});
@@ -303,7 +302,7 @@ export async function createArchivistContainer(
 			health,
 			evidence,
 			traces,
-			fingerprint,
+			fingerprint: currentFingerprint,
 			rebuildGate,
 		});
 		const answers = new AnswerPublicationService({ evidence, traces });
@@ -320,7 +319,7 @@ export async function createArchivistContainer(
 			evidence,
 			answers,
 			traces,
-			fingerprint,
+			currentFingerprint,
 			embeddings,
 			options.embeddingProvider !== undefined,
 		);

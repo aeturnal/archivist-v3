@@ -25,6 +25,7 @@ import { LanceChunkIndex } from "../../src/storage/lance-index.js";
 import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
 import {
 	makeLayer2Container,
+	makeLegacyLayer1Container,
 	makeOfflineContainer,
 	temporaryDirectory,
 	temporaryLayout,
@@ -150,6 +151,34 @@ it("opens a valid v1 corpus but blocks imports pending a rebuild", async () => {
 			}],
 		});
 	await app.dispose();
+});
+
+it("uses the rebuilt Layer 2 state without restarting a legacy container", async () => {
+	const app = await makeLegacyLayer1Container();
+	await app.seedLegacyActive("legacy.md", "# Legacy\nRebuilt evidence remains searchable.");
+
+	expect(await app.corpus.rebuild({ confirmed: true })).toMatchObject({
+		outcome: "rebuilt",
+		documentCount: 1,
+	});
+	const search = await app.search.search("What evidence remains searchable?");
+	const imported = await app.imports.import({
+		paths: [await writeFixture(app.layout.home, "new.md", "# New\nNew evidence imports.")],
+		confirmReplacement: false,
+	});
+	const health = await app.check();
+
+	expect(search).toMatchObject({
+		kind: "success",
+		results: [expect.objectContaining({ text: "# Legacy\nRebuilt evidence remains searchable." })],
+	});
+	expect(imported).toEqual({
+		items: [{ normalizedName: "new.md", outcome: "imported" }],
+	});
+	expect(health).toMatchObject({
+		index: "ready",
+		fingerprint: createLayer2Fingerprint().value,
+	});
 });
 
 it("reports only lean ready health fields", async () => {
