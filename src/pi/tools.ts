@@ -9,6 +9,8 @@ import {
 import {
 	EvidenceReadRequestSchema,
 	ImportRequestSchema,
+	RebuildRequestSchema,
+	RemovalRequestSchema,
 	SearchRequestSchema,
 	type QueryRunId,
 	type QueryTraceStatus,
@@ -53,6 +55,16 @@ const PUBLIC_TOOL_CODES = new Set([
 	"ARCHIVIST_QUERY_RUN_UNKNOWN",
 	"ARCHIVIST_EVIDENCE_UNKNOWN",
 	"ARCHIVIST_EVIDENCE_RUN_MISMATCH",
+	"ARCHIVIST_REBUILD_REQUIRED",
+	"ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+	"ARCHIVIST_CORPUS_RECOVERING",
+	"ARCHIVIST_REBUILD_IN_PROGRESS",
+	"ARCHIVIST_REBUILD_INTERRUPTED",
+	"ARCHIVIST_REBUILD_FAILED",
+	"ARCHIVIST_REMOVAL_FAILED",
+	"ARCHIVIST_CLEANUP_FAILED",
+	"ARCHIVIST_RECOVERY_PENDING",
+	"ARCHIVIST_CLEANUP_PENDING",
 ]);
 
 function publicCode(value: unknown): string {
@@ -61,11 +73,11 @@ function publicCode(value: unknown): string {
 		: "ARCHIVIST_TOOL_FAILED";
 }
 
-function error(code: string) {
+function error(code: string, terminate = false) {
 	return result("The Archivist request could not be completed.", {
 		kind: "error" as const,
 		code: publicCode(code),
-	});
+	}, terminate);
 }
 
 function renderEvidence(evidence: {
@@ -357,11 +369,72 @@ export function createArchivistTools(
 				if (stopped !== undefined) return stopped;
 				if (!Value.Check(EmptySchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
 				try {
-					const health = await container.check();
+					const status = await container.corpus.status();
 					const stoppedAfterCall = cancelled(signal);
 					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
-					return result("Corpus status retrieved.", { kind: "status" as const, embeddingProvider: health.embeddingProvider, embeddingModel: health.embeddingModel, registry: health.registry, index: health.index, credential: health.credential });
+					return result("Corpus status retrieved.", {
+						kind: "status" as const,
+						health: status.health,
+						incompleteVersionCount: status.incompleteVersionCount,
+						pendingCleanupCount: status.pendingCleanupCount,
+						codes: status.codes.map(publicCode),
+					});
 				} catch (cause) {
+					return cancelled(signal) ?? error(stableCode(cause));
+				}
+			},
+		}),
+		defineTool<typeof RemovalRequestSchema, ToolDetails>({
+			name: "remove_documents",
+			label: "Remove documents",
+			description: "Preview or confirm removal of logical corpus documents.",
+			parameters: RemovalRequestSchema,
+			async execute(_toolCallId, params, signal) {
+				const stopped = cancelled(signal);
+				if (stopped !== undefined) return stopped;
+				if (!Value.Check(RemovalRequestSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
+				try {
+					const report = await container.corpus.remove(params);
+					if (!params.confirmed) {
+						const stoppedAfterPreview = cancelled(signal);
+						if (stoppedAfterPreview !== undefined) return stoppedAfterPreview;
+					}
+					return result(`Document removal ${report.outcome}: ${report.documentCount} document(s).`, {
+						kind: "removal" as const,
+						outcome: report.outcome,
+						documentCount: report.documentCount,
+						displayNames: report.displayNames,
+						codes: report.errors.map((item) => publicCode(item.code)),
+					}, params.confirmed);
+				} catch (cause) {
+					if (params.confirmed) return error(stableCode(cause), true);
+					return cancelled(signal) ?? error(stableCode(cause));
+				}
+			},
+		}),
+		defineTool<typeof RebuildRequestSchema, ToolDetails>({
+			name: "rebuild_corpus",
+			label: "Rebuild corpus",
+			description: "Preview or confirm a corpus rebuild from managed sources.",
+			parameters: RebuildRequestSchema,
+			async execute(_toolCallId, params, signal) {
+				const stopped = cancelled(signal);
+				if (stopped !== undefined) return stopped;
+				if (!Value.Check(RebuildRequestSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
+				try {
+					const report = await container.corpus.rebuild(params);
+					if (!params.confirmed) {
+						const stoppedAfterPreview = cancelled(signal);
+						if (stoppedAfterPreview !== undefined) return stoppedAfterPreview;
+					}
+					return result(`Corpus rebuild ${report.outcome}: ${report.documentCount} document(s).`, {
+						kind: "rebuild" as const,
+						outcome: report.outcome,
+						documentCount: report.documentCount,
+						codes: report.errors.map((item) => publicCode(item.code)),
+					}, params.confirmed);
+				} catch (cause) {
+					if (params.confirmed) return error(stableCode(cause), true);
 					return cancelled(signal) ?? error(stableCode(cause));
 				}
 			},

@@ -20,6 +20,8 @@ const toolNames = [
 	"search_corpus",
 	"read_evidence",
 	"corpus_status",
+	"remove_documents",
+	"rebuild_corpus",
 ];
 
 it.each([
@@ -97,7 +99,7 @@ it("does not load resources configured in isolated global settings", async () =>
 	expect(loader.getThemes().themes).toEqual([]);
 });
 
-it("contains the ten-tool closed-world policy", async () => {
+it("contains the twelve-tool closed-world policy", async () => {
 	const loader = await createArchivistResourceLoader(policyPath);
 	const policy = loader.getAgentsFiles().agentsFiles[0]!.content;
 

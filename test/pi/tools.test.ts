@@ -2,7 +2,6 @@ import { expect, it, vi } from "vitest";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import { SearchTurnGate } from "../../src/pi/search-turn-gate.js";
 import { createArchivistTools } from "../../src/pi/tools.js";
-import type { HealthReport } from "../../src/app/container.js";
 import type { TrustedIssuedEvidence } from "../../src/evidence/run-store.js";
 import type { SearchResponse } from "../../src/retrieval/search-service.js";
 import {
@@ -32,19 +31,24 @@ class DeferredFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
 	}
 }
 
-it("exposes exactly six active archivist tools", async () => {
+const corpusToolNames = [
+	"ingest_documents",
+	"list_documents",
+	"inspect_document",
+	"search_corpus",
+	"read_evidence",
+	"corpus_status",
+	"remove_documents",
+	"rebuild_corpus",
+] as const;
+
+it("exposes exactly eight custom corpus tools", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
 	const tools = createArchivistTools(app);
-	expect(tools.map((tool) => tool.name)).toEqual([
-		"ingest_documents",
-		"list_documents",
-		"inspect_document",
-		"search_corpus",
-		"read_evidence",
-		"corpus_status",
-	]);
+	expect(tools.map((tool) => tool.name)).toEqual(corpusToolNames);
+	expect(tools.map((tool) => tool.name)).not.toContain("submit_grounded_answer");
 	expect(tools.every((tool) => !("isTerminal" in tool))).toBe(true);
 });
 
@@ -53,13 +57,15 @@ it("validates every schema before calling a service", async () => {
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
 	const tools = createArchivistTools(app);
-	const calls = { imports: 0, list: 0, inspect: 0, search: 0, read: 0, check: 0 };
+	const calls = { imports: 0, list: 0, inspect: 0, search: 0, read: 0, status: 0, remove: 0, rebuild: 0 };
 	app.imports.import = async () => (calls.imports += 1, { items: [] });
 	app.registry.listActive = async () => (calls.list += 1, []);
 	app.registry.inspect = async () => (calls.inspect += 1, undefined);
 	app.search.search = async () => (calls.search += 1, { kind: "success", queryRunId: "run_test", results: [] });
 	app.evidence.read = async () => (calls.read += 1, {} as never);
-	app.check = async () => (calls.check += 1, {} as never);
+	app.corpus.status = async () => (calls.status += 1, {} as never);
+	app.corpus.remove = async () => (calls.remove += 1, {} as never);
+	app.corpus.rebuild = async () => (calls.rebuild += 1, {} as never);
 
 	for (const [name, input] of [
 		["ingest_documents", { paths: [], confirmReplacement: false }],
@@ -68,11 +74,13 @@ it("validates every schema before calling a service", async () => {
 		["search_corpus", { question: "", extra: true }],
 		["read_evidence", { queryRunId: "", evidenceId: "x", extra: true }],
 		["corpus_status", { extra: true }],
+		["remove_documents", { documentIds: [], confirmed: false }],
+		["rebuild_corpus", { confirmed: false, extra: true }],
 	] as const) {
 		const result = await executeTool(tools, name, input);
 		expect(result.details).toEqual({ kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" });
 	}
-	expect(calls).toEqual({ imports: 0, list: 0, inspect: 0, search: 0, read: 0, check: 0 });
+	expect(calls).toEqual({ imports: 0, list: 0, inspect: 0, search: 0, read: 0, status: 0, remove: 0, rebuild: 0 });
 });
 
 it("returns only logical metadata, complete issued evidence, and redacted errors", async () => {
@@ -145,10 +153,12 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	expect(read.details).toMatchObject({ kind: "evidence", evidence: search.evidence[0] });
 
 	const status = await executeTool(tools, "corpus_status", {});
-	expect(status.details).toMatchObject({
+	expect(status.details).toEqual({
 		kind: "status",
-		registry: "ready",
-		index: "ready",
+		health: "ready",
+		incompleteVersionCount: 0,
+		pendingCleanupCount: 0,
+		codes: [],
 	});
 	expect(JSON.stringify(status)).not.toContain(app.layout.home);
 	expect(JSON.stringify(status)).not.toContain("fingerprint");
@@ -156,6 +166,147 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	const missing = await executeTool(tools, "read_evidence", { queryRunId: "run_missing", evidenceId: "ev_missing" });
 	expect(missing.details).toEqual({ kind: "error", code: "ARCHIVIST_QUERY_RUN_UNKNOWN" });
 	expect(JSON.stringify(missing)).not.toContain("run_missing");
+});
+
+it("renders lean status and requires explicit administration confirmation", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const source = await writeFixture(app.layout.home, "guide.md", "# Guide\ntext");
+	await app.imports.import({ paths: [source], confirmReplacement: false });
+	const active = (await app.registry.listActive())[0];
+	if (active === undefined) throw new Error("Expected an active document.");
+	const tools = createArchivistTools(app);
+
+	const status = await executeTool(tools, "corpus_status", {});
+	expect(status.details).toEqual({
+		kind: "status",
+		health: "ready",
+		incompleteVersionCount: 0,
+		pendingCleanupCount: 0,
+		codes: [],
+	});
+	const preview = await executeTool(tools, "remove_documents", {
+		documentIds: [active.documentId],
+		confirmed: false,
+	});
+	expect(preview).toMatchObject({
+		details: {
+			kind: "removal",
+			outcome: "confirmation_required",
+			documentCount: 1,
+			displayNames: ["guide.md"],
+			codes: [],
+		},
+	});
+	expect(preview).not.toHaveProperty("terminate");
+	expect(await app.registry.getActive(active.documentId)).toBeDefined();
+	const rebuildPreview = await executeTool(tools, "rebuild_corpus", { confirmed: false });
+	expect(rebuildPreview).toMatchObject({
+		details: { kind: "rebuild", outcome: "confirmation_required", documentCount: 1, codes: [] },
+	});
+	expect(rebuildPreview).not.toHaveProperty("terminate");
+
+	const removed = await executeTool(tools, "remove_documents", {
+		documentIds: [active.documentId],
+		confirmed: true,
+	});
+	expect(removed).toMatchObject({
+		details: { kind: "removal", outcome: "removed", documentCount: 1, codes: [] },
+		terminate: true,
+	});
+});
+
+it("renders redacted administration reports and makes confirmed failures terminal", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	app.corpus.remove = async () => ({
+		outcome: "failed",
+		documentCount: 0,
+		displayNames: [],
+		errors: [{ code: "ARCHIVIST_REMOVAL_FAILED", message: "private exception at secret/path" }],
+	});
+	app.corpus.rebuild = async () => ({
+		outcome: "failed",
+		documentCount: 0,
+		errors: [{ code: "ARCHIVIST_PRIVATE_FAILURE", message: "private exception at secret/path" }],
+	});
+
+	const removal = await executeTool(tools, "remove_documents", {
+		documentIds: ["doc_fixture"],
+		confirmed: true,
+	});
+	const rebuild = await executeTool(tools, "rebuild_corpus", { confirmed: true });
+
+	expect(removal).toMatchObject({
+		details: { kind: "removal", outcome: "failed", codes: ["ARCHIVIST_REMOVAL_FAILED"] },
+		terminate: true,
+	});
+	expect(rebuild).toMatchObject({
+		details: { kind: "rebuild", outcome: "failed", codes: ["ARCHIVIST_TOOL_FAILED"] },
+		terminate: true,
+	});
+	expect(JSON.stringify([removal, rebuild])).not.toMatch(/private exception|secret\/path|ARCHIVIST_PRIVATE_FAILURE/);
+
+	app.corpus.remove = async () => {
+		throw { code: "ARCHIVIST_REMOVAL_FAILED", message: "private exception at secret/path" };
+	};
+	app.corpus.rebuild = async () => {
+		throw { code: "ARCHIVIST_PRIVATE_FAILURE", message: "private exception at secret/path" };
+	};
+	const removalError = await executeTool(tools, "remove_documents", {
+		documentIds: ["doc_fixture"], confirmed: true,
+	});
+	const rebuildError = await executeTool(tools, "rebuild_corpus", { confirmed: true });
+	expect(removalError).toMatchObject({
+		details: { kind: "error", code: "ARCHIVIST_REMOVAL_FAILED" }, terminate: true,
+	});
+	expect(rebuildError).toMatchObject({
+		details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED" }, terminate: true,
+	});
+	expect(JSON.stringify([removalError, rebuildError])).not.toMatch(/private exception|secret\/path|ARCHIVIST_PRIVATE_FAILURE/);
+});
+
+it("reports confirmed administration outcomes after cancellation begins during service work", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	const removalEntered = createDeferred<void>();
+	const rebuildEntered = createDeferred<void>();
+	const removalReport = createDeferred<{ outcome: "removed"; documentCount: number; displayNames: readonly string[]; errors: readonly [] }>();
+	const rebuildReport = createDeferred<{ outcome: "rebuilt"; documentCount: number; errors: readonly [] }>();
+	app.corpus.remove = async () => {
+		removalEntered.resolve();
+		return removalReport.promise;
+	};
+	app.corpus.rebuild = async () => {
+		rebuildEntered.resolve();
+		return rebuildReport.promise;
+	};
+
+	const removalController = new AbortController();
+	const removalPending = executeTool(tools, "remove_documents", {
+		documentIds: ["doc_fixture"], confirmed: true,
+	}, removalController.signal);
+	await removalEntered.promise;
+	removalController.abort();
+	removalReport.resolve({ outcome: "removed", documentCount: 1, displayNames: ["guide.md"], errors: [] });
+
+	const rebuildController = new AbortController();
+	const rebuildPending = executeTool(tools, "rebuild_corpus", { confirmed: true }, rebuildController.signal);
+	await rebuildEntered.promise;
+	rebuildController.abort();
+	rebuildReport.resolve({ outcome: "rebuilt", documentCount: 1, errors: [] });
+
+	await expect(removalPending).resolves.toMatchObject({
+		details: { kind: "removal", outcome: "removed" }, terminate: true,
+	});
+	await expect(rebuildPending).resolves.toMatchObject({
+		details: { kind: "rebuild", outcome: "rebuilt" }, terminate: true,
+	});
 });
 
 it("closes redacted retrieval failures with an error trace", async () => {
@@ -747,7 +898,7 @@ it("rejects pre-aborted calls for all tools without service access", async () =>
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
 	const tools = createArchivistTools(app);
-	const calls = { imports: 0, list: 0, inspect: 0, search: 0, read: 0, check: 0 };
+	const calls = { imports: 0, list: 0, inspect: 0, search: 0, read: 0, status: 0, remove: 0, rebuild: 0 };
 	app.imports.import = vi.fn(async () => (calls.imports += 1, { items: [] }));
 	app.registry.listActive = vi.fn(async () => (calls.list += 1, []));
 	app.registry.inspect = vi.fn(async () => (calls.inspect += 1, undefined));
@@ -769,21 +920,11 @@ it("rejects pre-aborted calls for all tools without service access", async () =>
 		lineStart: 1,
 		lineEnd: 1,
 	} satisfies TrustedIssuedEvidence;
-	const healthReport = {
-		home: "archivist-home",
-		embeddingProvider: "fake",
-		embeddingModel: "archivist-fake-v1",
-		registry: "ready",
-		index: "ready",
-		fingerprint: "fingerprint",
-		credential: "not_required",
-		embeddingCredential: "ready",
-		conversationalSelection: "ready",
-		conversationalCredential: "ready",
-	} satisfies HealthReport;
 	app.search.search = vi.fn(async () => (calls.search += 1, searchResponse));
 	app.evidence.read = vi.fn(async () => (calls.read += 1, trustedIssuedEvidence));
-	app.check = vi.fn(async () => (calls.check += 1, healthReport));
+	app.corpus.status = vi.fn(async () => (calls.status += 1, {} as never));
+	app.corpus.remove = vi.fn(async () => (calls.remove += 1, {} as never));
+	app.corpus.rebuild = vi.fn(async () => (calls.rebuild += 1, {} as never));
 
 	const controller = new AbortController();
 	controller.abort();
@@ -795,6 +936,8 @@ it("rejects pre-aborted calls for all tools without service access", async () =>
 		["search_corpus", { question: "fixture" }],
 		["read_evidence", { queryRunId: "run_fixture", evidenceId: "ev_fixture" }],
 		["corpus_status", {}],
+		["remove_documents", { documentIds: ["doc_fixture"], confirmed: true }],
+		["rebuild_corpus", { confirmed: true }],
 	] as const) {
 		const cancelled = await executeTool(tools, name, input, controller.signal);
 		expect(cancelled).toMatchObject({
@@ -802,5 +945,5 @@ it("rejects pre-aborted calls for all tools without service access", async () =>
 		});
 		expect(cancelled).not.toHaveProperty("terminate");
 	}
-	expect(calls).toEqual({ imports: 0, list: 0, inspect: 0, search: 0, read: 0, check: 0 });
+	expect(calls).toEqual({ imports: 0, list: 0, inspect: 0, search: 0, read: 0, status: 0, remove: 0, rebuild: 0 });
 });

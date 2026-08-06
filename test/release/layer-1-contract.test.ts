@@ -58,12 +58,17 @@ const omissions = [
 	"real-provider evaluations",
 ] as const;
 
-async function releaseText(): Promise<{ readonly readme: string; readonly layerOne: string }> {
-	const [readme, layerOne] = await Promise.all([
+async function releaseText(): Promise<{
+	readonly readme: string;
+	readonly layerOne: string;
+	readonly layerTwo: string;
+}> {
+	const [readme, layerOne, layerTwo] = await Promise.all([
 		readFile("README.md", "utf8"),
 		readFile("docs/layer-1.md", "utf8"),
+		readFile("docs/layer-2.md", "utf8"),
 	]);
-	return { readme, layerOne };
+	return { readme, layerOne, layerTwo };
 }
 
 it("documents the Layer 1 install, isolated runtime, and retrieval boundary", async () => {
@@ -112,9 +117,12 @@ it("documents the Layer 1 install, isolated runtime, and retrieval boundary", as
 	expect(readme).toContain("private managed copies");
 	expect(readme).toContain("bounded corpus evidence");
 	expect(readme).toContain("No general-knowledge fallback");
-	expect(readme).toContain("ten active tools total: four standard tools and six corpus tools");
+	expect(readme).toContain("twelve active tools total: four standard tools and eight corpus tools");
 	for (const document of [readme, layerOne]) expect(document).not.toContain("submit_grounded_answer");
 	expect(readme).toContain("docs/layer-1.md");
+	expect(readme).toContain("docs/layer-2.md");
+	expect(readme).toContain("valid v1");
+	expect(readme).toContain("confirmed rebuild");
 });
 
 it("documents exact Layer 1 limits, operations, recovery, and omissions", async () => {
@@ -169,7 +177,37 @@ it("documents exact Layer 1 limits, operations, recovery, and omissions", async 
 	expect(layerOne).toMatch(/ARCHIVIST_FINGERPRINT_MISMATCH[\s\S]*Stop indexing and searching[\s\S]*preserve the existing corpus state[\s\S]*compatible corpus or supported future recovery procedure/);
 });
 
-it("keeps the package contract limited to the built application and Layer 1 docs", async () => {
+it("documents the offline Layer 2 lifecycle and bounded administration contract", async () => {
+	const { layerTwo } = await releaseText();
+
+	for (const requirement of [
+		"npm test -- test/e2e/durable-ingestion.test.ts",
+		"npm run check",
+		"npm run e2e",
+		"offline",
+		"Layer 2 lifecycle demo",
+		"Layer 1 secure vertical slice",
+		"markdown-atomic-v2",
+		"1,800",
+		"overlap 0",
+		"ready",
+		"blocked",
+		"recovering",
+		"25-item",
+		"no provider spending during recovery",
+		"confirmed",
+		"old pointer",
+		"immediate cleanup",
+		"durable cleanup",
+		"interrupted rebuild",
+		"twelve tools",
+		"standard-tool host access",
+		"redaction",
+		"out of scope",
+	]) expect(layerTwo).toContain(requirement);
+});
+
+it("keeps the package contract limited to the built application and both layer docs", async () => {
 	const pkg = parseJson(await readFile("package.json", "utf8")) as {
 		readonly bin?: Record<string, string>;
 		readonly files?: readonly string[];
@@ -180,6 +218,7 @@ it("keeps the package contract limited to the built application and Layer 1 docs
 		"resources",
 		"README.md",
 		"docs/layer-1.md",
+		"docs/layer-2.md",
 	]));
 });
 
@@ -221,13 +260,14 @@ it("packs only the release runtime allowlist without creating a tarball", async 
 		"package.json",
 		"README.md",
 		"docs/layer-1.md",
+		"docs/layer-2.md",
 		"dist/bin/archivist.js",
 		"resources/main-agent/AGENTS.md",
 	]));
 	for (const path of paths) {
 		expect(
 		path === "package.json" || path === "README.md" || path === "docs/layer-1.md" ||
-			path.startsWith("dist/") || path.startsWith("resources/"),
+			path === "docs/layer-2.md" || path.startsWith("dist/") || path.startsWith("resources/"),
 		).toBe(true);
 		expect(path).not.toMatch(/(^|\/)(src|test|\.pi|\.superpowers)(\/|$)/);
 		expect(path).not.toMatch(/(^|\/)(auth|settings|session|data|secret)[^/]*/i);

@@ -1,0 +1,31 @@
+# Layer 2 durable ingestion
+
+Layer 2 adds durable corpus lifecycle management while keeping Layer 1 retrieval behavior unchanged.
+
+## Offline verification
+
+All of these commands run offline:
+
+```bash
+npm test -- test/e2e/durable-ingestion.test.ts
+npm run check
+npm run e2e
+```
+
+The first command is the Layer 2 lifecycle demo. `npm run e2e` intentionally remains the Layer 1 secure vertical slice.
+
+## Durable corpus rules
+
+- New content uses `markdown-atomic-v2`: target chunks are 1,800 characters with overlap 0. Headings are retained, fenced code and tables are atomic, oversized atomic blocks remain whole, and normalization, identifiers, and coordinates are deterministic.
+- Corpus health is `ready`, `blocked`, or `recovering`. Stable blocked codes include `ARCHIVIST_REBUILD_REQUIRED`, `ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN`, `ARCHIVIST_REBUILD_IN_PROGRESS`, `ARCHIVIST_REBUILD_INTERRUPTED`, and `ARCHIVIST_REBUILD_FAILED`; recovery and cleanup are reported with stable pending codes.
+- Startup processes at most one 25-item bound independently for incomplete versions and cleanup records. There is no provider spending during recovery; it only verifies or finalizes safe local work.
+- A valid v1 corpus opens blocked. Import and search remain unavailable until a user gives confirmed rebuild approval from managed sources. An interrupted rebuild or failed rebuild requires fresh confirmation after restart.
+- Replacement keeps the old pointer searchable until the replacement has been verified and activated. An immediate cleanup run occurs where possible and durable cleanup remains when it must continue later.
+
+## Tools and boundaries
+
+Archivist exposes twelve tools: four standard tools (`read`, `bash`, `edit`, `write`) and eight corpus tools. `remove_documents` and `rebuild_corpus` first return a nonterminal confirmation preview. Confirmed removal or rebuild ends the turn with its real report, including a handled failure, even when cancellation arrives after work starts.
+
+The standard-tool host access is available in the launch directory. Corpus answers remain closed-world: only issued evidence is usable. Tool contracts use redaction and never expose storage paths, hashes, vectors, or private failures.
+
+Later query features, including expansion, reranking, synthesis, and durable answer history, are out of scope for Layer 2. No new CLI command is added.

@@ -13,7 +13,8 @@
     "dist",
     "resources",
     "README.md",
-    "docs/layer-1.md"
+    "docs/layer-1.md",
+    "docs/layer-2.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-resources.mjs",

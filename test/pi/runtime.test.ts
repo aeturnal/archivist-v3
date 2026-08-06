@@ -49,6 +49,8 @@ const toolNames = [
 	"search_corpus",
 	"read_evidence",
 	"corpus_status",
+	"remove_documents",
+	"rebuild_corpus",
 ];
 const expectedToolNames = [...standardToolNames, ...toolNames];
 
@@ -278,7 +280,7 @@ it("isolates Pi managers and resources while using the launch directory and Arch
 	try {
 		const sessionOptions = vi.mocked(createAgentSessionFromServices).mock.calls[0]?.[0];
 		expect(sessionOptions?.tools).toEqual(expectedToolNames);
-		expect(sessionOptions?.tools).toHaveLength(10);
+		expect(sessionOptions?.tools).toHaveLength(12);
 		expect(sessionOptions?.tools).not.toContain("submit_grounded_answer");
 		expect(modelCreates).toEqual([expect.objectContaining({
 			credentials: expect.any(Object),
@@ -300,7 +302,7 @@ it("isolates Pi managers and resources while using the launch directory and Arch
 		expect(runtime.session.getActiveToolNames()).toEqual(
 			expect.arrayContaining(expectedToolNames),
 		);
-		expect(runtime.session.getActiveToolNames()).toHaveLength(10);
+		expect(runtime.session.getActiveToolNames()).toHaveLength(12);
 		expect(runtime.session.agent.state.tools.map((tool) => tool.name)).toEqual(
 			expect.arrayContaining(expectedToolNames),
 		);
@@ -335,7 +337,7 @@ it("keeps new, resumed, and forked sessions in the launch directory and private 
 			expect(runtime.session.getActiveToolNames()).toEqual(
 				expect.arrayContaining(expectedToolNames),
 			);
-			expect(runtime.session.getActiveToolNames()).toHaveLength(10);
+			expect(runtime.session.getActiveToolNames()).toHaveLength(12);
 		};
 		const initialSession = expectPrivateLaunchSession();
 		expectEnabledTools();
@@ -357,7 +359,7 @@ it("keeps new, resumed, and forked sessions in the launch directory and private 
 	}
 });
 
-it("starts without configuration with the bundled policy and all ten tools", async () => {
+it("starts without configuration with the bundled policy and all twelve tools", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
@@ -370,7 +372,7 @@ it("starts without configuration with the bundled policy and all ten tools", asy
 		expect(runtime.session.getActiveToolNames()).toEqual(
 			expect.arrayContaining(expectedToolNames),
 		);
-		expect(runtime.session.getActiveToolNames()).toHaveLength(10);
+		expect(runtime.session.getActiveToolNames()).toHaveLength(12);
 		expect(runtime.session.agent.state.tools.map((tool) => tool.name)).toEqual(
 			expect.arrayContaining(expectedToolNames),
 		);
