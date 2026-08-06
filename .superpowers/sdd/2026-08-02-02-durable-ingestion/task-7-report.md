@@ -128,3 +128,7 @@ Result: exit `0`; `tsc -p tsconfig.json --noEmit` completed with no diagnostics.
 ### Scope
 
 This re-review fix only makes public health failure lookup prototype-safe, adds focused caught-code regressions, and appends this evidence. It adds no dependencies and does not change health evaluation, evidence issuance, or trace rendering.
+
+## Diagnostic Note: Stale Registry Recovery Tests
+
+`test/storage/registry.test.ts` still called the removed `registry.recover()` API. Recovery is owned by `RecoveryService`; the pending-to-copied lifecycle behavior remains covered by the registry transition matrix, so the two obsolete assertions were removed without production changes.

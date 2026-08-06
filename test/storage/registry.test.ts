@@ -100,7 +100,7 @@ async function captureRejection(promise: Promise<unknown>): Promise<unknown> {
 	throw new Error("Expected the operation to reject.");
 }
 
-it("returns only an activated ready version and performs no Layer-1 recovery mutation", async () => {
+it("activates an indexed version and exposes it through active listing", async () => {
 	const layout = await temporaryLayout();
 	const registry = await openRegistry(layout.registryPath, layout.fingerprint);
 	await registry.createPending({
@@ -121,11 +121,6 @@ it("returns only an activated ready version and performs no Layer-1 recovery mut
 	expect(await registry.listActive()).toEqual([]);
 	await registry.activateReady("ver_a");
 	expect((await registry.listActive())[0]?.activeVersionId).toBe("ver_a");
-	expect(await registry.recover()).toEqual({
-		resumed: [],
-		failed: [],
-		cleanupRequired: [],
-	});
 });
 
 it.skipIf(process.platform === "win32")(
@@ -484,22 +479,6 @@ it("opens an existing valid registry with a different initial fingerprint", asyn
 		createLayer2Fingerprint(),
 	);
 	expect(await reopened.readFingerprint()).toEqual(layout.fingerprint);
-});
-
-it("leaves pending lifecycle state unchanged during Layer-1 recovery", async () => {
-	const layout = await temporaryLayout();
-	const registry = await openRegistry(layout.registryPath, layout.fingerprint);
-	const input = versionInput("recover", layout.fingerprint);
-	await registry.createPending(input);
-
-	expect(await registry.recover()).toEqual({
-		resumed: [],
-		failed: [],
-		cleanupRequired: [],
-	});
-	await expect(registry.markState(input.versionId, "copied")).resolves.toBe(
-		undefined,
-	);
 });
 
 it("rolls back createPending and sanitizes SQLite errors", async () => {
