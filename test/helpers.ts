@@ -313,6 +313,33 @@ export async function seedReadyVersion(
 	return "ready" in activated ? activated.ready : activated;
 }
 
+export class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
+	calls = 0;
+
+	override async embed(texts: readonly string[]): Promise<Float32Array[]> {
+		this.calls += 1;
+		return super.embed(texts);
+	}
+}
+
+export async function makeLegacyLayer1Container(options: {
+	readonly embeddings?: EmbeddingProvider;
+} = {}): Promise<ArchivistContainer> {
+	const layout = await temporaryLayout();
+	const fingerprint = createLayer1Fingerprint();
+	await ensureCorpusProfile(layout, fingerprint);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
+	registry.close();
+	index.close();
+	const app = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: options.embeddings ?? new DeterministicFakeEmbeddingProvider(),
+	});
+	onTestFinished(() => app.dispose());
+	return app;
+}
+
 export async function makeOfflineContainer(options: {
 	readonly embeddings?: EmbeddingProvider;
 } = {}): Promise<ArchivistContainer> {
@@ -415,6 +442,7 @@ export async function makeLayer2Container(options: {
 		registry,
 		embeddings,
 		index,
+		health,
 		evidence,
 		traces,
 		fingerprint: layout.fingerprint,
@@ -456,6 +484,7 @@ export async function makeOfflineSearchService(): Promise<OfflineSearchService> 
 		registry: app.registry,
 		embeddings: app.embeddings,
 		index: app.index,
+		health: app.health,
 		evidence,
 		traces,
 		fingerprint: app.layout.fingerprint,

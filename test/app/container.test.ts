@@ -24,6 +24,7 @@ import { RECOVERY_ITEM_LIMIT } from "../../src/documents/recovery-service.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
 import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
 import {
+	makeLayer2Container,
 	makeOfflineContainer,
 	temporaryDirectory,
 	temporaryLayout,
@@ -124,12 +125,19 @@ it("opens a valid v1 corpus but blocks imports pending a rebuild", async () => {
 	});
 	const source = await writeFixture(layout.home, "guide.md", "# Guide\nlegacy");
 
-	expect(await app.health.status()).toEqual({
+	const status = await app.health.status();
+	expect(status).toEqual({
 		health: "blocked",
 		incompleteVersionCount: 0,
 		pendingCleanupCount: 0,
 		codes: ["ARCHIVIST_REBUILD_REQUIRED"],
 	});
+	expect(Object.keys(status).sort()).toEqual([
+		"codes",
+		"health",
+		"incompleteVersionCount",
+		"pendingCleanupCount",
+	]);
 	expect(await app.imports.import({ paths: [source], confirmReplacement: false }))
 		.toEqual({
 			items: [{
@@ -142,6 +150,111 @@ it("opens a valid v1 corpus but blocks imports pending a rebuild", async () => {
 			}],
 		});
 	await app.dispose();
+});
+
+it("reports only lean ready health fields", async () => {
+	const app = await makeOfflineContainer();
+	const status = await app.health.status();
+
+	expect(status).toEqual({
+		health: "ready",
+		incompleteVersionCount: 0,
+		pendingCleanupCount: 0,
+		codes: [],
+	});
+	expect(JSON.stringify(status)).not.toMatch(
+		/home|path|hash|fingerprint|match|mismatch|vector|id|exception/i,
+	);
+});
+
+it("adds interrupted rebuild status to legacy rebuild-required health", async () => {
+	const layout = await temporaryLayout();
+	const legacy = createLayer1Fingerprint();
+	await ensureCorpusProfile(layout, legacy);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, legacy);
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
+	const operation = await registry.beginRebuild(createLayer2Fingerprint());
+	await registry.failRebuild(operation.operationId, {
+		code: "ARCHIVIST_REBUILD_INTERRUPTED",
+		message: "interrupted",
+	});
+	registry.close();
+	index.close();
+	const app = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+	});
+
+	expect(await app.health.status()).toEqual({
+		health: "blocked",
+		incompleteVersionCount: 0,
+		pendingCleanupCount: 0,
+		codes: ["ARCHIVIST_REBUILD_REQUIRED", "ARCHIVIST_REBUILD_INTERRUPTED"],
+	});
+	await app.dispose();
+});
+
+it("reports running and failed rebuild health states without internal details", async () => {
+	const running = await makeLayer2Container();
+	await running.registry.beginRebuild(createLayer2Fingerprint());
+	expect(await running.health.status()).toEqual({
+		health: "blocked",
+		incompleteVersionCount: 0,
+		pendingCleanupCount: 0,
+		codes: ["ARCHIVIST_REBUILD_IN_PROGRESS"],
+	});
+
+	const failed = await makeLayer2Container();
+	const operation = await failed.registry.beginRebuild(createLayer2Fingerprint());
+	await failed.registry.failRebuild(operation.operationId, {
+		code: "ARCHIVIST_REBUILD_FAILED",
+		message: "private rebuild failure",
+	});
+	const status = await failed.health.status();
+	expect(status).toEqual({
+		health: "blocked",
+		incompleteVersionCount: 0,
+		pendingCleanupCount: 0,
+		codes: ["ARCHIVIST_REBUILD_FAILED"],
+	});
+	expect(JSON.stringify(status)).not.toContain("private rebuild failure");
+});
+
+it("combines recovery and cleanup counts into lean recovering health", async () => {
+	const app = await makeLayer2Container();
+	await app.registry.createPending({
+		documentId: "doc_incomplete_health",
+		versionId: "ver_incomplete_health",
+		normalizedName: "incomplete-health.md",
+		displayName: "incomplete-health.md",
+		contentHash: "private-incomplete-hash",
+		mediaType: "text/markdown",
+		expectedChunkCount: 1,
+		indexFingerprint: app.layout.fingerprint.value,
+	});
+	const cleanup = await app.registry.createPending({
+		documentId: "doc_cleanup_health",
+		versionId: "ver_cleanup_health",
+		normalizedName: "cleanup-health.md",
+		displayName: "cleanup-health.md",
+		contentHash: "private-cleanup-hash",
+		mediaType: "text/markdown",
+		expectedChunkCount: 1,
+		indexFingerprint: app.layout.fingerprint.value,
+	});
+	await app.registry.failAndScheduleCleanup(cleanup.versionId, {
+		code: "ARCHIVIST_RECOVERY_FAILED",
+		message: "private cleanup failure",
+	});
+
+	const status = await app.health.status();
+	expect(status).toEqual({
+		health: "recovering",
+		incompleteVersionCount: 1,
+		pendingCleanupCount: 1,
+		codes: ["ARCHIVIST_RECOVERY_PENDING", "ARCHIVIST_CLEANUP_PENDING"],
+	});
+	expect(JSON.stringify(status)).not.toMatch(/private|hash|id|exception/i);
 });
 
 it.each([

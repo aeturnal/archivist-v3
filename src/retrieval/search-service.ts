@@ -1,6 +1,8 @@
 import {
 	QUERY_LIMITS,
+	type CorpusHealthServiceLike,
 	type CorpusRegistry,
+	type CorpusStatusCode,
 	type DocumentSummary,
 	type EmbeddingProvider,
 	type EvidenceId,
@@ -18,9 +20,10 @@ import {
 import type { ProcessTraceStore } from "../trace/trace.js";
 
 export interface SearchServiceDependencies {
-	readonly registry: Pick<CorpusRegistry, "listActive">;
+	readonly registry: Pick<CorpusRegistry, "getActiveByVersionIds" | "expectedChunks">;
 	readonly embeddings: EmbeddingProvider;
-	readonly index: Pick<VectorIndex, "assertFingerprint" | "search">;
+	readonly index: Pick<VectorIndex, "verify" | "search">;
+	readonly health: Pick<CorpusHealthServiceLike, "preflightSearch">;
 	readonly evidence: Pick<RunEvidenceStore, "begin" | "issue">;
 	readonly traces: Pick<ProcessTraceStore, "start" | "append">;
 	readonly fingerprint: IndexFingerprint;
@@ -62,6 +65,14 @@ const deadlineFailure: StableError = {
 	code: "ARCHIVIST_QUERY_DEADLINE_EXCEEDED",
 	message: "The query deadline has been exceeded.",
 };
+
+const publicHealthCodes = new Set<CorpusStatusCode>([
+	"ARCHIVIST_REBUILD_REQUIRED",
+	"ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+	"ARCHIVIST_REBUILD_IN_PROGRESS",
+	"ARCHIVIST_REBUILD_INTERRUPTED",
+	"ARCHIVIST_REBUILD_FAILED",
+]);
 
 function assertDeadline(budget: QueryRunBudget, nowMs: number): void {
 	if (nowMs > budget.deadlineMs) throw deadlineFailure;
@@ -141,26 +152,41 @@ function isDocumentSummary(value: unknown): value is DocumentSummary {
 	);
 }
 
-function activeDisplayNames(value: unknown): ReadonlyMap<string, string> {
+function activeDisplayNames(
+	value: unknown,
+	candidateIds: ReadonlySet<string>,
+): ReadonlyMap<string, string> {
 	if (!Array.isArray(value) || !value.every(isDocumentSummary)) {
 		throw retrievalFailure;
 	}
 	const names = new Map<string, string>();
 	for (const summary of value) {
-		if (names.has(summary.activeVersionId)) throw retrievalFailure;
+		if (!candidateIds.has(summary.activeVersionId) || names.has(summary.activeVersionId)) {
+			throw retrievalFailure;
+		}
 		names.set(summary.activeVersionId, summary.displayName);
 	}
 	return names;
 }
 
+function isStableError(value: unknown): value is StableError {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		"code" in value &&
+		typeof value.code === "string" &&
+		"message" in value &&
+		typeof value.message === "string"
+	);
+}
+
 function publicFailure(error: unknown): StableError {
+	if (isStableError(error) && error.code === deadlineFailure.code) return deadlineFailure;
 	if (
-		typeof error === "object" &&
-		error !== null &&
-		"code" in error &&
-		error.code === deadlineFailure.code
+		isStableError(error) &&
+		publicHealthCodes.has(error.code as CorpusStatusCode)
 	) {
-		return deadlineFailure;
+		return error;
 	}
 	return retrievalFailure;
 }
@@ -178,74 +204,74 @@ export class SearchService {
 		const run = this.dependencies.evidence.begin(question, Date.now());
 		const traceStartedAt = Date.now();
 		this.dependencies.traces.start(run.queryRunId, question);
-		let selected: readonly PreparedEvidence[] = [];
-
 		try {
 			const budget = this.#policy.permitSearch(run.budget, Date.now());
-			const vectors: unknown = await this.dependencies.embeddings.embed([question]);
+			await this.dependencies.health.preflightSearch();
+			assertDeadline(budget, Date.now());
 			const vector = assertQueryVector(
-				vectors,
+				await this.dependencies.embeddings.embed([question]),
 				this.dependencies.embeddings.dimensions,
 			);
-			assertDeadline(budget, Date.now());
-
-			await this.dependencies.index.assertFingerprint(this.dependencies.fingerprint);
-			assertDeadline(budget, Date.now());
-
-			const searchResult: unknown = await this.dependencies.index.search(
-				vector,
-				QUERY_LIMITS.candidates,
+			const hits = assertVectorHits(
+				await this.dependencies.index.search(vector, QUERY_LIMITS.candidates),
 			);
-			const hits = assertVectorHits(searchResult);
-			assertDeadline(budget, Date.now());
-
-			const activeResult: unknown = await this.dependencies.registry.listActive();
-			const active = activeDisplayNames(activeResult);
-			assertDeadline(budget, Date.now());
-
-			selected = hits
+			const candidateIds = [
+				...new Set(
+					hits.slice(0, QUERY_LIMITS.candidates).map((hit) => hit.versionId),
+				),
+			];
+			const active = activeDisplayNames(
+				await this.dependencies.registry.getActiveByVersionIds(candidateIds),
+				new Set(candidateIds),
+			);
+			for (const versionId of active.keys()) {
+				await this.dependencies.index.verify(
+					versionId,
+					await this.dependencies.registry.expectedChunks(versionId),
+					this.dependencies.fingerprint,
+				);
+			}
+			const selected: readonly PreparedEvidence[] = hits
 				.slice(0, QUERY_LIMITS.candidates)
 				.flatMap((hit) => {
 					const displayName = active.get(hit.versionId);
 					return displayName === undefined ? [] : [{ hit, displayName }];
 				})
 				.slice(0, QUERY_LIMITS.evidenceReads);
-
 			assertDeadline(budget, Date.now());
 			this.dependencies.traces.append(run.queryRunId, {
 				type: "search_completed",
 				elapsedMs: elapsedSince(traceStartedAt),
 				details: { evidenceCount: selected.length },
 			});
+			const results = selected.map(({ hit, displayName }): SearchResult => {
+				const issued = this.dependencies.evidence.issue(
+					run.queryRunId,
+					hit,
+					displayName,
+				);
+				return {
+					evidenceId: issued.evidenceId,
+					text: issued.text,
+					displayName: issued.displayName,
+					heading: issued.headingPath.join(" > "),
+				};
+			});
+			return { kind: "success", queryRunId: run.queryRunId, results };
 		} catch (error) {
-			const publicError = publicFailure(error);
+			const failure = publicFailure(error);
 			this.dependencies.traces.append(run.queryRunId, {
 				type: "search_failed",
 				elapsedMs: elapsedSince(traceStartedAt),
-				code: publicError.code,
+				code: failure.code,
 				details: {},
 			});
 			return {
 				kind: "retrieval_error",
 				queryRunId: run.queryRunId,
 				results: [],
-				error: publicError,
+				error: failure,
 			};
 		}
-
-		const results = selected.map(({ hit, displayName }): SearchResult => {
-			const issued = this.dependencies.evidence.issue(
-				run.queryRunId,
-				hit,
-				displayName,
-			);
-			return {
-				evidenceId: issued.evidenceId,
-				text: issued.text,
-				displayName: issued.displayName,
-				heading: issued.headingPath.join(" > "),
-			};
-		});
-		return { kind: "success", queryRunId: run.queryRunId, results };
 	}
 }

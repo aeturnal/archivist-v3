@@ -50,27 +50,15 @@ function statusError(code: CorpusStatusCode): StableError {
 	}
 }
 
-function isStableError(error: unknown): error is StableError {
-	return (
-		typeof error === "object" &&
-		error !== null &&
-		"code" in error &&
-		typeof error.code === "string" &&
-		"message" in error &&
-		typeof error.message === "string"
-	);
-}
-
 function failedResult<T>(result: PromiseSettledResult<T>): result is PromiseRejectedResult {
 	return result.status === "rejected";
 }
 
-function failedCode(error: unknown): CorpusStatusCode | undefined {
-	if (!isStableError(error)) return undefined;
-	switch (error.code) {
+function failedCode(code: unknown): CorpusStatusCode | undefined {
+	switch (code) {
 		case "ARCHIVIST_REBUILD_INTERRUPTED":
 		case "ARCHIVIST_REBUILD_FAILED":
-			return error.code;
+			return code;
 		default:
 			return undefined;
 	}
@@ -117,27 +105,35 @@ export class CorpusHealthService implements CorpusHealthServiceLike {
 			]);
 		}
 		if (agreement.kind === "legacy") {
-			return this.report("blocked", counts.value.incompleteVersionCount, counts.value.pendingCleanupCount, [
-				"ARCHIVIST_REBUILD_REQUIRED",
-			]);
+			const codes: CorpusStatusCode[] = ["ARCHIVIST_REBUILD_REQUIRED"];
+			if (
+				operation.value?.state === "failed" &&
+				failedCode(operation.value.stableErrorCode) === "ARCHIVIST_REBUILD_INTERRUPTED"
+			) {
+				codes.push("ARCHIVIST_REBUILD_INTERRUPTED");
+			}
+			return this.report(
+				"blocked",
+				counts.value.incompleteVersionCount,
+				counts.value.pendingCleanupCount,
+				codes,
+			);
 		}
 		if (operation.value !== undefined) {
 			const code = operation.value.state === "running"
 				? "ARCHIVIST_REBUILD_IN_PROGRESS"
-				: failedCode({ code: operation.value.stableErrorCode, message: "" }) ?? "ARCHIVIST_REBUILD_FAILED";
+				: failedCode(operation.value.stableErrorCode) ?? "ARCHIVIST_REBUILD_FAILED";
 			return this.report("blocked", counts.value.incompleteVersionCount, counts.value.pendingCleanupCount, [code]);
 		}
-		if (counts.value.incompleteVersionCount > 0) {
-			return this.report("recovering", counts.value.incompleteVersionCount, counts.value.pendingCleanupCount, [
-				"ARCHIVIST_RECOVERY_PENDING",
-			]);
-		}
-		if (counts.value.pendingCleanupCount > 0) {
-			return this.report("recovering", 0, counts.value.pendingCleanupCount, [
-				"ARCHIVIST_CLEANUP_PENDING",
-			]);
-		}
-		return this.report("ready", 0, 0, []);
+		const codes: CorpusStatusCode[] = [];
+		if (counts.value.incompleteVersionCount > 0) codes.push("ARCHIVIST_RECOVERY_PENDING");
+		if (counts.value.pendingCleanupCount > 0) codes.push("ARCHIVIST_CLEANUP_PENDING");
+		return this.report(
+			codes.length === 0 ? "ready" : "recovering",
+			counts.value.incompleteVersionCount,
+			counts.value.pendingCleanupCount,
+			codes,
+		);
 	}
 
 	public async assertImportable(): Promise<void> {
@@ -147,7 +143,11 @@ export class CorpusHealthService implements CorpusHealthServiceLike {
 	}
 
 	public async preflightSearch(): Promise<CorpusStatus> {
-		return this.status();
+		const status = await this.status();
+		if (status.health === "blocked") {
+			throw statusError(status.codes[0] ?? "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN");
+		}
+		return status;
 	}
 
 	private report(

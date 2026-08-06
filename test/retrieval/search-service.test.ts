@@ -16,7 +16,7 @@ import {
 } from "../helpers.js";
 
 type SearchApp = Awaited<ReturnType<typeof makeOfflineSearchService>>;
-type FailureBoundary = "embed" | "fingerprint" | "search" | "registry" | "trace";
+type FailureBoundary = "embed" | "verify" | "search" | "registry" | "trace";
 type MutableSearchServiceDependencies = {
 	-readonly [Dependency in keyof SearchServiceDependencies]?: SearchServiceDependencies[Dependency];
 };
@@ -36,6 +36,7 @@ function serviceWith(
 		registry: app.registry,
 		embeddings: app.embeddings,
 		index: app.index,
+		health: app.health,
 		evidence: app.evidence,
 		traces: app.traces,
 		fingerprint: app.layout.fingerprint,
@@ -137,7 +138,7 @@ function indexReturning(
 	value: unknown,
 ): SearchServiceDependencies["index"] {
 	return {
-		assertFingerprint: app.index.assertFingerprint.bind(app.index),
+		verify: app.index.verify.bind(app.index),
 		search: async () => unsafe<readonly VectorHit[]>(value),
 	};
 }
@@ -232,7 +233,7 @@ it("returns complete exact text with safe public evidence metadata", async () =>
 	}
 });
 
-it.each(["embed", "fingerprint", "search", "registry", "trace"] as const)(
+it.each(["embed", "verify", "search", "registry", "trace"] as const)(
 	"returns a redacted retrieval error and no evidence when %s fails",
 	async (boundary: FailureBoundary) => {
 		const app = await makeOfflineSearchService();
@@ -245,14 +246,14 @@ it.each(["embed", "fingerprint", "search", "registry", "trace"] as const)(
 			case "embed":
 				dependencies.embeddings = failAt(app.embeddings, "embed");
 				break;
-			case "fingerprint":
-				dependencies.index = failAt(app.index, "assertFingerprint");
+			case "verify":
+				dependencies.index = failAt(app.index, "verify");
 				break;
 			case "search":
 				dependencies.index = failAt(app.index, "search");
 				break;
 			case "registry":
-				dependencies.registry = failAt(app.registry, "listActive");
+				dependencies.registry = failAt(app.registry, "getActiveByVersionIds");
 				break;
 			case "trace": {
 				let failed = false;
@@ -346,7 +347,8 @@ it("rejects malformed search hits and active summaries before issuing any eviden
 	const [activeSummary] = await app.registry.listActive();
 	if (activeSummary === undefined) throw new Error("Expected an active document summary.");
 	const registryReturning = (value: unknown): SearchServiceDependencies["registry"] => ({
-		listActive: async () => unsafe<readonly typeof activeSummary[]>(value),
+		getActiveByVersionIds: async () => unsafe<readonly typeof activeSummary[]>(value),
+		expectedChunks: app.registry.expectedChunks.bind(app.registry),
 	});
 	const cases: readonly {
 		readonly name: string;
@@ -449,7 +451,7 @@ it("checks the deadline immediately before the first evidence issue", async () =
 	const app = await makeOfflineSearchService();
 	await importGuide(app, "# Guide\nSource sentence.");
 	const issues = issueCounter(app.evidence);
-	const times = [0, 0, 0, 0, 0, 0, 0, QUERY_LIMITS.deadlineMs + 1];
+	const times = [0, 0, 0, 0, QUERY_LIMITS.deadlineMs + 1];
 	const now = vi.spyOn(Date, "now").mockImplementation(() => times.shift() ?? 0);
 	try {
 		const response = await serviceWith(app, { evidence: issues.evidence }).search(
@@ -477,14 +479,17 @@ it("checks the deadline immediately before the first evidence issue", async () =
 	}
 });
 
-it("makes one embedding, fingerprint, search, and active-registry call with the canonical limit", async () => {
+it("searches 12 candidates and verifies only returned active candidate versions", async () => {
 	const app = await makeOfflineSearchService();
 	await importGuide(app, "# Guide\nSource sentence.");
+	const [active] = await app.registry.listActive();
+	if (active === undefined) throw new Error("Expected an active version.");
 	const calls = {
 		embeddings: [] as string[][],
-		fingerprints: 0,
 		searches: [] as number[],
-		registries: 0,
+		registries: [] as string[][],
+		expected: [] as string[],
+		verified: [] as string[],
 	};
 	const embeddings: EmbeddingProvider = {
 		...app.embeddings,
@@ -494,9 +499,9 @@ it("makes one embedding, fingerprint, search, and active-registry call with the 
 		},
 	};
 	const index: SearchServiceDependencies["index"] = {
-		assertFingerprint: async (fingerprint) => {
-			calls.fingerprints += 1;
-			return app.index.assertFingerprint(fingerprint);
+		verify: async (versionId, expected, fingerprint) => {
+			calls.verified.push(versionId);
+			return app.index.verify(versionId, expected, fingerprint);
 		},
 		search: async (vector, limit) => {
 			calls.searches.push(limit);
@@ -504,9 +509,13 @@ it("makes one embedding, fingerprint, search, and active-registry call with the 
 		},
 	};
 	const registry: SearchServiceDependencies["registry"] = {
-		listActive: async () => {
-			calls.registries += 1;
-			return app.registry.listActive();
+		getActiveByVersionIds: async (versionIds) => {
+			calls.registries.push([...versionIds]);
+			return app.registry.getActiveByVersionIds(versionIds);
+		},
+		expectedChunks: async (versionId) => {
+			calls.expected.push(versionId);
+			return app.registry.expectedChunks(versionId);
 		},
 	};
 
@@ -516,8 +525,9 @@ it("makes one embedding, fingerprint, search, and active-registry call with the 
 	expect(response.results).toHaveLength(1);
 	expect(calls).toEqual({
 		embeddings: [["one question"]],
-		fingerprints: 1,
 		searches: [QUERY_LIMITS.candidates],
-		registries: 1,
+		registries: [[active.activeVersionId]],
+		expected: [active.activeVersionId],
+		verified: [active.activeVersionId],
 	});
 });

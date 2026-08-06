@@ -294,6 +294,7 @@ export async function createArchivistContainer(
 			registry,
 			embeddings,
 			index,
+			health,
 			evidence,
 			traces,
 			fingerprint,
