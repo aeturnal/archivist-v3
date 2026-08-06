@@ -392,6 +392,7 @@ export async function replaceCorpusProfileForConfirmedRebuild(
 		const temporaryPath = await writeTemporaryProfile(layout, replacement);
 		let backupPath: string | undefined;
 		let claimed = false;
+		let validatedBackup = false;
 		let destinationRemoved = false;
 		let published = false;
 		let directoryChanged = false;
@@ -420,6 +421,7 @@ export async function replaceCorpusProfileForConfirmedRebuild(
 				) {
 					throw integrityError();
 				}
+				validatedBackup = true;
 				await unlink(destination);
 				destinationRemoved = true;
 				directoryChanged = true;
@@ -436,10 +438,10 @@ export async function replaceCorpusProfileForConfirmedRebuild(
 			failure = error;
 		}
 
-		let removeBackup = claimed && (!destinationRemoved || published);
+		let removeBackup = claimed && (!validatedBackup || published);
 		if (
 			failure !== undefined &&
-			destinationRemoved &&
+			validatedBackup &&
 			!published &&
 			backupPath !== undefined
 		) {

@@ -17,6 +17,10 @@ const profileClaim = vi.hoisted(() => ({
 	destinationPath: "",
 	mutation: undefined as undefined | (() => Promise<void>),
 }));
+const profileRemoval = vi.hoisted(() => ({
+	destinationPath: "",
+	mutation: undefined as undefined | (() => Promise<void>),
+}));
 const profileRestoration = vi.hoisted(() => ({
 	destinationPath: "",
 	failure: undefined as unknown,
@@ -79,6 +83,14 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 			}
 			return actual.lstat(...arguments_);
 		},
+		unlink: async (...arguments_: Parameters<typeof actual.unlink>) => {
+			if (arguments_[0] === profileRemoval.destinationPath) {
+				const mutation = profileRemoval.mutation;
+				profileRemoval.mutation = undefined;
+				await mutation?.();
+			}
+			return actual.unlink(...arguments_);
+		},
 		rename: async (...arguments_: Parameters<typeof actual.rename>) => {
 			await mutateBeforeClaim(arguments_[0], arguments_[1]);
 			await mutateBeforePublication(arguments_[0], arguments_[1]);
@@ -109,6 +121,8 @@ afterEach(() => {
 	profilePublication.mutation = undefined;
 	profileClaim.destinationPath = "";
 	profileClaim.mutation = undefined;
+	profileRemoval.destinationPath = "";
+	profileRemoval.mutation = undefined;
 	profileRestoration.destinationPath = "";
 	profileRestoration.failure = undefined;
 	profileRestoration.mutation = undefined;
@@ -239,23 +253,43 @@ it("preserves a destination swapped immediately before confirmed publication", a
 	).toEqual([]);
 });
 
-it("propagates a failed restoration and retains the recoverable backup", async () => {
+it("restores a validated backup when the destination disappears before unlink", async () => {
 	const layout = await temporaryLayout();
 	const original = JSON.stringify(createLayer1Fingerprint());
 	await writeFile(layout.profilePath, original, { mode: 0o600 });
 	const token = await prepareCorpusProfileReplacementForConfirmedRebuild(layout);
-	const racedPath = join(dirname(layout.profilePath), "raced-profile.json");
-	profilePublication.destinationPath = layout.profilePath;
-	profilePublication.mutation = async () => {
-		await writeFile(racedPath, "raced", { mode: 0o600 });
-		await fs.rename(racedPath, layout.profilePath);
-	};
+	profileRemoval.destinationPath = layout.profilePath;
+	profileRemoval.mutation = async () => fs.unlink(layout.profilePath);
+
+	await expectRedactedFailure(
+		replaceCorpusProfileForConfirmedRebuild(
+			layout,
+			token,
+			createLayer2Fingerprint(),
+		),
+		"ARCHIVIST_PROFILE_SECURITY_ERROR",
+		layout.profilePath,
+	);
+	expect(await fs.readFile(layout.profilePath, "utf8")).toBe(original);
+	expect(
+		(await fs.readdir(dirname(layout.profilePath))).filter((name) =>
+			name.startsWith(".profile."),
+		),
+	).toEqual([]);
+});
+
+it("retains a validated backup when restoration after a pre-unlink race fails", async () => {
+	const layout = await temporaryLayout();
+	const original = JSON.stringify(createLayer1Fingerprint());
+	await writeFile(layout.profilePath, original, { mode: 0o600 });
+	const token = await prepareCorpusProfileReplacementForConfirmedRebuild(layout);
+	profileRemoval.destinationPath = layout.profilePath;
+	profileRemoval.mutation = async () => fs.unlink(layout.profilePath);
 	const privateFailure = "private profile restoration failure";
 	profileRestoration.destinationPath = layout.profilePath;
 	profileRestoration.failure = Object.assign(new Error(privateFailure), {
 		code: "EIO",
 	});
-	profileRestoration.mutation = async () => fs.unlink(layout.profilePath);
 
 	await expectRedactedFailure(
 		replaceCorpusProfileForConfirmedRebuild(
