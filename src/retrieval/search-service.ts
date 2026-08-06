@@ -2,7 +2,6 @@ import {
 	QUERY_LIMITS,
 	type CorpusHealthServiceLike,
 	type CorpusRegistry,
-	type CorpusStatusCode,
 	type DocumentSummary,
 	type EmbeddingProvider,
 	type EvidenceId,
@@ -66,13 +65,28 @@ const deadlineFailure: StableError = {
 	message: "The query deadline has been exceeded.",
 };
 
-const publicHealthCodes = new Set<CorpusStatusCode>([
-	"ARCHIVIST_REBUILD_REQUIRED",
-	"ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
-	"ARCHIVIST_REBUILD_IN_PROGRESS",
-	"ARCHIVIST_REBUILD_INTERRUPTED",
-	"ARCHIVIST_REBUILD_FAILED",
-]);
+const publicHealthFailures: Readonly<Record<string, StableError>> = {
+	ARCHIVIST_REBUILD_REQUIRED: {
+		code: "ARCHIVIST_REBUILD_REQUIRED",
+		message: "The corpus must be rebuilt before importing documents.",
+	},
+	ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN: {
+		code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+		message: "The corpus integrity could not be verified.",
+	},
+	ARCHIVIST_REBUILD_IN_PROGRESS: {
+		code: "ARCHIVIST_REBUILD_IN_PROGRESS",
+		message: "A corpus rebuild is in progress.",
+	},
+	ARCHIVIST_REBUILD_INTERRUPTED: {
+		code: "ARCHIVIST_REBUILD_INTERRUPTED",
+		message: "The corpus rebuild was interrupted.",
+	},
+	ARCHIVIST_REBUILD_FAILED: {
+		code: "ARCHIVIST_REBUILD_FAILED",
+		message: "The corpus rebuild failed.",
+	},
+};
 
 function assertDeadline(budget: QueryRunBudget, nowMs: number): void {
 	if (nowMs > budget.deadlineMs) throw deadlineFailure;
@@ -182,13 +196,7 @@ function isStableError(value: unknown): value is StableError {
 
 function publicFailure(error: unknown): StableError {
 	if (isStableError(error) && error.code === deadlineFailure.code) return deadlineFailure;
-	if (
-		isStableError(error) &&
-		publicHealthCodes.has(error.code as CorpusStatusCode)
-	) {
-		return error;
-	}
-	return retrievalFailure;
+	return isStableError(error) ? publicHealthFailures[error.code] ?? retrievalFailure : retrievalFailure;
 }
 
 function elapsedSince(startedAt: number): number {

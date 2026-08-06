@@ -301,6 +301,41 @@ it.each(["embed", "verify", "search", "registry", "trace"] as const)(
 );
 
 it.each([
+	[
+		"ARCHIVIST_REBUILD_REQUIRED",
+		"The corpus must be rebuilt before importing documents.",
+	],
+	[
+		"ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+		"The corpus integrity could not be verified.",
+	],
+	["ARCHIVIST_REBUILD_IN_PROGRESS", "A corpus rebuild is in progress."],
+	["ARCHIVIST_REBUILD_INTERRUPTED", "The corpus rebuild was interrupted."],
+	["ARCHIVIST_REBUILD_FAILED", "The corpus rebuild failed."],
+] as const)(
+	"reconstructs the canonical health failure when embeddings throw %s with private details",
+	async (code, message) => {
+		const app = await makeOfflineSearchService();
+		const privateDetails = "credential=private-token path=/private/corpus";
+		const embeddings: EmbeddingProvider = {
+			...app.embeddings,
+			embed: async () => {
+				throw { code, message: privateDetails };
+			},
+		};
+
+		const response = await serviceWith(app, { embeddings }).search("question-secret");
+
+		expect(response).toMatchObject({
+			kind: "retrieval_error",
+			results: [],
+			error: { code, message },
+		});
+		expect(JSON.stringify(response)).not.toContain(privateDetails);
+	},
+);
+
+it.each([
 	{ name: "an empty embedding response", vectors: [] },
 	{
 		name: "more than one query vector",
