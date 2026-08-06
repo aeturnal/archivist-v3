@@ -228,6 +228,50 @@ it("isolates a SQL-corrupted uppercase expected digest, schedules cleanup, and a
 	}
 });
 
+it("leaves queued versions blocked when expected identity reads fail", async () => {
+	const app = await makeLayer2Container();
+	const version = await seedIndexedNeverActive(
+		app,
+		"expected-query-failure.md",
+		"# Query failure\nsource",
+	);
+	const database = new DatabaseSync(app.layout.registryPath);
+	try {
+		database.exec("DROP TABLE expected_chunk_identities;");
+	} finally {
+		database.close();
+	}
+	const recovery = new RecoveryService({
+		layout: app.layout,
+		registry: app.registry,
+		index: app.index,
+		sources: app.sources,
+		cleanup: {
+			async run() {},
+			async runPending() {
+				throw new Error("Keep cleanup records for inspection.");
+			},
+		},
+	});
+
+	const report = await recovery.recover();
+
+	expect(report).toMatchObject({
+		inspectedVersions: 0,
+		failedVersions: 0,
+		workRemaining: true,
+	});
+	const inspection = new DatabaseSync(app.layout.registryPath);
+	try {
+		expect(inspection.prepare("SELECT state, stable_error_code FROM document_versions WHERE version_id = ?")
+			.get(version.versionId)).toEqual({ state: "indexed", stable_error_code: null });
+		expect(inspection.prepare("SELECT COUNT(*) AS count FROM cleanup_records").get())
+			.toEqual({ count: 0 });
+	} finally {
+		inspection.close();
+	}
+});
+
 it("locally verifies and activates staged and finalized indexed versions", async () => {
 	const app = await makeLayer2Container();
 	const staged = await seedIndexedNeverActive(app, "staged.md", "# Staged\ncomplete");

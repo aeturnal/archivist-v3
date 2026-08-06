@@ -47,6 +47,8 @@ const TRANSITIONS: Record<DocumentVersionState, readonly DocumentVersionState[]>
 };
 type SqlRow = Record<string, string | number | bigint | null | Uint8Array>;
 
+class MalformedExpectedIdentityError extends Error {}
+
 function registryError(): StableError {
 	return { code: "ARCHIVIST_REGISTRY_ERROR", message: "The corpus registry operation failed." };
 }
@@ -425,7 +427,11 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 			const raw = row as SqlRow; const actual = raw.actual_chunk_count; const verified = raw.verification_completed_at;
 			const base = { documentId: version.documentId, versionId: version.versionId, state: version.state as IncompleteVersion["state"], contentHash: version.contentHash, verificationCompleted: typeof verified === "number" };
 			let expected: readonly ExpectedChunkIdentity[] | undefined;
-			try { expected = this.expectedFor(version.versionId); } catch { /* Malformed persisted identities fail only this version during recovery. */ }
+			try {
+				expected = this.expectedFor(version.versionId);
+			} catch (error) {
+				if (!(error instanceof MalformedExpectedIdentityError)) throw error;
+			}
 			const withExpected = expected === undefined ? base : { ...base, expected };
 			const withFingerprint = fingerprint === undefined ? withExpected : { ...withExpected, fingerprint };
 			return typeof actual === "number" ? { ...withFingerprint, actualChunkCount: actual } : withFingerprint;
@@ -556,7 +562,24 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	`).all() as SqlRow[]; }
 	private assertNoRunningRebuild(): void { const row = this.database.prepare("SELECT state FROM rebuild_operation WHERE id = 1").get() as SqlRow | undefined; if (row !== undefined && requiredString(row, "state") === "running") throw rebuildInProgress(); }
 	private assertExpected(expected: readonly ExpectedChunkIdentity[]): void { if (expected.length === 0) throw invalidState(); const chunks = new Set<string>(); const rows = new Set<string>(); for (const identity of expected) { if (!Value.Check(ExpectedChunkIdentitySchema, identity) || chunks.has(identity.chunkId) || rows.has(identity.rowId)) throw invalidState(); chunks.add(identity.chunkId); rows.add(identity.rowId); } }
-	private expectedFor(versionId: VersionId): readonly ExpectedChunkIdentity[] { return this.database.prepare("SELECT chunk_id, row_id, payload_digest FROM expected_chunk_identities WHERE version_id = ? ORDER BY ordinal").all(versionId).map((row) => { const value = row as SqlRow; const identity = { chunkId: requiredString(value, "chunk_id"), rowId: requiredString(value, "row_id"), payloadDigest: requiredString(value, "payload_digest") }; if (!Value.Check(ExpectedChunkIdentitySchema, identity)) throw registryError(); return identity; }); }
+	private expectedFor(versionId: VersionId): readonly ExpectedChunkIdentity[] {
+		return this.database.prepare("SELECT chunk_id, row_id, payload_digest FROM expected_chunk_identities WHERE version_id = ? ORDER BY ordinal").all(versionId).map((row) => {
+			const value = row as SqlRow;
+			const chunkId = value.chunk_id;
+			const rowId = value.row_id;
+			const payloadDigest = value.payload_digest;
+			if (
+				typeof chunkId !== "string" ||
+				typeof rowId !== "string" ||
+				typeof payloadDigest !== "string"
+			) throw new MalformedExpectedIdentityError();
+			const identity = { chunkId, rowId, payloadDigest };
+			if (!Value.Check(ExpectedChunkIdentitySchema, identity)) {
+				throw new MalformedExpectedIdentityError();
+			}
+			return identity;
+		});
+	}
 	private deleteEmptyDocument(documentId: string): void { this.database.prepare("DELETE FROM documents WHERE document_id = ? AND active_version_id IS NULL AND NOT EXISTS (SELECT 1 FROM document_versions WHERE document_id = ?)").run(documentId, documentId); }
 	private transaction<Value>(operation: () => Value): Value { this.database.exec("BEGIN IMMEDIATE;"); try { const value = operation(); this.database.exec("COMMIT;"); return value; } catch (error) { this.database.exec("ROLLBACK;"); throw error; } }
 	private versionSql(): string { return `SELECT v.version_id, v.document_id, d.normalized_name, d.display_name, v.content_hash, v.media_type, v.state, v.expected_chunk_count, v.actual_chunk_count, v.index_fingerprint, v.verification_completed_at FROM document_versions AS v JOIN documents AS d ON d.document_id = v.document_id`; }

@@ -91,6 +91,33 @@ it("opens a schema-2 registry containing expected payload digests", async () => 
 	);
 });
 
+it("propagates an expected identity query failure instead of treating it as malformed data", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const version = await seedIndexedVersion(app, {
+		documentId: "doc_expected_query_failure",
+		versionId: "ver_expected_query_failure",
+	});
+	const database = new DatabaseSync(app.layout.registryPath);
+	try {
+		database.exec("DROP TABLE expected_chunk_identities;");
+	} finally {
+		database.close();
+	}
+
+	await expect(app.registry.listIncomplete(1)).rejects.toEqual({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+		message: "The corpus registry operation failed.",
+	});
+	const inspection = new DatabaseSync(app.layout.registryPath);
+	try {
+		expect(inspection.prepare("SELECT state FROM document_versions WHERE version_id = ?")
+			.get(version.versionId)).toEqual({ state: "indexed" });
+	} finally {
+		inspection.close();
+	}
+});
+
 it("consumes never-active v1 incomplete versions into exact cleanup IDs when starting a v2 rebuild", async () => {
 	const layout = await temporaryLayout();
 	await createSchema1IncompleteRegistry(
