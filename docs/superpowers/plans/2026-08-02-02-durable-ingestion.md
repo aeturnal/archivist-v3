@@ -738,9 +738,14 @@ Keep fingerprint JSON in the existing Arrow schema metadata; do not add another 
 Verification performs all checks before returning:
 
 ```ts
-const normalizedExpected = expected.map((item) => typeof item === "string"
-  ? { chunkId: item, rowId: `${versionId}_${item}`, payloadDigest: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }
-  : item);
+const normalizedExpected = expected.map((item) => {
+  if (typeof item === "string") {
+    // Layer 1 compatibility: string identities remain digest-free.
+    return { chunkId: item, rowId: `${versionId}_${item}` };
+  }
+  // Layer 2 identities require { chunkId, rowId, payloadDigest }.
+  return item;
+});
 const rows = await rowsForVersion(versionId);
 if (rows.length !== normalizedExpected.length || normalizedExpected.length === 0) throw verifyMismatch();
 const expectedByChunk = new Map(normalizedExpected.map((item) => [item.chunkId, item]));
