@@ -20,7 +20,7 @@ async function createSchema1IncompleteRegistry(
 	path: string,
 	documentId: string,
 	versionId: string,
-	indexFingerprint = createLayer1Fingerprint().value,
+	indexFingerprint: string = createLayer1Fingerprint().value,
 ): Promise<void> {
 	await createSchema1RegistryFixture(path, createLayer1Fingerprint());
 	const database = new DatabaseSync(path, { enableForeignKeyConstraints: true });

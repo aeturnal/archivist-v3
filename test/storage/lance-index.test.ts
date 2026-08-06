@@ -10,6 +10,7 @@ import {
 import { expect, it } from "vitest";
 import type {
 	IndexedChunk,
+	IndexFingerprint,
 	VectorHit,
 	VersionId,
 } from "../../src/domain/contracts.js";
@@ -30,6 +31,10 @@ function vector(...entries: readonly [number, number][]): Float32Array {
 	const value = new Float32Array(1536);
 	for (const [index, component] of entries) value[index] = component;
 	return value;
+}
+
+function asInvalidFingerprint(input: unknown): IndexFingerprint {
+	return input as IndexFingerprint;
 }
 
 function indexedChunk(
@@ -98,10 +103,10 @@ it("blocks mismatched fingerprints before indexing or search", async () => {
 		layout.fingerprint,
 	);
 	await expect(
-		index.assertFingerprint({
+		index.assertFingerprint(asInvalidFingerprint({
 			...layout.fingerprint,
 			value: "different",
-		}),
+		})),
 	).rejects.toMatchObject({ code: "ARCHIVIST_FINGERPRINT_MISMATCH" });
 });
 
@@ -205,10 +210,13 @@ it("persists the complete fingerprint on the single chunks table and rejects a m
 		connection.close();
 	}
 
-	const reopened = await LanceChunkIndex.open(layout.lanceDbDir, {
-		...layout.fingerprint,
-		value: "private-reopen-fingerprint",
-	});
+	const reopened = await LanceChunkIndex.open(
+		layout.lanceDbDir,
+		asInvalidFingerprint({
+			...layout.fingerprint,
+			value: "private-reopen-fingerprint",
+		}),
+	);
 	try {
 		await expect(reopened.readFingerprint()).resolves.toEqual(layout.fingerprint);
 	} finally {
