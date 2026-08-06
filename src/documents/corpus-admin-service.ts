@@ -187,7 +187,7 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 			}
 			const active = await this.dependencies.registry.listManagedActiveVersions();
 			documentCount = active.length;
-			const profileToken = await prepareCorpusProfileReplacementForConfirmedRebuild(
+			const profileState = await prepareCorpusProfileReplacementForConfirmedRebuild(
 				this.dependencies.layout,
 			);
 			for (const version of active) {
@@ -230,7 +230,7 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 			}
 			await this.replaceProfile(
 				this.dependencies.layout,
-				profileToken,
+				profileState,
 				target,
 			);
 			await this.dependencies.registry.completeRebuild(operationId, verified, target);

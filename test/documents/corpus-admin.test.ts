@@ -1,4 +1,5 @@
-import { readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { createArchivistContainer } from "../../src/app/container.js";
 import { expect, it, vi } from "vitest";
 import { createLayer2Fingerprint } from "../../src/config/fingerprint.js";
@@ -377,31 +378,65 @@ it("rebuilds the one target from managed sources and becomes exact v2", async ()
 	});
 });
 
-it.each(["malformed", "missing"] as const)(
-	"repairs a %s profile only after a confirmed rebuild verifies the target",
-	async (state) => {
-		const app = await makeLegacyLayer1Container();
-		await app.seedLegacyActive("guide.md", "# Guide\nrepairable evidence");
-		if (state === "malformed") {
-			await writeFile(app.layout.profilePath, "{private malformed profile", {
-				mode: 0o600,
-			});
-		} else {
-			await unlink(app.layout.profilePath);
-		}
+it("repairs a missing profile only after a confirmed rebuild verifies the target", async () => {
+	const app = await makeLegacyLayer1Container();
+	await app.seedLegacyActive("guide.md", "# Guide\nrepairable evidence");
+	await unlink(app.layout.profilePath);
 
-		expect(await app.corpus.rebuild({ confirmed: false })).toMatchObject({
-			outcome: "confirmation_required",
-		});
-		expect(await app.corpus.rebuild({ confirmed: true })).toEqual({
-			outcome: "rebuilt",
-			documentCount: 1,
-			errors: [],
-			legacyIncompleteCount: 0,
-		});
-		expect(await readCorpusProfile(app.layout)).toEqual(createLayer2Fingerprint());
-	},
-);
+	expect(await app.corpus.rebuild({ confirmed: false })).toMatchObject({
+		outcome: "confirmation_required",
+	});
+	expect(await app.corpus.rebuild({ confirmed: true })).toEqual({
+		outcome: "rebuilt",
+		documentCount: 1,
+		errors: [],
+		legacyIncompleteCount: 0,
+	});
+	expect(await readCorpusProfile(app.layout)).toEqual(createLayer2Fingerprint());
+});
+
+it("fails closed on malformed profile bytes without temporary or backup artifacts", async () => {
+	const app = await makeLegacyLayer1Container();
+	await app.seedLegacyActive("guide.md", "# Guide\nprotected evidence");
+	const malformed = Buffer.from("{private malformed profile");
+	await writeFile(app.layout.profilePath, malformed, { mode: 0o600 });
+
+	const report = await app.corpus.rebuild({ confirmed: true });
+
+	expect(report).toEqual({
+		outcome: "failed",
+		documentCount: 1,
+		errors: [{
+			code: "ARCHIVIST_REBUILD_FAILED",
+			message: "The corpus rebuild failed.",
+		}],
+		legacyIncompleteCount: 0,
+	});
+	expect(JSON.stringify(report)).not.toContain("private malformed profile");
+	expect(await readFile(app.layout.profilePath)).toEqual(malformed);
+	expect(
+		(await readdir(dirname(app.layout.profilePath))).filter((name) =>
+			name.startsWith(".profile."),
+		),
+	).toEqual([]);
+});
+
+it("repairs a missing profile on fresh confirmation after manual malformed-profile removal", async () => {
+	const app = await makeLegacyLayer1Container();
+	await app.seedLegacyActive("guide.md", "# Guide\nrepairable evidence");
+	await writeFile(app.layout.profilePath, "{private malformed profile", { mode: 0o600 });
+
+	expect(await app.corpus.rebuild({ confirmed: true })).toMatchObject({ outcome: "failed" });
+	await unlink(app.layout.profilePath);
+
+	expect(await app.corpus.rebuild({ confirmed: true })).toEqual({
+		outcome: "rebuilt",
+		documentCount: 1,
+		errors: [],
+		legacyIncompleteCount: 0,
+	});
+	expect(await readCorpusProfile(app.layout)).toEqual(createLayer2Fingerprint());
+});
 
 it("does not start rebuild target work or replace an oversized malformed profile", async () => {
 	const embeddings = new CountingFakeEmbeddingProvider();
@@ -440,59 +475,47 @@ it("does not start rebuild target work or replace an oversized malformed profile
 	expect(await readFile(app.layout.profilePath)).toEqual(oversizedProfile);
 });
 
-it.each(["malformed", "missing"] as const)(
-	"preserves a %s profile when target verification fails before replacement",
-	async (state) => {
-		const app = await makeLegacyLayer1Container();
-		await app.seedLegacyActive("guide.md", "# Guide\nrepairable evidence");
-		const malformed = Buffer.from("{private malformed profile");
-		if (state === "malformed") {
-			await writeFile(app.layout.profilePath, malformed, { mode: 0o600 });
-		} else {
-			await unlink(app.layout.profilePath);
-		}
-		const index = new Proxy(app.index, {
-			get(target, property, receiver) {
-				if (property === "verify") {
-					return async () => { throw new Error("private target verification failure"); };
-				}
-				return Reflect.get(target, property, receiver);
-			},
-		});
-		const corpus = new CorpusAdminService({
-			layout: app.layout,
-			registry: app.registry,
-			index,
-			sources: app.sources,
-			embeddings: app.embeddings,
-			health: app.health,
-			cleanup: app.cleanup,
-		});
+it("preserves a missing profile when target verification fails before replacement", async () => {
+	const app = await makeLegacyLayer1Container();
+	await app.seedLegacyActive("guide.md", "# Guide\nrepairable evidence");
+	await unlink(app.layout.profilePath);
+	const index = new Proxy(app.index, {
+		get(target, property, receiver) {
+			if (property === "verify") {
+				return async () => { throw new Error("private target verification failure"); };
+			}
+			return Reflect.get(target, property, receiver);
+		},
+	});
+	const corpus = new CorpusAdminService({
+		layout: app.layout,
+		registry: app.registry,
+		index,
+		sources: app.sources,
+		embeddings: app.embeddings,
+		health: app.health,
+		cleanup: app.cleanup,
+	});
 
-		const report = await corpus.rebuild({ confirmed: true });
+	const report = await corpus.rebuild({ confirmed: true });
 
-		expect(report).toEqual({
-			outcome: "failed",
-			documentCount: 1,
-			errors: [{
-				code: "ARCHIVIST_REBUILD_FAILED",
-				message: "The corpus rebuild failed.",
-			}],
-			legacyIncompleteCount: 0,
-		});
-		expect(JSON.stringify(report)).not.toContain("private target verification failure");
-		if (state === "malformed") {
-			expect(await readFile(app.layout.profilePath)).toEqual(malformed);
-		} else {
-			await expect(stat(app.layout.profilePath)).rejects.toMatchObject({ code: "ENOENT" });
-		}
-		expect(await app.registry.readRebuildOperation()).toMatchObject({
-			state: "failed",
-			stableErrorCode: "ARCHIVIST_REBUILD_FAILED",
-		});
-		expect(await app.health.status()).toMatchObject({ health: "blocked" });
-	},
-);
+	expect(report).toEqual({
+		outcome: "failed",
+		documentCount: 1,
+		errors: [{
+			code: "ARCHIVIST_REBUILD_FAILED",
+			message: "The corpus rebuild failed.",
+		}],
+		legacyIncompleteCount: 0,
+	});
+	expect(JSON.stringify(report)).not.toContain("private target verification failure");
+	await expect(stat(app.layout.profilePath)).rejects.toMatchObject({ code: "ENOENT" });
+	expect(await app.registry.readRebuildOperation()).toMatchObject({
+		state: "failed",
+		stableErrorCode: "ARCHIVIST_REBUILD_FAILED",
+	});
+	expect(await app.health.status()).toMatchObject({ health: "blocked" });
+});
 
 it("embeds confirmed rebuild chunks in batches of at most 32", async () => {
 	class BatchingEmbeddings extends DeterministicFakeEmbeddingProvider {

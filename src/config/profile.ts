@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
 	type FileHandle,
@@ -6,6 +6,7 @@ import {
 	lstat,
 	open,
 	readdir,
+	rename,
 	unlink,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -26,16 +27,7 @@ import { assertContained, type ArchivistLayout } from "./layout.js";
 const MAX_PROFILE_BYTES = 16 * 1024;
 const NO_FOLLOW = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
 
-export type ConfirmedRebuildProfileToken =
-	| { readonly state: "missing" }
-	| {
-			readonly state: "present";
-			readonly device: number;
-			readonly inode: number;
-			readonly size: number;
-			readonly modifiedMs: number;
-			readonly digest: string;
-	  };
+type MissingProfileState = { readonly state: "missing" };
 
 function integrityError(): StableError {
 	return {
@@ -254,76 +246,29 @@ async function createProfileWithoutReplacement(
 	}
 }
 
-async function rawProfileToken(
-	layout: ArchivistLayout,
-	profilePath = layout.profilePath,
-): Promise<ConfirmedRebuildProfileToken> {
-	const path = assertContained(layout, profilePath);
-	let handle: FileHandle;
-	try {
-		handle = await open(path, constants.O_RDONLY | NO_FOLLOW);
-	} catch (error) {
-		if (hasCode(error, "ENOENT")) return { state: "missing" };
-		throw securityError();
-	}
-	try {
-		await verifyProfileHandle(layout, path, handle);
-		const before = await handle.stat();
-		if (before.size > MAX_PROFILE_BYTES) throw integrityError();
-		const hash = createHash("sha256");
-		const buffer = Buffer.alloc(MAX_PROFILE_BYTES + 1);
-		let position = 0;
-		for (;;) {
-			const { bytesRead } = await handle.read(
-				buffer,
-				0,
-				MAX_PROFILE_BYTES + 1 - position,
-				position,
-			);
-			if (bytesRead === 0) break;
-			if (bytesRead > MAX_PROFILE_BYTES - position) throw integrityError();
-			hash.update(buffer.subarray(0, bytesRead));
-			position += bytesRead;
-		}
-		await verifyProfileHandle(layout, path, handle);
-		const after = await handle.stat();
-		if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) {
-			throw integrityError();
-		}
-		return {
-			state: "present",
-			device: after.dev,
-			inode: after.ino,
-			size: after.size,
-			modifiedMs: after.mtimeMs,
-			digest: hash.digest("hex"),
-		};
-	} finally {
-		await handle.close();
-	}
-}
-
-function sameRawProfileToken(
-	actual: ConfirmedRebuildProfileToken,
-	expected: ConfirmedRebuildProfileToken,
-): boolean {
-	return actual.state === "missing"
-		? expected.state === "missing"
-		: expected.state === "present" &&
-			actual.device === expected.device &&
-			actual.inode === expected.inode &&
-			actual.size === expected.size &&
-			actual.modifiedMs === expected.modifiedMs &&
-			actual.digest === expected.digest;
-}
-
 export async function prepareCorpusProfileReplacementForConfirmedRebuild(
 	layout: ArchivistLayout,
-): Promise<ConfirmedRebuildProfileToken> {
+): Promise<IndexFingerprint | MissingProfileState> {
 	try {
-		return await rawProfileToken(layout);
+		return await readCorpusProfile(layout);
 	} catch (error) {
+		if (hasCode(error, "ENOENT")) return { state: "missing" };
 		if (isProfileError(error)) throw error;
+		throw securityError();
+	}
+}
+
+async function verifyReplacementDestination(
+	layout: ArchivistLayout,
+	path: string,
+): Promise<void> {
+	assertContained(layout, path);
+	const details = await lstat(path);
+	if (
+		!details.isFile() ||
+		details.isSymbolicLink() ||
+		(process.platform !== "win32" && (details.mode & 0o777) !== 0o600)
+	) {
 		throw securityError();
 	}
 }
@@ -372,22 +317,10 @@ export async function ensureCorpusProfile(
 
 export async function replaceCorpusProfileForConfirmedRebuild(
 	layout: ArchivistLayout,
-	expected: IndexFingerprint | ConfirmedRebuildProfileToken,
+	expected: IndexFingerprint | MissingProfileState,
 	replacement: IndexFingerprintV2,
 ): Promise<void> {
 	try {
-		let token: ConfirmedRebuildProfileToken;
-		if ("state" in expected) {
-			token = expected;
-		} else {
-			const current = await readCorpusProfile(layout);
-			try {
-				assertSameFingerprint(current, expected);
-			} catch {
-				throw integrityError();
-			}
-			token = await rawProfileToken(layout);
-		}
 		if (
 			!Value.Check(IndexFingerprintV2Schema, replacement) ||
 			!isCanonicalFingerprint(replacement)
@@ -396,96 +329,42 @@ export async function replaceCorpusProfileForConfirmedRebuild(
 		}
 
 		const destination = assertContained(layout, layout.profilePath);
-		const temporaryPath = await writeTemporaryProfile(layout, replacement);
-		let backupPath: string | undefined;
-		let claimed = false;
-		let validatedBackup = false;
-		let destinationRemoved = false;
-		let published = false;
-		let directoryChanged = false;
-		let failure: unknown;
-		try {
-			if (token.state === "present") {
-				backupPath = assertContained(
-					layout,
-					join(dirname(destination), `.profile.${process.pid}.${randomUUID()}.bak`),
-				);
+		if ("state" in expected) {
+			const temporaryPath = await writeTemporaryProfile(layout, replacement);
+			try {
 				try {
-					await link(destination, backupPath);
+					await link(temporaryPath, destination);
 				} catch (error) {
-					if (hasCode(error, "ENOENT")) throw integrityError();
+					if (hasCode(error, "EEXIST")) throw integrityError();
 					throw error;
 				}
-				claimed = true;
-				directoryChanged = true;
-				const claimedDetails = await lstat(backupPath);
-				if (!claimedDetails.isFile() || claimedDetails.isSymbolicLink()) {
-					throw securityError();
-				}
-				if (
-					!sameRawProfileToken(await rawProfileToken(layout, backupPath), token) ||
-					!sameRawProfileToken(await rawProfileToken(layout), token)
-				) {
-					throw integrityError();
-				}
-				validatedBackup = true;
-				await unlink(destination);
-				destinationRemoved = true;
-				directoryChanged = true;
-			}
-			try {
-				await link(temporaryPath, destination);
-			} catch (error) {
-				if (hasCode(error, "EEXIST")) throw integrityError();
-				throw error;
-			}
-			published = true;
-			directoryChanged = true;
-		} catch (error) {
-			failure = error;
-		}
-
-		let removeBackup = claimed && (!validatedBackup || published);
-		if (
-			failure !== undefined &&
-			validatedBackup &&
-			!published &&
-			backupPath !== undefined
-		) {
-			try {
-				await link(backupPath, destination);
-				directoryChanged = true;
-				removeBackup = true;
-			} catch (error) {
-				if (hasCode(error, "EEXIST")) {
-					removeBackup = true;
-				} else {
-					failure = error;
+			} finally {
+				try {
+					await unlink(temporaryPath);
+				} finally {
+					await syncParentDirectory(layout, destination);
 				}
 			}
-		}
-		if (removeBackup && backupPath !== undefined) {
+		} else {
+			const current = await readCorpusProfile(layout);
 			try {
-				await unlink(backupPath);
-				directoryChanged = true;
-			} catch (error) {
-				if (failure === undefined && !hasCode(error, "ENOENT")) failure = error;
+				assertSameFingerprint(current, expected);
+			} catch {
+				throw integrityError();
 			}
-		}
-		try {
-			await unlink(temporaryPath);
-			directoryChanged = true;
-		} catch (error) {
-			if (failure === undefined && !hasCode(error, "ENOENT")) failure = error;
-		}
-		if (directoryChanged) {
+			const temporaryPath = await writeTemporaryProfile(layout, replacement);
 			try {
+				await verifyReplacementDestination(layout, destination);
+				await rename(temporaryPath, destination);
 				await syncParentDirectory(layout, destination);
-			} catch (error) {
-				if (failure === undefined) failure = error;
+			} finally {
+				try {
+					await unlink(temporaryPath);
+				} catch (error) {
+					if (!hasCode(error, "ENOENT")) throw error;
+				}
 			}
 		}
-		if (failure !== undefined) throw failure;
 
 		const replaced = await readCorpusProfile(layout);
 		try {
