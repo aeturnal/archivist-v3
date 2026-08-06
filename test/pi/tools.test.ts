@@ -260,6 +260,7 @@ it("renders redacted administration reports and makes confirmed failures termina
 		outcome: "failed",
 		documentCount: 0,
 		errors: [{ code: "ARCHIVIST_PRIVATE_FAILURE", message: "private exception at secret/path" }],
+		legacyIncompleteCount: 0,
 	});
 
 	const removal = await executeTool(tools, "remove_documents", {
@@ -305,7 +306,7 @@ it("reports confirmed administration outcomes after cancellation begins during s
 	const removalEntered = createDeferred<void>();
 	const rebuildEntered = createDeferred<void>();
 	const removalReport = createDeferred<{ outcome: "removed"; documentCount: number; displayNames: readonly string[]; errors: readonly [] }>();
-	const rebuildReport = createDeferred<{ outcome: "rebuilt"; documentCount: number; errors: readonly [] }>();
+	const rebuildReport = createDeferred<{ outcome: "rebuilt"; documentCount: number; errors: readonly []; legacyIncompleteCount: number }>();
 	app.corpus.remove = async () => {
 		removalEntered.resolve();
 		return removalReport.promise;
@@ -327,7 +328,7 @@ it("reports confirmed administration outcomes after cancellation begins during s
 	const rebuildPending = executeTool(tools, "rebuild_corpus", { confirmed: true }, rebuildController.signal);
 	await rebuildEntered.promise;
 	rebuildController.abort();
-	rebuildReport.resolve({ outcome: "rebuilt", documentCount: 1, errors: [] });
+	rebuildReport.resolve({ outcome: "rebuilt", documentCount: 1, errors: [], legacyIncompleteCount: 0 });
 
 	await expect(removalPending).resolves.toMatchObject({
 		details: { kind: "removal", outcome: "removed" }, terminate: true,
