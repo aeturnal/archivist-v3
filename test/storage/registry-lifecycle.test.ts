@@ -116,6 +116,7 @@ it("switches the active pointer and records superseded cleanup in one transactio
 	const next = await seedIndexedVersion(app, {
 		documentId: oldVersion.documentId,
 		versionId: "ver_new",
+		expectedActiveVersionId: oldVersion.versionId,
 	});
 	await app.registry.recordVerification(next.versionId, 1);
 
@@ -140,6 +141,7 @@ it("rolls back the pointer when superseded cleanup insertion fails", async () =>
 	const next = await seedIndexedVersion(app, {
 		documentId: oldVersion.documentId,
 		versionId: "ver_new_rollback",
+		expectedActiveVersionId: oldVersion.versionId,
 	});
 	await app.registry.recordVerification(next.versionId, 1);
 	const database = new DatabaseSync(app.layout.registryPath);
@@ -159,6 +161,49 @@ it("rolls back the pointer when superseded cleanup insertion fails", async () =>
 	expect((await app.registry.getActive(oldVersion.documentId))?.versionId).toBe(
 		oldVersion.versionId,
 	);
+});
+
+it("requires an exact ready active version for a replacement and no document for a first import", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const active = await seedReadyVersion(app, {
+		documentId: "doc_replacement_precondition",
+		versionId: "ver_replacement_precondition_active",
+	});
+
+	await expect(app.registry.createPending({
+		documentId: active.documentId,
+		versionId: "ver_replacement_precondition_wrong",
+		normalizedName: "replacement-precondition.md",
+		displayName: "replacement-precondition.md",
+		contentHash: "hash_replacement_precondition_wrong",
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: app.fingerprint.value,
+		expectedActiveVersionId: "ver_replacement_precondition_other",
+	})).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
+	await expect(app.registry.createPending({
+		documentId: active.documentId,
+		versionId: "ver_replacement_precondition_exact",
+		normalizedName: "replacement-precondition.md",
+		displayName: "replacement-precondition.md",
+		contentHash: "hash_replacement_precondition_exact",
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: app.fingerprint.value,
+		expectedActiveVersionId: active.versionId,
+	})).resolves.toMatchObject({ state: "pending" });
+	await expect(app.registry.createPending({
+		documentId: "doc_first_import_precondition",
+		versionId: "ver_first_import_precondition",
+		normalizedName: "first-import-precondition.md",
+		displayName: "first-import-precondition.md",
+		contentHash: "hash_first_import_precondition",
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: app.fingerprint.value,
+		expectedActiveVersionId: active.versionId,
+	})).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
 });
 
 it("inactivates all confirmed removal targets before external cleanup", async () => {
@@ -197,6 +242,7 @@ it("rejects removal after a pending replacement without deactivating the documen
 		mediaType: "text/markdown",
 		expectedChunkCount: 0,
 		indexFingerprint: app.fingerprint.value,
+		expectedActiveVersionId: active.versionId,
 	});
 
 	await expect(app.registry.deactivateDocuments([active.documentId])).rejects.toEqual({

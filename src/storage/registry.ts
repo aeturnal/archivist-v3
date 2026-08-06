@@ -278,8 +278,13 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 						ON v.document_id = d.document_id AND v.version_id = d.active_version_id
 					WHERE d.document_id = ?
 				`).get(input.documentId) as SqlRow | undefined;
-				if (existing !== undefined &&
-					(typeof existing.active_version_id !== "string" || existing.active_state !== "ready")) {
+				if (input.expectedActiveVersionId === undefined) {
+					if (existing !== undefined) throw registryError();
+				} else if (
+					existing === undefined ||
+					existing.active_version_id !== input.expectedActiveVersionId ||
+					existing.active_state !== "ready"
+				) {
 					throw registryError();
 				}
 				const now = Date.now();

@@ -105,7 +105,7 @@ it("keeps active names and exact old data when a casing-only replacement fails b
 	await expectOldEvidenceToRemain(app, old);
 });
 
-it("cannot reactivate a document when removal commits before its replacement is created", async () => {
+it("fails a staged replacement when confirmed removal finishes cleanup first", async () => {
 	const app = await makeLayer2Container();
 	const first = await writeFixture(app.layout.home, "old/guide.md", "# Guide\nold evidence");
 	const changed = await writeFixture(app.layout.home, "new/guide.md", "# Guide\nnew evidence");
@@ -131,7 +131,15 @@ it("cannot reactivate a document when removal commits before its replacement is 
 
 	const replacing = imports.import({ paths: [changed], confirmReplacement: true });
 	await entered;
-	await app.registry.deactivateDocuments([active.documentId]);
+	expect(await app.corpus.remove({
+		documentIds: [active.documentId],
+		confirmed: true,
+	})).toEqual({
+		outcome: "removed",
+		documentCount: 1,
+		displayNames: ["guide.md"],
+		errors: [],
+	});
 	if (releaseResolve === undefined) throw new Error("Expected staging to pause.");
 	releaseResolve();
 

@@ -227,6 +227,7 @@ export class ImportService {
 			}
 
 			identity = opaqueIdentity(summary?.documentId);
+			const expectedActiveVersionId = active?.versionId;
 			const copy = await this.dependencies.sources.stageFromOriginal({
 				originalPath: file.originalPath,
 				...identity,
@@ -241,6 +242,7 @@ export class ImportService {
 				mediaType: copy.mediaType,
 				expectedChunkCount: 0,
 				indexFingerprint: this.dependencies.fingerprint.value,
+				...(expectedActiveVersionId === undefined ? {} : { expectedActiveVersionId }),
 			});
 			pending = created;
 			await this.dependencies.registry.markState(created.versionId, "copied");

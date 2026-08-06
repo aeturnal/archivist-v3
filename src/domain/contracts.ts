@@ -49,6 +49,7 @@ export interface NewDocumentVersion {
 	mediaType: "text/markdown" | "text/plain";
 	expectedChunkCount: number;
 	indexFingerprint: string;
+	expectedActiveVersionId?: VersionId;
 }
 export interface VersionPatch {
 	actualChunkCount?: number;

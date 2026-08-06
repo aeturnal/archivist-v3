@@ -496,6 +496,7 @@ it("rolls back createPending and sanitizes SQLite errors", async () => {
 	const error = await captureRejection(
 		registry.createPending({
 			...original,
+			expectedActiveVersionId: original.versionId,
 			displayName: "Uncommitted.md",
 			contentHash: privateHash,
 		}),
@@ -536,10 +537,7 @@ it("rejects ready, active, and wrong-state versions without deleting another ver
 	const pending = versionInput("pending_keep", layout.fingerprint);
 	const ready = versionInput("ready_keep", layout.fingerprint);
 	const active = versionInput("active_keep", layout.fingerprint);
-	const failed = versionInput("failed_keep", layout.fingerprint, {
-		documentId: pending.documentId,
-		versionId: "ver_failed_keep",
-	});
+	const failed = versionInput("failed_keep", layout.fingerprint);
 	await registry.createPending(pending);
 	await registry.createPending(failed);
 	await registry.markState(failed.versionId, "failed");

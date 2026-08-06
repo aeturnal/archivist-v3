@@ -270,7 +270,11 @@ export async function makeRegistryFixture(
 
 function fixtureVersion(
 	fixture: RegistryFixture,
-	identity: { readonly documentId: DocumentId; readonly versionId: VersionId },
+	identity: {
+		readonly documentId: DocumentId;
+		readonly versionId: VersionId;
+		readonly expectedActiveVersionId?: VersionId;
+	},
 ): NewDocumentVersion {
 	return {
 		documentId: identity.documentId,
@@ -281,12 +285,19 @@ function fixtureVersion(
 		mediaType: "text/markdown",
 		expectedChunkCount: 1,
 		indexFingerprint: fixture.fingerprint.value,
+		...(identity.expectedActiveVersionId === undefined
+			? {}
+			: { expectedActiveVersionId: identity.expectedActiveVersionId }),
 	};
 }
 
 export async function seedIndexedVersion(
 	fixture: RegistryFixture,
-	identity: { readonly documentId: DocumentId; readonly versionId: VersionId },
+	identity: {
+		readonly documentId: DocumentId;
+		readonly versionId: VersionId;
+		readonly expectedActiveVersionId?: VersionId;
+	},
 ): Promise<PendingDocumentVersion> {
 	const version = await fixture.registry.createPending(fixtureVersion(fixture, identity));
 	await fixture.registry.markState(version.versionId, "copied");

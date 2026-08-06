@@ -112,6 +112,7 @@ it("returns a redacted failure when a pending replacement races confirmed remova
 		mediaType: "text/markdown",
 		expectedChunkCount: 0,
 		indexFingerprint: app.layout.fingerprint.value,
+		expectedActiveVersionId: active.activeVersionId,
 	});
 
 	expect(await app.corpus.remove({ documentIds: [active.documentId], confirmed: true })).toEqual({
