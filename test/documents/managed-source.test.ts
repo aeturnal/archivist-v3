@@ -537,6 +537,44 @@ it.skipIf(process.platform === "win32")(
 	},
 );
 
+it("re-syncs sources directory when retrying after its initial document creation sync fails", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(layout.home, "retry-sync.md", "managed");
+	const documentDir = join(layout.sourcesDir, "doc_retry_sync");
+	const synced: string[] = [];
+	let failInitialSourcesSync = true;
+	const store = new ManagedSourceStore(layout.sourcesDir, {
+		syncDirectory: async (path) => {
+			synced.push(path);
+			if (path === layout.sourcesDir && failInitialSourcesSync) {
+				failInitialSourcesSync = false;
+				throw new Error("injected initial sources sync failure");
+			}
+		},
+	});
+
+	await expect(store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_retry_sync",
+		versionId: "ver_retry_sync",
+		mediaType: "text/markdown",
+	})).rejects.toThrow("Managed source could not be staged.");
+	expect((await lstat(documentDir)).isDirectory()).toBe(true);
+
+	await store.stageFromOriginal({
+		originalPath: original,
+		documentId: "doc_retry_sync",
+		versionId: "ver_retry_sync",
+		mediaType: "text/markdown",
+	});
+
+	expect(synced).toEqual([
+		layout.sourcesDir,
+		layout.sourcesDir,
+		documentDir,
+	]);
+});
+
 it("syncs directory boundaries in durable stage, finalize, and removal order", async () => {
 	const layout = await temporaryLayout();
 	const original = await writeFixture(layout.home, "durable.md", "managed");

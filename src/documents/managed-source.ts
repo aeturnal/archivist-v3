@@ -272,11 +272,11 @@ export class ManagedSourceStore {
 				throw new ManagedSourceError("Managed source entry is unsafe.");
 			}
 			const documentDir = join(this.sourcesDir, input.documentId);
-			const documentExisted = await secureDirectory(documentDir, false);
+			await secureDirectory(documentDir, false);
 			if (!(await secureDirectory(documentDir, true))) {
 				throw new ManagedSourceError("Managed source entry is unsafe.");
 			}
-			if (!documentExisted) await this.syncDirectory(this.sourcesDir);
+			await this.syncDirectory(this.sourcesDir);
 
 			let originalHandle: FileHandle | undefined;
 			let stagedHandle: FileHandle | undefined;
