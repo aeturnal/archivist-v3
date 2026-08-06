@@ -1,5 +1,7 @@
+import { connect } from "@lancedb/lancedb";
 import { expect, it } from "vitest";
 import {
+	expectedIdentity,
 	indexedChunk,
 	makeCorruptLanceFixture,
 	makeLanceFixture,
@@ -30,6 +32,51 @@ it("rejects missing, duplicate, extra, or wrong row identities", async () => {
 		await expect(
 			app.index.verify(chunk.versionId, expected, app.fingerprint),
 		).rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
+	}
+});
+
+it.each([
+	["text", { text: "corrupted text" }],
+	["heading", { headingPath: ["Corrupted heading"] }],
+	["content hash metadata", { contentHash: "corrupted-hash" }],
+	["character coordinate", { characterStart: 1 }],
+] as const)("rejects raw Lance %s corruption against the expected payload digest", async (_field, corruption) => {
+	const app = await makeLanceFixture(createLayer2Fingerprint());
+	const original = indexedChunk(app.fingerprint, "ver_payload", "payload");
+	const corrupted = { ...original, ...corruption };
+	app.index.close();
+	const connection = await connect(app.layout.lanceDbDir);
+	try {
+		const table = await connection.openTable("chunks");
+		try {
+			await table.add([{
+				row_id: corrupted.rowId,
+				document_id: corrupted.documentId,
+				version_id: corrupted.versionId,
+				chunk_id: corrupted.chunkId,
+				text: corrupted.text,
+				vector: Array.from(corrupted.vector),
+				heading_path_json: JSON.stringify(corrupted.headingPath),
+				character_start: corrupted.characterStart,
+				character_end: corrupted.characterEnd,
+				line_start: corrupted.lineStart,
+				line_end: corrupted.lineEnd,
+				content_hash: corrupted.contentHash,
+				chunking_version: corrupted.chunkingVersion,
+				index_fingerprint: corrupted.indexFingerprint,
+			}]);
+		} finally {
+			table.close();
+		}
+	} finally {
+		connection.close();
+	}
+	const index = await LanceChunkIndex.open(app.layout.lanceDbDir);
+	try {
+		await expect(index.verify(original.versionId, [expectedIdentity(original)], app.fingerprint))
+			.rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
+	} finally {
+		index.close();
 	}
 });
 

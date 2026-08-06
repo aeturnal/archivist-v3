@@ -589,6 +589,7 @@ it("reports readable counts when malformed profile integrity blocks startup", as
 	await registry.recordExpectedChunks("ver_active_cleanup_count", [{
 		chunkId: "chunk_active_cleanup_count",
 		rowId: "ver_active_cleanup_count_chunk_active_cleanup_count",
+		payloadDigest: "0".repeat(64),
 	}]);
 	await registry.markState("ver_active_cleanup_count", "embedding");
 	await registry.markState("ver_active_cleanup_count", "indexed", { actualChunkCount: 1 });

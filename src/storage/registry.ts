@@ -8,6 +8,7 @@ import {
 	createLayer2Fingerprint,
 } from "../config/fingerprint.js";
 import {
+	ExpectedChunkIdentitySchema,
 	IndexFingerprintSchema,
 	IndexFingerprintV2Schema,
 	type ActivationResult,
@@ -34,7 +35,7 @@ import {
 	type VersionPatch,
 } from "../domain/contracts.js";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const TRANSITIONS: Record<DocumentVersionState, readonly DocumentVersionState[]> = {
 	pending: ["copied", "failed"],
 	copied: ["chunking", "failed"],
@@ -242,6 +243,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 			CREATE TABLE expected_chunk_identities (
 				version_id TEXT NOT NULL REFERENCES document_versions(version_id) ON DELETE CASCADE,
 				ordinal INTEGER NOT NULL CHECK (ordinal >= 0), chunk_id TEXT NOT NULL, row_id TEXT NOT NULL,
+				payload_digest TEXT NOT NULL,
 				PRIMARY KEY (version_id, ordinal), UNIQUE (version_id, chunk_id), UNIQUE (version_id, row_id)
 			) STRICT;
 			CREATE TABLE cleanup_records (
@@ -262,7 +264,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		if (profile === undefined) throw registryError();
 		const fingerprint = fingerprintForValue(requiredString(profile, "value"));
 		if (fingerprint !== undefined) database.prepare("UPDATE profile_fingerprint SET fingerprint_json = ? WHERE id = 1").run(JSON.stringify(fingerprint));
-		database.prepare("UPDATE schema_meta SET version = 2 WHERE id = 1").run();
+		database.prepare("UPDATE schema_meta SET version = 3 WHERE id = 1").run();
 	}
 
 	close(): void { try { this.database.close(); } catch (error) { throw publicError(error); } }
@@ -314,8 +316,8 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 			const row = this.database.prepare("SELECT state FROM document_versions WHERE version_id = ?").get(versionId) as SqlRow | undefined;
 			if (row === undefined || readState(row) !== "chunking") throw invalidState();
 			this.database.prepare("DELETE FROM expected_chunk_identities WHERE version_id = ?").run(versionId);
-			const insert = this.database.prepare("INSERT INTO expected_chunk_identities (version_id, ordinal, chunk_id, row_id) VALUES (?, ?, ?, ?)");
-			expected.forEach((identity, ordinal) => insert.run(versionId, ordinal, identity.chunkId, identity.rowId));
+			const insert = this.database.prepare("INSERT INTO expected_chunk_identities (version_id, ordinal, chunk_id, row_id, payload_digest) VALUES (?, ?, ?, ?, ?)");
+			expected.forEach((identity, ordinal) => insert.run(versionId, ordinal, identity.chunkId, identity.rowId, identity.payloadDigest));
 			this.database.prepare("UPDATE document_versions SET expected_chunk_count = ?, updated_at = ? WHERE version_id = ?").run(expected.length, Date.now(), versionId);
 		}); } catch (error) { throw publicError(error); }
 	}
@@ -362,8 +364,8 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 			if (requiredString(row, "index_fingerprint") !== fingerprint.value) throw fingerprintMismatch();
 			if (fingerprint.schemaVersion === 2) {
 				const verified = row.verification_completed_at;
-				const identities = requiredNumber(this.database.prepare("SELECT COUNT(*) AS count FROM expected_chunk_identities WHERE version_id = ?").get(versionId) as SqlRow, "count");
-				if (typeof verified !== "number" || identities !== expected) throw invalidState();
+				const identities = this.expectedFor(versionId);
+				if (typeof verified !== "number" || identities.length !== expected) throw invalidState();
 			}
 			const now = Date.now();
 			const documentId = requiredString(row, "document_id");
@@ -519,7 +521,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		for (const item of input) {
 			this.assertExpected(item.expected); if (!Number.isInteger(item.actualChunkCount) || item.actualChunkCount <= 0 || item.actualChunkCount !== item.expected.length) throw registryError();
 			this.database.prepare("DELETE FROM expected_chunk_identities WHERE version_id = ?").run(item.versionId);
-			const insert = this.database.prepare("INSERT INTO expected_chunk_identities (version_id, ordinal, chunk_id, row_id) VALUES (?, ?, ?, ?)"); item.expected.forEach((identity, ordinal) => insert.run(item.versionId, ordinal, identity.chunkId, identity.rowId));
+			const insert = this.database.prepare("INSERT INTO expected_chunk_identities (version_id, ordinal, chunk_id, row_id, payload_digest) VALUES (?, ?, ?, ?, ?)"); item.expected.forEach((identity, ordinal) => insert.run(item.versionId, ordinal, identity.chunkId, identity.rowId, identity.payloadDigest));
 			if (this.database.prepare("UPDATE document_versions SET expected_chunk_count = ?, actual_chunk_count = ?, index_fingerprint = ?, verification_completed_at = ?, updated_at = ? WHERE version_id = ? AND state = 'ready'").run(item.expected.length, item.actualChunkCount, validatedFingerprint.value, Date.now(), Date.now(), item.versionId).changes !== 1) throw registryError();
 		}
 		this.database.prepare("UPDATE profile_fingerprint SET value = ?, fingerprint_json = ? WHERE id = 1").run(validatedFingerprint.value, JSON.stringify(validatedFingerprint));
@@ -550,8 +552,8 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		ORDER BY v.created_at, v.version_id
 	`).all() as SqlRow[]; }
 	private assertNoRunningRebuild(): void { const row = this.database.prepare("SELECT state FROM rebuild_operation WHERE id = 1").get() as SqlRow | undefined; if (row !== undefined && requiredString(row, "state") === "running") throw rebuildInProgress(); }
-	private assertExpected(expected: readonly ExpectedChunkIdentity[]): void { if (expected.length === 0) throw invalidState(); const chunks = new Set<string>(); const rows = new Set<string>(); for (const identity of expected) { if (typeof identity.chunkId !== "string" || identity.chunkId.length === 0 || typeof identity.rowId !== "string" || identity.rowId.length === 0 || chunks.has(identity.chunkId) || rows.has(identity.rowId)) throw invalidState(); chunks.add(identity.chunkId); rows.add(identity.rowId); } }
-	private expectedFor(versionId: VersionId): readonly ExpectedChunkIdentity[] { return this.database.prepare("SELECT chunk_id, row_id FROM expected_chunk_identities WHERE version_id = ? ORDER BY ordinal").all(versionId).map((row) => ({ chunkId: requiredString(row as SqlRow, "chunk_id"), rowId: requiredString(row as SqlRow, "row_id") })); }
+	private assertExpected(expected: readonly ExpectedChunkIdentity[]): void { if (expected.length === 0) throw invalidState(); const chunks = new Set<string>(); const rows = new Set<string>(); for (const identity of expected) { if (!Value.Check(ExpectedChunkIdentitySchema, identity) || chunks.has(identity.chunkId) || rows.has(identity.rowId)) throw invalidState(); chunks.add(identity.chunkId); rows.add(identity.rowId); } }
+	private expectedFor(versionId: VersionId): readonly ExpectedChunkIdentity[] { return this.database.prepare("SELECT chunk_id, row_id, payload_digest FROM expected_chunk_identities WHERE version_id = ? ORDER BY ordinal").all(versionId).map((row) => { const value = row as SqlRow; const identity = { chunkId: requiredString(value, "chunk_id"), rowId: requiredString(value, "row_id"), payloadDigest: requiredString(value, "payload_digest") }; if (!Value.Check(ExpectedChunkIdentitySchema, identity)) throw registryError(); return identity; }); }
 	private deleteEmptyDocument(documentId: string): void { this.database.prepare("DELETE FROM documents WHERE document_id = ? AND active_version_id IS NULL AND NOT EXISTS (SELECT 1 FROM document_versions WHERE document_id = ?)").run(documentId, documentId); }
 	private transaction<Value>(operation: () => Value): Value { this.database.exec("BEGIN IMMEDIATE;"); try { const value = operation(); this.database.exec("COMMIT;"); return value; } catch (error) { this.database.exec("ROLLBACK;"); throw error; } }
 	private versionSql(): string { return `SELECT v.version_id, v.document_id, d.normalized_name, d.display_name, v.content_hash, v.media_type, v.state, v.expected_chunk_count, v.actual_chunk_count, v.index_fingerprint, v.verification_completed_at FROM document_versions AS v JOIN documents AS d ON d.document_id = v.document_id`; }

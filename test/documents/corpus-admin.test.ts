@@ -6,12 +6,13 @@ import { readCorpusProfile } from "../../src/config/profile.js";
 import { CorpusHealthService } from "../../src/app/corpus-health.js";
 import { CorpusAdminService } from "../../src/documents/corpus-admin-service.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
-import type { LanceChunkIndex } from "../../src/storage/lance-index.js";
-import type { CorpusAdminServiceLike } from "../../src/domain/contracts.js";
+import { LanceChunkIndex } from "../../src/storage/lance-index.js";
+import type { CorpusAdminServiceLike, IndexedChunk } from "../../src/domain/contracts.js";
 import {
 	CountingFakeEmbeddingProvider,
 	makeLayer2Container,
 	makeLegacyLayer1Container,
+	replaceLanceChunk,
 	writeFixture,
 } from "../helpers.js";
 
@@ -272,6 +273,64 @@ it("reports committed removal truthfully when external cleanup fails", async () 
 	expect(await app.registry.getActive(active.documentId)).toBeUndefined();
 	expect((await app.registry.counts()).pendingCleanupCount).toBe(1);
 	expect(await app.sources.exists(active.documentId, active.activeVersionId)).toBe(true);
+});
+
+it.each([
+	["content hash metadata", { contentHash: "corrupted-content-hash" }],
+	["character coordinate", { characterStart: 1 }],
+] as const)("fails rebuild verification when raw Lance %s differs from the persisted payload digest", async (_field, corruption) => {
+	const app = await makeLegacyLayer1Container();
+	await app.seedLegacyActive("guide.md", "# Guide\nrebuild source");
+	const sourceIndex = (app as unknown as { readonly index: LanceChunkIndex }).index;
+	let corrupted = false;
+	const index = new Proxy(sourceIndex, {
+		get(target, property, receiver) {
+			const value = Reflect.get(target, property, receiver);
+			if (property === "index" && typeof value === "function") {
+				return async (chunks: readonly IndexedChunk[]) => {
+					await Reflect.apply(value, target, [chunks]);
+					if (!corrupted && chunks[0] !== undefined) {
+						corrupted = true;
+						await replaceLanceChunk(app.layout.lanceDbDir, chunks[0], corruption);
+					}
+				};
+			}
+			if (property === "verify") {
+				return async (...argumentsList: Parameters<typeof target.verify>) => {
+					const reopened = await LanceChunkIndex.open(app.layout.lanceDbDir);
+					try {
+						return await reopened.verify(...argumentsList);
+					} finally {
+						reopened.close();
+					}
+				};
+			}
+			return value;
+		},
+	});
+	const corpus = new CorpusAdminService({
+		layout: app.layout,
+		registry: app.registry,
+		index,
+		sources: app.sources,
+		embeddings: app.embeddings,
+		health: app.health,
+		cleanup: app.cleanup,
+	});
+
+	expect(await corpus.rebuild({ confirmed: true })).toEqual({
+		outcome: "failed",
+		documentCount: 1,
+		errors: [{
+			code: "ARCHIVIST_REBUILD_FAILED",
+			message: "The corpus rebuild failed.",
+		}],
+		legacyIncompleteCount: 0,
+	});
+	expect(await app.registry.readRebuildOperation()).toMatchObject({
+		state: "failed",
+		stableErrorCode: "ARCHIVIST_REBUILD_FAILED",
+	});
 });
 
 it("rebuilds an empty legacy corpus in place", async () => {

@@ -14,7 +14,10 @@ import {
 	type CleanupServiceLike,
 } from "./cleanup-service.js";
 import type { ManagedSourceOperations } from "./import-service.js";
+import { chunkMarkdownAtomicV2 } from "./chunker.js";
 import { isManagedSourceAbsentError } from "./managed-source.js";
+import { normalizeText } from "./text.js";
+import { nonVectorChunkPayloadDigest } from "../storage/chunk-payload.js";
 
 export { RECOVERY_ITEM_LIMIT } from "./cleanup-service.js";
 
@@ -63,6 +66,48 @@ function matchesHash(bytes: Uint8Array, expected: string): boolean {
 	return actual.length === expected.length && timingSafeEqual(
 		Buffer.from(actual),
 		Buffer.from(expected),
+	);
+}
+
+function expectedFromSource(
+	version: IncompleteVersion,
+	bytes: Uint8Array,
+	fingerprint: IndexFingerprintV2,
+) {
+	return chunkMarkdownAtomicV2(normalizeText(bytes).text, version.versionId).map(
+		(chunk) => {
+			const rowId = `${version.versionId}_${chunk.chunkId}`;
+			return {
+				chunkId: chunk.chunkId,
+				rowId,
+				payloadDigest: nonVectorChunkPayloadDigest({
+					rowId,
+					documentId: version.documentId,
+					versionId: version.versionId,
+					chunkId: chunk.chunkId,
+					text: chunk.text,
+					headingPath: chunk.headingPath,
+					characterStart: chunk.characterStart,
+					characterEnd: chunk.characterEnd,
+					lineStart: chunk.lineStart,
+					lineEnd: chunk.lineEnd,
+					contentHash: version.contentHash,
+					chunkingVersion: chunk.chunkingVersion,
+					indexFingerprint: fingerprint.value,
+				}),
+			};
+		},
+	);
+}
+
+function sameExpected(
+	first: readonly { readonly chunkId: string; readonly rowId: string; readonly payloadDigest: string }[],
+	second: readonly { readonly chunkId: string; readonly rowId: string; readonly payloadDigest: string }[],
+): boolean {
+	return first.length === second.length && first.every((identity, index) =>
+		identity.chunkId === second[index]?.chunkId &&
+		identity.rowId === second[index]?.rowId &&
+		identity.payloadDigest === second[index]?.payloadDigest,
 	);
 }
 
@@ -168,15 +213,17 @@ export class RecoveryService implements RecoveryServiceLike {
 		}
 		const staged = await this.readManaged(version);
 		if (!matchesHash(staged.bytes, version.contentHash)) throw recoveryFailure();
+		const expected = expectedFromSource(version, staged.bytes, fingerprint);
+		if (!sameExpected(expected, version.expected)) throw recoveryFailure();
 		const verification = await this.dependencies.index.verify(
 			version.versionId,
-			version.expected,
+			expected,
 			fingerprint,
 		);
 		if (
 			verification.versionId !== version.versionId ||
-			verification.expectedChunkCount !== version.expected.length ||
-			verification.actualChunkCount !== version.expected.length
+			verification.expectedChunkCount !== expected.length ||
+			verification.actualChunkCount !== expected.length
 		) {
 			throw recoveryFailure();
 		}

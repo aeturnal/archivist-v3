@@ -8,6 +8,7 @@ import {
 	CitationSchema,
 	CorpusStatusSchema,
 	DocumentSummarySchema,
+	ExpectedChunkIdentitySchema,
 	EvidenceReadRequestSchema,
 	ImportRequestSchema,
 	IndexFingerprintSchema,
@@ -70,6 +71,15 @@ const validSchemas: readonly [string, TSchema, unknown][] = [
 		{ paths: ["/tmp/document.md"], confirmReplacement: false },
 	],
 	["document summary", DocumentSummarySchema, documentSummary],
+	[
+		"expected chunk identity",
+		ExpectedChunkIdentitySchema,
+		{
+			chunkId: "chunk-1",
+			rowId: "row-1",
+			payloadDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		},
+	],
 	[
 		"trace event",
 		TraceEventSchema,
@@ -192,6 +202,20 @@ describe("import bounds", () => {
 				confirmReplacement: false,
 			}),
 		).toBe(expected);
+	});
+});
+
+describe("expected chunk identity", () => {
+	it.each([
+		"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+		"abcdef",
+	])("accepts only exact lowercase SHA-256 digest %s", (payloadDigest) => {
+		expect(Value.Check(ExpectedChunkIdentitySchema, {
+			chunkId: "chunk-1",
+			rowId: "row-1",
+			payloadDigest,
+		})).toBe(payloadDigest.length === 64 && payloadDigest === payloadDigest.toLowerCase());
 	});
 });
 

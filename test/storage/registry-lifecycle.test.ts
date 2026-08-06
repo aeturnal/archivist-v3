@@ -61,10 +61,33 @@ it("migrates a valid schema-1 registry without changing its v1 fingerprint", asy
 	try {
 		expect(
 			database.prepare("SELECT version FROM schema_meta WHERE id = 1").get(),
-		).toEqual({ version: 2 });
+		).toEqual({ version: 3 });
 	} finally {
 		database.close();
 	}
+});
+
+it("rejects a schema-2 registry because expected payload digests were not part of that durable contract", async () => {
+	const layout = await temporaryLayout();
+	const registry = await SqliteCorpusRegistry.open(
+		layout.registryPath,
+		createLayer2Fingerprint(),
+	);
+	registry.close();
+	const database = new DatabaseSync(layout.registryPath);
+	try {
+		database.prepare("UPDATE schema_meta SET version = 2 WHERE id = 1").run();
+	} finally {
+		database.close();
+	}
+
+	await expect(SqliteCorpusRegistry.open(
+		layout.registryPath,
+		createLayer2Fingerprint(),
+	)).rejects.toEqual({
+		code: "ARCHIVIST_REGISTRY_ERROR",
+		message: "The corpus registry operation failed.",
+	});
 });
 
 it("consumes never-active v1 incomplete versions into exact cleanup IDs when starting a v2 rebuild", async () => {
@@ -352,12 +375,17 @@ it("records only nonempty unique expected identities before verification", async
 	});
 	await expect(
 		app.registry.recordExpectedChunks(version.versionId, [
-			{ chunkId: "chunk_a", rowId: "row_a" },
-			{ chunkId: "chunk_a", rowId: "row_b" },
+			{ chunkId: "chunk_a", rowId: "row_a", payloadDigest: "0".repeat(64) },
+			{ chunkId: "chunk_a", rowId: "row_b", payloadDigest: "0".repeat(64) },
 		]),
 	).rejects.toMatchObject({ code: "ARCHIVIST_INVALID_DOCUMENT_STATE" });
+	await expect(app.registry.recordExpectedChunks(version.versionId, [{
+		chunkId: "chunk_a",
+		rowId: "row_a",
+		payloadDigest: "A".repeat(64),
+	}])).rejects.toMatchObject({ code: "ARCHIVIST_INVALID_DOCUMENT_STATE" });
 	await app.registry.recordExpectedChunks(version.versionId, [
-		{ chunkId: "chunk_a", rowId: "row_a" },
+		{ chunkId: "chunk_a", rowId: "row_a", payloadDigest: "0".repeat(64) },
 	]);
 	await app.registry.markState(version.versionId, "embedding");
 	await app.registry.markState(version.versionId, "indexed");
@@ -366,7 +394,7 @@ it("records only nonempty unique expected identities before verification", async
 	});
 	await app.registry.recordVerification(version.versionId, 1);
 	expect(await app.registry.expectedChunks(version.versionId)).toEqual([
-		{ chunkId: "chunk_a", rowId: "row_a" },
+		{ chunkId: "chunk_a", rowId: "row_a", payloadDigest: "0".repeat(64) },
 	]);
 });
 
@@ -811,7 +839,7 @@ it.each(invalidV2Fingerprints)("rejects %s when completing a rebuild without mut
 	await expect(
 		app.registry.completeRebuild(
 			operation.operationId,
-			[{ versionId: ready.versionId, expected: [{ chunkId: "chunk_invalid", rowId: "row_invalid" }], actualChunkCount: 1 }],
+			[{ versionId: ready.versionId, expected: [{ chunkId: "chunk_invalid", rowId: "row_invalid", payloadDigest: "0".repeat(64) }], actualChunkCount: 1 }],
 			fingerprint as never,
 		),
 	).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
@@ -833,7 +861,7 @@ it("keeps the rebuild fence through registry completion and removes it only afte
 	const operation = await app.registry.beginRebuild(createLayer2Fingerprint());
 	await app.registry.completeRebuild(
 		operation.operationId,
-		[{ versionId: ready.versionId, expected: [{ chunkId: "chunk_rebuilt", rowId: "row_rebuilt" }], actualChunkCount: 1 }],
+		[{ versionId: ready.versionId, expected: [{ chunkId: "chunk_rebuilt", rowId: "row_rebuilt", payloadDigest: "0".repeat(64) }], actualChunkCount: 1 }],
 		createLayer2Fingerprint(),
 	);
 
@@ -860,6 +888,6 @@ it("keeps the rebuild fence through registry completion and removes it only afte
 	await finalizable.finishRebuild(operation.operationId, createLayer2Fingerprint());
 	await expect(app.registry.readRebuildOperation()).resolves.toBeUndefined();
 	expect(await app.registry.expectedChunks(ready.versionId)).toEqual([
-		{ chunkId: "chunk_rebuilt", rowId: "row_rebuilt" },
+		{ chunkId: "chunk_rebuilt", rowId: "row_rebuilt", payloadDigest: "0".repeat(64) },
 	]);
 });

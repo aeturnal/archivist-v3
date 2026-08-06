@@ -68,6 +68,7 @@ export interface DocumentInspection extends DocumentSummary {
 export interface ExpectedChunkIdentity {
 	readonly chunkId: ChunkId;
 	readonly rowId: string;
+	readonly payloadDigest: string;
 }
 export type CleanupKind =
 	| "superseded_version"
@@ -277,6 +278,18 @@ const DocumentIdSchema = Type.Unsafe<DocumentId>(Type.String({ minLength: 1 }));
 const VersionIdSchema = Type.Unsafe<VersionId>(Type.String({ minLength: 1 }));
 const EvidenceIdSchema = Type.Unsafe<EvidenceId>(Type.String({ minLength: 1 }));
 const QueryRunIdSchema = Type.Unsafe<QueryRunId>(Type.String({ minLength: 1 }));
+
+export const PayloadDigestSchema = Type.String({
+	pattern: "^[0-9a-f]{64}$",
+});
+export const ExpectedChunkIdentitySchema = Type.Object(
+	{
+		chunkId: Type.Unsafe<ChunkId>(Type.String({ minLength: 1 })),
+		rowId: Type.String({ minLength: 1 }),
+		payloadDigest: PayloadDigestSchema,
+	},
+	{ additionalProperties: false },
+);
 
 export const AnswerStatusSchema = Type.Union([
 	Type.Literal("grounded"),

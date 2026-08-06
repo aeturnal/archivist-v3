@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { link, symlink, unlink } from "node:fs/promises";
 import { createArchivistContainer } from "../../src/app/container.js";
 import { join } from "node:path";
@@ -14,6 +15,7 @@ import {
 	createSchema1InterruptedCorpusFixture,
 	indexedChunk,
 	makeLayer2Container,
+	replaceLanceChunk,
 	temporaryLayout,
 	writeFixture,
 } from "../helpers.js";
@@ -22,6 +24,7 @@ import { createLayer1Fingerprint, createLayer2Fingerprint } from "../../src/conf
 import { DatabaseSync } from "node:sqlite";
 import { ManagedSourceStore } from "../../src/documents/managed-source.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
+import { nonVectorChunkPayloadDigest } from "../../src/storage/chunk-payload.js";
 import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
 
 class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
@@ -65,13 +68,7 @@ async function seedIndexedNeverActive(
 	await app.registry.markState(versionId, "copied");
 	await app.registry.markState(versionId, "chunking");
 	const chunks = chunkMarkdownAtomicV2(contents, versionId);
-	const expected = chunks.map((chunk) => ({
-		chunkId: chunk.chunkId,
-		rowId: `${versionId}_${chunk.chunkId}`,
-	}));
-	await app.registry.recordExpectedChunks(versionId, expected);
-	await app.registry.markState(versionId, "embedding");
-	await app.index.index(chunks.map((chunk) => ({
+	const indexed = chunks.map((chunk) => ({
 		rowId: `${versionId}_${chunk.chunkId}`,
 		documentId,
 		versionId,
@@ -86,7 +83,15 @@ async function seedIndexedNeverActive(
 		contentHash: copy.contentHash,
 		chunkingVersion: chunk.chunkingVersion,
 		indexFingerprint: app.layout.fingerprint.value,
-	})));
+	}));
+	const expected = indexed.map(({ vector: _vector, ...chunk }) => ({
+		chunkId: chunk.chunkId,
+		rowId: chunk.rowId,
+		payloadDigest: nonVectorChunkPayloadDigest(chunk),
+	}));
+	await app.registry.recordExpectedChunks(versionId, expected);
+	await app.registry.markState(versionId, "embedding");
+	await app.index.index(indexed);
 	await app.registry.markState(versionId, "indexed", { actualChunkCount: chunks.length });
 	if (finalize) await app.sources.finalize(documentId, versionId);
 	return { documentId, versionId };
@@ -173,6 +178,50 @@ it("locally verifies and activates staged and finalized indexed versions", async
 	expect((await app.registry.getActive(staged.documentId))?.versionId).toBe(staged.versionId);
 	expect((await app.registry.getActive(finalized.documentId))?.versionId).toBe(finalized.versionId);
 	expect(Buffer.from(await app.sources.readFinal(staged.documentId, staged.versionId)).toString()).toBe("# Staged\ncomplete");
+});
+
+it("fails recovery verification when raw Lance heading metadata differs from the persisted payload digest", async () => {
+	const app = await makeLayer2Container();
+	const contents = "# Heading\nsource";
+	const work = await seedIndexedNeverActive(app, "heading-corruption.md", contents);
+	const draft = chunkMarkdownAtomicV2(contents, work.versionId)[0];
+	if (draft === undefined) throw new Error("Expected one chunk.");
+	const bytes = await app.sources.readStaged(work.documentId, work.versionId);
+	const original = {
+		rowId: `${work.versionId}_${draft.chunkId}`,
+		documentId: work.documentId,
+		versionId: work.versionId,
+		chunkId: draft.chunkId,
+		text: draft.text,
+		vector: new Float32Array([1, ...Array(1535).fill(0)]),
+		headingPath: draft.headingPath,
+		characterStart: draft.characterStart,
+		characterEnd: draft.characterEnd,
+		lineStart: draft.lineStart,
+		lineEnd: draft.lineEnd,
+		contentHash: createHash("sha256").update(bytes).digest("hex"),
+		chunkingVersion: draft.chunkingVersion,
+		indexFingerprint: app.layout.fingerprint.value,
+	};
+	app.index.close();
+	await replaceLanceChunk(app.layout.lanceDbDir, original, {
+		headingPath: ["Corrupted heading"],
+	});
+	const index = await LanceChunkIndex.open(app.layout.lanceDbDir);
+	try {
+		const cleanup = new CleanupService({ registry: app.registry, index, sources: app.sources });
+		const report = await new RecoveryService({
+			layout: app.layout,
+			registry: app.registry,
+			index,
+			sources: app.sources,
+			cleanup,
+		}).recover();
+		expect(report).toMatchObject({ activatedVersions: 0, failedVersions: 1 });
+		expect(await app.registry.getActive(work.documentId)).toBeUndefined();
+	} finally {
+		index.close();
+	}
 });
 
 it("recovers a crash after the final hard link but before the staged unlink", async () => {

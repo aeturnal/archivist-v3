@@ -24,6 +24,7 @@ import {
 	type VersionVerification,
 } from "../domain/contracts.js";
 import { EMBEDDING_DIMENSIONS } from "../embeddings/provider.js";
+import { nonVectorChunkPayloadDigest } from "./chunk-payload.js";
 
 const TABLE_NAME = "chunks";
 const FINGERPRINT_METADATA_KEY = "archivist.index-fingerprint";
@@ -538,7 +539,7 @@ export class LanceChunkIndex implements VectorIndex {
 				throw verificationError();
 			}
 			const expectedByChunk = new Map(
-				normalizedExpected.map((item) => [item.chunkId, item.rowId]),
+				normalizedExpected.map((item) => [item.chunkId, item]),
 			);
 			if (expectedByChunk.size !== normalizedExpected.length) {
 				throw verificationError();
@@ -550,7 +551,13 @@ export class LanceChunkIndex implements VectorIndex {
 				if (actualChunks.has(chunk.chunkId) || actualRows.has(chunk.rowId)) {
 					throw verificationError();
 				}
-				if (expectedByChunk.get(chunk.chunkId) !== chunk.rowId) {
+				const identity = expectedByChunk.get(chunk.chunkId);
+				if (
+					identity === undefined ||
+					identity.rowId !== chunk.rowId ||
+					("payloadDigest" in identity &&
+						nonVectorChunkPayloadDigest(chunk) !== identity.payloadDigest)
+				) {
 					throw verificationError();
 				}
 				actualChunks.add(chunk.chunkId);

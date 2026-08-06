@@ -43,6 +43,7 @@ import { AnswerPublicationService } from "../src/evidence/publication.js";
 import { RunEvidenceStore } from "../src/evidence/run-store.js";
 import { SearchService } from "../src/retrieval/search-service.js";
 import { LanceChunkIndex } from "../src/storage/lance-index.js";
+import { nonVectorChunkPayloadDigest } from "../src/storage/chunk-payload.js";
 import { connect } from "@lancedb/lancedb";
 import { SqliteCorpusRegistry } from "../src/storage/registry.js";
 import { ProcessTraceStore } from "../src/trace/trace.js";
@@ -97,6 +98,15 @@ export function indexedChunk(
 		chunkingVersion: fingerprint.chunkingVersion,
 		indexFingerprint: fingerprint.value,
 		...overrides,
+	};
+}
+
+export function expectedIdentity(chunk: IndexedChunk): ExpectedChunkIdentity {
+	const { vector: _vector, ...payload } = chunk;
+	return {
+		chunkId: chunk.chunkId,
+		rowId: chunk.rowId,
+		payloadDigest: nonVectorChunkPayloadDigest(payload),
 	};
 }
 
@@ -182,8 +192,46 @@ export async function makeCorruptLanceFixture(
 		layout: app.layout,
 		index,
 		fingerprint: createLayer2Fingerprint(),
-		expected: [{ chunkId: "chunk_bad", rowId: "ver_bad_chunk_bad" }],
+		expected: [expectedIdentity(indexedChunk(createLayer2Fingerprint(), "ver_bad", "bad", {
+			text: "bad",
+			headingPath: ["Bad"],
+		}))],
 	};
+}
+
+export async function replaceLanceChunk(
+	uri: string,
+	chunk: IndexedChunk,
+	corruption: Partial<IndexedChunk>,
+): Promise<void> {
+	const stored = { ...chunk, ...corruption };
+	const connection = await connect(uri);
+	try {
+		const table = await connection.openTable("chunks");
+		try {
+			await table.delete(`version_id = '${chunk.versionId}'`);
+			await table.add([{
+				row_id: stored.rowId,
+				document_id: stored.documentId,
+				version_id: stored.versionId,
+				chunk_id: stored.chunkId,
+				text: stored.text,
+				vector: Array.from(stored.vector),
+				heading_path_json: JSON.stringify(stored.headingPath),
+				character_start: stored.characterStart,
+				character_end: stored.characterEnd,
+				line_start: stored.lineStart,
+				line_end: stored.lineEnd,
+				content_hash: stored.contentHash,
+				chunking_version: stored.chunkingVersion,
+				index_fingerprint: stored.indexFingerprint,
+			}]);
+		} finally {
+			table.close();
+		}
+	} finally {
+		connection.close();
+	}
 }
 
 export async function tableNames(uri: string): Promise<readonly string[]> {
@@ -375,6 +423,7 @@ export async function seedIndexedVersion(
 	await fixture.registry.recordExpectedChunks(version.versionId, [{
 		chunkId: `chunk_${version.versionId}`,
 		rowId: `${version.versionId}_chunk_${version.versionId}`,
+		payloadDigest: "0".repeat(64),
 	}]);
 	await fixture.registry.markState(version.versionId, "embedding");
 	await fixture.registry.markState(

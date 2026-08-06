@@ -29,6 +29,7 @@ import type { CleanupServiceLike } from "./cleanup-service.js";
 import { chunkMarkdownAtomicV2, type ChunkDraft } from "./chunker.js";
 import type { ManagedSourceOperations } from "./import-service.js";
 import { normalizeText } from "./text.js";
+import { nonVectorChunkPayloadDigest } from "../storage/chunk-payload.js";
 
 export interface CorpusAdminServiceDependencies {
 	readonly layout: ArchivistLayout;
@@ -206,13 +207,13 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 				assertHash(bytes, version.contentHash);
 				const chunks = this.chunk(normalizeText(bytes).text, version.versionId);
 				if (chunks.length === 0) throw new Error("Managed source produced no chunks.");
-				const expected = chunks.map((chunk) => ({
+				const indexed = await this.embedChunks(chunks, version, target.value);
+				const expected = indexed.map(({ vector: _vector, ...chunk }) => ({
 					chunkId: chunk.chunkId,
-					rowId: `${version.versionId}_${chunk.chunkId}`,
+					rowId: chunk.rowId,
+					payloadDigest: nonVectorChunkPayloadDigest(chunk),
 				}));
-				await this.dependencies.index.index(
-					await this.embedChunks(chunks, version, target.value),
-				);
+				await this.dependencies.index.index(indexed);
 				const confirmation = await this.dependencies.index.verify(
 					version.versionId,
 					expected,

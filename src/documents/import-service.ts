@@ -11,6 +11,7 @@ import type {
 	StageManagedSourceInput,
 } from "./managed-source.js";
 import { normalizeText } from "./text.js";
+import { nonVectorChunkPayloadDigest } from "../storage/chunk-payload.js";
 import type {
 	CorpusHealthServiceLike,
 	CorpusRegistry,
@@ -257,13 +258,14 @@ export class ImportService {
 			if (chunks.length === 0) {
 				throw new ImportServiceError(zeroChunksFailure());
 			}
-			const expected = chunks.map((chunk) => ({
+			const indexed = await this.embedChunks(chunks, created, copy.contentHash);
+			const expected = indexed.map(({ vector: _vector, ...chunk }) => ({
 				chunkId: chunk.chunkId,
-				rowId: `${created.versionId}_${chunk.chunkId}`,
+				rowId: chunk.rowId,
+				payloadDigest: nonVectorChunkPayloadDigest(chunk),
 			}));
 			await this.dependencies.registry.recordExpectedChunks(created.versionId, expected);
 			await this.dependencies.registry.markState(created.versionId, "embedding");
-			const indexed = await this.embedChunks(chunks, created, copy.contentHash);
 			await this.dependencies.index.index(indexed);
 			await this.dependencies.registry.markState(created.versionId, "indexed", {
 				actualChunkCount: chunks.length,
@@ -316,17 +318,15 @@ export class ImportService {
 	private async verifyActive(active: {
 		readonly documentId: DocumentId;
 		readonly versionId: VersionId;
+		readonly contentHash: string;
 	}): Promise<void> {
-		const normalized = normalizeText(
+		assertHash(
 			await this.dependencies.sources.readFinal(active.documentId, active.versionId),
-		).text;
-		const chunks = chunkMarkdownAtomicV2(normalized, active.versionId);
+			active.contentHash,
+		);
 		await this.dependencies.index.verify(
 			active.versionId,
-			chunks.map((chunk) => ({
-				chunkId: chunk.chunkId,
-				rowId: `${active.versionId}_${chunk.chunkId}`,
-			})),
+			await this.dependencies.registry.expectedChunks(active.versionId),
 			this.dependencies.fingerprint,
 		);
 	}

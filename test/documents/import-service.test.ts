@@ -4,9 +4,10 @@ import { expect, it } from "vitest";
 import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
 import { ImportService } from "../../src/documents/import-service.js";
-import type { EmbeddingProvider } from "../../src/domain/contracts.js";
+import type { EmbeddingProvider, IndexedChunk } from "../../src/domain/contracts.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
-import { makeOfflineImportService, writeFixture } from "../helpers.js";
+import { makeOfflineImportService, replaceLanceChunk, writeFixture } from "../helpers.js";
+import { LanceChunkIndex } from "../../src/storage/lance-index.js";
 
 class RecordingEmbeddingProvider implements EmbeddingProvider {
 	readonly provider = "fake" as const;
@@ -28,6 +29,38 @@ function reportText(value: unknown): string {
 async function managedFileNames(sourcesDir: string): Promise<readonly string[]> {
 	const entries = await readdir(sourcesDir, { recursive: true, withFileTypes: true });
 	return entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
+}
+
+function corruptAfterIndex(
+	app: Awaited<ReturnType<typeof makeOfflineImportService>>,
+	corruption: Partial<IndexedChunk>,
+): typeof app.index {
+	let corrupted = false;
+	return new Proxy(app.index, {
+		get(target, property, receiver) {
+			const value = Reflect.get(target, property, receiver);
+			if (property === "index" && typeof value === "function") {
+				return async (chunks: readonly IndexedChunk[]) => {
+					await Reflect.apply(value, target, [chunks]);
+					if (!corrupted && chunks[0] !== undefined) {
+						corrupted = true;
+						await replaceLanceChunk(app.layout.lanceDbDir, chunks[0], corruption);
+					}
+				};
+			}
+			if (property === "verify") {
+				return async (...argumentsList: Parameters<typeof target.verify>) => {
+					const reopened = await LanceChunkIndex.open(app.layout.lanceDbDir);
+					try {
+						return await reopened.verify(...argumentsList);
+					} finally {
+						reopened.close();
+					}
+				};
+			}
+			return value;
+		},
+	});
 }
 
 function failOnceAt<Target extends object>(
@@ -415,6 +448,32 @@ it("compensates a zero-chunk first import so a same-name retry succeeds", async 
 		(await app.imports.import({ paths: [retry], confirmReplacement: false }))
 			.items[0]?.outcome,
 	).toBe("imported");
+});
+
+it("fails activation with a redacted result when raw Lance text differs from the persisted payload digest", async () => {
+	const app = await makeOfflineImportService();
+	const original = await writeFixture(app.layout.home, "corrupt.md", "# Corrupt\noriginal text");
+	const imports = new ImportService({
+		registry: app.registry,
+		sources: app.sources,
+		embeddings: app.embeddings,
+		index: corruptAfterIndex(app, { text: "corrupted text" }),
+		fingerprint: app.layout.fingerprint,
+		health: app.health,
+		cleanup: app.cleanup,
+	});
+
+	expect(await imports.import({ paths: [original], confirmReplacement: false })).toEqual({
+		items: [{
+			normalizedName: "corrupt.md",
+			outcome: "failed",
+			error: {
+				code: "ARCHIVIST_INDEX_VERIFY_MISMATCH",
+				message: "The stored chunk IDs do not match the expected version.",
+			},
+		}],
+	});
+	expect(await app.registry.listActive()).toEqual([]);
 });
 
 it("embeds no more than 32 chunks per provider call", async () => {

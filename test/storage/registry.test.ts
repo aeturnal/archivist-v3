@@ -177,7 +177,7 @@ it.skipIf(process.platform === "win32")(
 	},
 );
 
-it("persists schema version 2 and WAL with configured foreign keys", async () => {
+it("persists schema version 3 and WAL with configured foreign keys", async () => {
 	const layout = await temporaryLayout();
 	await openRegistry(layout.registryPath, layout.fingerprint);
 	const database = new DatabaseSync(layout.registryPath);
@@ -185,7 +185,7 @@ it("persists schema version 2 and WAL with configured foreign keys", async () =>
 	try {
 		expect(
 			database.prepare("SELECT version FROM schema_meta WHERE id = 1").get(),
-		).toEqual({ version: 2 });
+		).toEqual({ version: 3 });
 		expect(database.prepare("PRAGMA journal_mode").get()).toEqual({
 			journal_mode: "wal",
 		});
