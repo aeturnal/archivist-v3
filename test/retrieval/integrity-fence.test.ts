@@ -1,8 +1,9 @@
 import { expect, it, vi } from "vitest";
-import { QUERY_LIMITS, type VectorHit } from "../../src/domain/contracts.js";
+import { QUERY_LIMITS, type VectorIndex, type VectorHit } from "../../src/domain/contracts.js";
 import { RunEvidenceStore } from "../../src/evidence/run-store.js";
 import { SearchService } from "../../src/retrieval/search-service.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
+import { nonVectorChunkPayloadDigest } from "../../src/storage/chunk-payload.js";
 import { ProcessTraceStore } from "../../src/trace/trace.js";
 import {
 	CountingFakeEmbeddingProvider,
@@ -55,14 +56,15 @@ it("issues no partial evidence when one bounded active candidate fails verificat
 	const evidence = new RunEvidenceStore();
 	const traces = new ProcessTraceStore();
 	let issued = 0;
+	const index: Pick<VectorIndex, "assertFingerprint" | "search" | "verify"> = {
+		assertFingerprint: app.index.assertFingerprint.bind(app.index),
+		verify: app.index.verify.bind(app.index),
+		search: async () => staleHits as readonly VectorHit[],
+	};
 	const search = new SearchService({
 		registry: app.registry,
 		embeddings: app.embeddings,
-		index: {
-			assertFingerprint: app.index.assertFingerprint.bind(app.index),
-			verify: app.index.verify.bind(app.index),
-			search: async () => staleHits as readonly VectorHit[],
-		},
+		index,
 		health: app.health,
 		evidence: {
 			begin: evidence.begin.bind(evidence),
@@ -239,10 +241,17 @@ it("looks up and verifies no more than 12 candidate versions", async () => {
 					displayName: `candidate-${index}.md`,
 				}));
 			},
-			expectedChunks: async (versionId) => [{
-				chunkId: `chunk_${versionId}`,
-				rowId: `row_${versionId}`,
-			}],
+			expectedChunks: async (versionId) => {
+				const identity = hits.find((hit) => hit.versionId === versionId);
+				if (identity === undefined) {
+					throw new Error(`Expected a test hit for version ${versionId}.`);
+				}
+				return [{
+					chunkId: identity.chunkId,
+					rowId: identity.rowId,
+					payloadDigest: nonVectorChunkPayloadDigest(identity),
+				}];
+			},
 		},
 		embeddings: app.embeddings,
 		index: {
