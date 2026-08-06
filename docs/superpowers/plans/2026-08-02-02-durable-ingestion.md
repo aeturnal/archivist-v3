@@ -276,6 +276,7 @@ interface CorpusRegistry {
     readonly expected: readonly ExpectedChunkIdentity[];
     readonly actualChunkCount: number;
   }[], fingerprint: IndexFingerprintV2): Promise<void>;
+  finishRebuild(operationId: string, fingerprint: IndexFingerprintV2): Promise<void>;
 }
 
 interface VectorIndex {
@@ -589,7 +590,7 @@ it("stores one rebuild operation and requires its ID to complete or fail", async
 });
 ```
 
-Add schema-1 fixture and transaction-race tests proving that a preview exposes only a safe never-active legacy count/warning, and confirmed `beginRebuild` atomically rejects existing cleanup, a running operation, current-v2 incomplete work, and active-pointer legacy work. It alone transitions approved exact-v1 never-active attempts to failed, creates cleanup, and returns their opaque cleanup IDs/count with the running singleton. A fresh `beginRebuild` overwrites only the failed singleton row with a new opaque operation ID. `markInterruptedRebuildFailed` changes only `running` to `failed` and returns whether it changed a row. Successful completion updates all supplied active-version expected identities/counts/fingerprints plus registry profile fingerprint in one transaction and removes the singleton operation row; it retains no operation history.
+Add schema-1 fixture and transaction-race tests proving that a preview exposes only a safe never-active legacy count/warning, and confirmed `beginRebuild` atomically rejects existing cleanup, a running operation, current-v2 incomplete work, and active-pointer legacy work. It alone transitions approved exact-v1 never-active attempts to failed, creates cleanup, and returns their opaque cleanup IDs/count with the running singleton. A fresh `beginRebuild` overwrites only the failed singleton row with a new opaque operation ID. `markInterruptedRebuildFailed` changes only `running` to `failed` and returns whether it changed a row. `completeRebuild` updates all supplied active-version expected identities/counts/fingerprints plus registry profile fingerprint in one transaction while retaining the running singleton. After agreement and readiness checks, `finishRebuild` removes the singleton operation row; it retains no operation history.
 
 - [ ] **Step 4: Run RED tests**
 
@@ -1310,8 +1311,9 @@ For `confirmed: false`, return only safe active-document and approved legacy-inc
 4. Call `resetForConfirmedRebuild(v2)` on the one `chunks` table.
 5. For each existing active version, normalize its managed bytes, call `chunkMarkdownAtomicV2` with the same version ID, embed in batches of 32, index v2 rows, and exact-verify expected chunk/row IDs and vectors. Keep the computed expected identities/counts in bounded per-document data; do not create replacement versions.
 6. After every document verifies, call `replaceCorpusProfileForConfirmedRebuild(layout, previouslyReadProfile, v2)`.
-7. Call `completeRebuild(operationId, verifiedVersions, v2)` in one SQLite transaction. That updates active version expected identities/counts/fingerprint, registry fingerprint, and removes the singleton operation.
-8. Re-read all three fingerprints and status; return rebuilt only when health is ready.
+7. Call `completeRebuild(operationId, verifiedVersions, v2)` in one SQLite transaction. That updates active version expected identities/counts/fingerprint and registry fingerprint while retaining the running singleton and its fence.
+8. Re-read all three fingerprints, require profile/Lance/registry agreement, and run the readiness checks.
+9. Call `finishRebuild(operationId, v2)` as the final action; it removes the running singleton and its fence. Return rebuilt only after it succeeds.
 
 On any failure after beginning the operation, call `failRebuild` with an allowlisted stable code. Do not delete managed sources other than already authorized cleanup, restore old vectors, report ready, or continue automatically. A crash after profile replacement but before SQLite completion leaves disagreement plus an interrupted operation; startup marks it failed and a fresh confirmed request resets/rebuilds again.
 
