@@ -527,6 +527,7 @@ export type RebuildReport = Static<typeof RebuildReportSchema>;
 
 export interface CorpusHealthServiceLike {
 	status(): Promise<CorpusStatus>;
+	assertReadyForRebuildCompletion(operationId: string): Promise<void>;
 	assertImportable(): Promise<void>;
 	preflightSearch(): Promise<CorpusStatus>;
 }

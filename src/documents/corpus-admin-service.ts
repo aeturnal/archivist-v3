@@ -230,6 +230,7 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 			} catch {
 				throw new Error("Rebuild fingerprint agreement failed.");
 			}
+			await this.dependencies.health.assertReadyForRebuildCompletion(operationId);
 			await this.dependencies.registry.finishRebuild(operationId, target);
 			return { outcome: "rebuilt", documentCount, errors: [] };
 		} catch {

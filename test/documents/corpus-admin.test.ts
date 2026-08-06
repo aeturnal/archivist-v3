@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createLayer2Fingerprint } from "../../src/config/fingerprint.js";
 import { readCorpusProfile } from "../../src/config/profile.js";
+import { CorpusHealthService } from "../../src/app/corpus-health.js";
 import { CorpusAdminService } from "../../src/documents/corpus-admin-service.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import type { LanceChunkIndex } from "../../src/storage/lance-index.js";
@@ -523,6 +524,41 @@ it("keeps the rebuild fence when a post-completion fingerprint differs despite s
 	});
 
 	expect(await corpus.rebuild({ confirmed: true })).toMatchObject({ outcome: "failed" });
+	expect(await app.registry.readRebuildOperation()).toMatchObject({
+		state: "failed",
+		stableErrorCode: "ARCHIVIST_REBUILD_FAILED",
+	});
+});
+
+it("keeps the durable fence when another health integrity blocker remains after fingerprints agree", async () => {
+	const app = await makeLegacyLayer1Container();
+	const health = new CorpusHealthService({
+		layout: app.layout,
+		registry: new Proxy(app.registry, {
+			get(target, property, receiver) {
+				if (property === "counts") {
+					return async () => { throw new Error("unreadable health counts"); };
+				}
+				return Reflect.get(target, property, receiver);
+			},
+		}),
+		index: app.index,
+	});
+	const corpus = new CorpusAdminService({
+		layout: app.layout,
+		registry: app.registry,
+		index: app.index,
+		sources: app.sources,
+		embeddings: app.embeddings,
+		health,
+		cleanup: app.cleanup,
+	});
+
+	expect(await corpus.rebuild({ confirmed: true })).toMatchObject({ outcome: "failed" });
+	const target = createLayer2Fingerprint();
+	expect(await readCorpusProfile(app.layout)).toEqual(target);
+	expect(await app.registry.readFingerprint()).toEqual(target);
+	expect(await app.index.readFingerprint()).toEqual(target);
 	expect(await app.registry.readRebuildOperation()).toMatchObject({
 		state: "failed",
 		stableErrorCode: "ARCHIVIST_REBUILD_FAILED",

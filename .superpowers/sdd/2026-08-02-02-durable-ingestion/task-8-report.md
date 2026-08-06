@@ -80,3 +80,36 @@ Changed only Task 8 administration, registry completion, container-local search/
 ## Concerns
 
 None.
+
+## Re-review Fix
+
+### Root cause
+
+Rebuild checked only its three final fingerprints before removing the durable rebuild fence. A separate corpus-health blocker could therefore remain while rebuild incorrectly returned `rebuilt`.
+
+### RED
+
+```text
+npm test -- test/documents/corpus-admin.test.ts
+```
+
+Result: exit `1`; the new regression failed because rebuild returned `rebuilt` while a separate health integrity blocker remained despite the profile, registry, and index agreeing on v2.
+
+### GREEN
+
+- Added a pre-finalization health readiness assertion that ignores only the current running rebuild operation.
+- The assertion still checks fingerprint agreement, readable dependencies, recovery/cleanup counts, and every non-owned operation state.
+- A repaired startup profile-integrity error is cleared only after all three stores agree exactly.
+- Rebuild now marks the operation failed and returns `failed` before `finishRebuild()` if another blocker remains. `finishRebuild()` remains the final fallible success-path action.
+
+```text
+npm test -- --maxWorkers=1 test/documents/corpus-admin.test.ts test/documents/recovery.test.ts test/retrieval/search-service.test.ts test/retrieval/integrity-fence.test.ts test/app/container.test.ts test/storage/registry-lifecycle.test.ts
+```
+
+Result: exit `0`; 6 test files passed; 145 tests passed; 0 failed. Node emitted its existing SQLite experimental warnings.
+
+```text
+npm run typecheck
+```
+
+Result: exit `0`; `tsc -p tsconfig.json --noEmit` completed with no diagnostics.

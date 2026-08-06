@@ -65,9 +65,23 @@ function failedCode(code: unknown): CorpusStatusCode | undefined {
 }
 
 export class CorpusHealthService implements CorpusHealthServiceLike {
-	public constructor(private readonly dependencies: CorpusHealthServiceDependencies) {}
+	private initialIntegrityError: StableError | undefined;
+
+	public constructor(private readonly dependencies: CorpusHealthServiceDependencies) {
+		this.initialIntegrityError = dependencies.initialIntegrityError;
+	}
 
 	public async status(): Promise<CorpusStatus> {
+		return this.readStatus();
+	}
+
+	public async assertReadyForRebuildCompletion(operationId: string): Promise<void> {
+		const status = await this.readStatus(operationId);
+		if (status.health === "ready") return;
+		throw statusError(status.codes[0] ?? "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN");
+	}
+
+	private async readStatus(ownedRunningOperationId?: string): Promise<CorpusStatus> {
 		const [profile, registry, index, operation, counts] = await Promise.allSettled([
 			readCorpusProfile(this.dependencies.layout),
 			this.dependencies.registry.readFingerprint(),
@@ -79,7 +93,6 @@ export class CorpusHealthService implements CorpusHealthServiceLike {
 			? { incompleteVersionCount: 0, pendingCleanupCount: 0 }
 			: counts.value;
 		if (
-			this.dependencies.initialIntegrityError !== undefined ||
 			failedResult(profile) ||
 			failedResult(registry) ||
 			failedResult(index) ||
@@ -94,7 +107,10 @@ export class CorpusHealthService implements CorpusHealthServiceLike {
 			);
 		}
 
-		if (operation.value?.state === "running") {
+		const ownedRunningOperation =
+			operation.value?.state === "running" &&
+			operation.value.operationId === ownedRunningOperationId;
+		if (operation.value?.state === "running" && !ownedRunningOperation) {
 			return this.report(
 				"blocked",
 				counts.value.incompleteVersionCount,
@@ -112,6 +128,10 @@ export class CorpusHealthService implements CorpusHealthServiceLike {
 				"ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
 			]);
 		}
+		if (this.initialIntegrityError !== undefined) {
+			// A fresh exact agreement supersedes the startup-only profile read failure.
+			this.initialIntegrityError = undefined;
+		}
 		if (agreement.kind === "legacy") {
 			const codes: CorpusStatusCode[] = ["ARCHIVIST_REBUILD_REQUIRED"];
 			if (
@@ -127,7 +147,7 @@ export class CorpusHealthService implements CorpusHealthServiceLike {
 				codes,
 			);
 		}
-		if (operation.value !== undefined) {
+		if (operation.value !== undefined && !ownedRunningOperation) {
 			const code = failedCode(operation.value.stableErrorCode) ?? "ARCHIVIST_REBUILD_FAILED";
 			return this.report("blocked", counts.value.incompleteVersionCount, counts.value.pendingCleanupCount, [code]);
 		}
