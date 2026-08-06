@@ -13,7 +13,6 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { createArchivistContainer } from "../../src/app/container.js";
 import {
-	createFingerprint,
 	createLayer1Fingerprint,
 	createLayer2Fingerprint,
 } from "../../src/config/fingerprint.js";
@@ -79,6 +78,12 @@ async function startupFailure(home: string): Promise<unknown> {
 	} finally {
 		await app?.dispose();
 	}
+}
+
+function isFulfilled<T>(
+	result: PromiseSettledResult<T>,
+): result is PromiseFulfilledResult<T> {
+	return result.status === "fulfilled";
 }
 
 class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
@@ -378,10 +383,7 @@ it("atomically converges concurrent fresh container starts on one verified profi
 			embeddingProvider: new DeterministicFakeEmbeddingProvider(),
 		}),
 	]);
-	const fulfilled = starts.filter(
-		(result): result is PromiseFulfilledResult<Awaited<ReturnType<typeof createArchivistContainer>>> =>
-			result.status === "fulfilled",
-	);
+	const fulfilled = starts.filter(isFulfilled);
 	try {
 		expect(fulfilled).toHaveLength(2);
 		expect(await readFile(layout.profilePath, "utf8")).toBe(EXPECTED_PROFILE);
@@ -396,15 +398,12 @@ it("keeps one Layer 2 profile and redacts the losing concurrent fingerprint", as
 	const conflictingFingerprint = {
 		...fingerprint,
 		value: `0${fingerprint.value.slice(1)}`,
-	};
+	} as unknown as ReturnType<typeof createLayer2Fingerprint>;
 	const starts = await Promise.allSettled([
 		ensureCorpusProfile(layout, fingerprint),
 		ensureCorpusProfile(layout, conflictingFingerprint),
 	]);
-	const fulfilled = starts.filter(
-		(result): result is PromiseFulfilledResult<void> =>
-			result.status === "fulfilled",
-	);
+	const fulfilled = starts.filter(isFulfilled);
 	const rejected = starts.filter(
 		(result): result is PromiseRejectedResult => result.status === "rejected",
 	);

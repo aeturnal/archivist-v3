@@ -458,6 +458,8 @@ export class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingPro
 export async function makeLegacyLayer1Container(options: {
 	readonly embeddings?: EmbeddingProvider;
 } = {}): Promise<ArchivistContainer & {
+	readonly index: LanceChunkIndex;
+	readonly embeddings: EmbeddingProvider;
 	readonly sources: ManagedSourceStore;
 	seedLegacyActive(name: string, contents: string): Promise<ReadyDocumentVersion>;
 }> {
@@ -475,6 +477,8 @@ export async function makeLegacyLayer1Container(options: {
 	let seed = 0;
 	const seeded = Object.assign(app, {
 		sources,
+		index: activeIndex,
+		embeddings,
 		async seedLegacyActive(name: string, contents: string): Promise<ReadyDocumentVersion> {
 			seed += 1;
 			const documentId = `doc_legacy_${seed}`;
