@@ -135,6 +135,24 @@ it("allows two real connections to concurrently create and open the first chunks
 	}
 });
 
+it("fulfills and closes every overlapping first open on one URI", async () => {
+	const layout = await temporaryLayout();
+	const results = await Promise.allSettled(
+		Array.from({ length: 16 }, () =>
+			LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint),
+		),
+	);
+	try {
+		expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(
+			16,
+		);
+	} finally {
+		for (const result of results) {
+			if (result.status === "fulfilled") result.value.close();
+		}
+	}
+});
+
 it("persists the complete fingerprint on the single chunks table and rejects a mismatched reopen", async () => {
 	const layout = await temporaryLayout();
 	const index = await LanceChunkIndex.open(

@@ -434,37 +434,62 @@ function readHit(value: unknown, fingerprint: IndexFingerprint): VectorHit {
 }
 
 export class LanceChunkIndex implements VectorIndex {
+	private static readonly openQueues = new Map<string, Promise<void>>();
+
 	private constructor(
 		private readonly connection: Connection,
 		private table: Table,
 		private fingerprint: IndexFingerprint | undefined,
 	) {}
 
+	private static async serializeOpen<T>(
+		uri: string,
+		operation: () => Promise<T>,
+	): Promise<T> {
+		const previous = this.openQueues.get(uri);
+		let release!: () => void;
+		const current = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		this.openQueues.set(uri, current);
+		await previous;
+		try {
+			return await operation();
+		} finally {
+			release();
+			if (this.openQueues.get(uri) === current) {
+				this.openQueues.delete(uri);
+			}
+		}
+	}
+
 	static async open(
 		uri: string,
 		initialFingerprint?: IndexFingerprint,
 	): Promise<LanceChunkIndex> {
-		const connection = await connect(uri);
-		try {
-			const names = await connection.tableNames();
-			let table: Table;
-			if (names.includes(TABLE_NAME)) {
-				table = await connection.openTable(TABLE_NAME);
-			} else {
-				if (names.length !== 0 || initialFingerprint === undefined) {
-					throw integrityError();
+		return this.serializeOpen(uri, async () => {
+			const connection = await connect(uri);
+			try {
+				const names = await connection.tableNames();
+				let table: Table;
+				if (names.includes(TABLE_NAME)) {
+					table = await connection.openTable(TABLE_NAME);
+				} else {
+					if (names.length !== 0 || initialFingerprint === undefined) {
+						throw integrityError();
+					}
+					table = await connection.createEmptyTable(
+						TABLE_NAME,
+						createChunkSchema(initialFingerprint),
+						{ mode: "create", existOk: true },
+					);
 				}
-				table = await connection.createEmptyTable(
-					TABLE_NAME,
-					createChunkSchema(initialFingerprint),
-					{ mode: "create", existOk: true },
-				);
+				return new LanceChunkIndex(connection, table, initialFingerprint);
+			} catch (error) {
+				connection.close();
+				throw publicError(error);
 			}
-			return new LanceChunkIndex(connection, table, initialFingerprint);
-		} catch (error) {
-			connection.close();
-			throw publicError(error);
-		}
+		});
 	}
 
 	private async storedFingerprint(): Promise<IndexFingerprint> {
