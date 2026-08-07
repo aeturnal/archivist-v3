@@ -7,9 +7,11 @@ import type {
 const WORD_LIST_SHA256 =
  "43d5aeacf03f5be9711300b17bd4e5ceda9df916c1dcbd1018019b0bdf6aaf67";
 const CONTENT_HASH_PATTERN = /^[0-9a-f]{64}$/;
+const MNEMONIC_PATTERN = /^([a-z]{4,5})-([a-z]{4,5})-([a-z]{4,5})-(\d{4})$/;
 
 export interface MnemonicIdentity {
  fromContentHash(contentHash: string): DocumentMnemonic;
+ normalize(value: string): DocumentMnemonic;
 }
 
 function stableError(code: string, message: string): StableError {
@@ -30,6 +32,13 @@ function contentHashError(): StableError {
  );
 }
 
+function mnemonicError(): StableError {
+ return stableError(
+  "ARCHIVIST_MNEMONIC_INVALID",
+  "The document mnemonic is invalid.",
+ );
+}
+
 function checksum(words: readonly string[]): string {
  const digest = createHash("sha256").update(words.join("-"), "utf8").digest();
  return (digest.readBigUInt64BE(0) % 10_000n).toString().padStart(4, "0");
@@ -46,6 +55,7 @@ function frozenWords(resource: Uint8Array): readonly string[] {
 export function createMnemonicIdentity(resource: Uint8Array): MnemonicIdentity {
  const words = frozenWords(resource);
  const base = BigInt(words.length);
+ const members = new Set(words);
 
  return Object.freeze({
   fromContentHash(contentHash: string): DocumentMnemonic {
@@ -59,6 +69,31 @@ export function createMnemonicIdentity(resource: Uint8Array): MnemonicIdentity {
     value /= base;
    }
    return `${selected.join("-")}-${checksum(selected)}` as DocumentMnemonic;
+  },
+  normalize(value: string): DocumentMnemonic {
+   const candidate = value.trim();
+   const match = MNEMONIC_PATTERN.exec(candidate);
+   if (match === null) throw mnemonicError();
+   const first = match[1];
+   const second = match[2];
+   const third = match[3];
+   const digits = match[4];
+   if (
+    first === undefined ||
+    second === undefined ||
+    third === undefined ||
+    digits === undefined
+   ) {
+    throw mnemonicError();
+   }
+   const selected = [first, second, third];
+   if (
+    selected.some((word) => !members.has(word)) ||
+    checksum(selected) !== digits
+   ) {
+    throw mnemonicError();
+   }
+   return candidate as DocumentMnemonic;
   },
  });
 }

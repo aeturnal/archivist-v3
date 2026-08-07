@@ -45,6 +45,10 @@ const CONTENT_HASH_ERROR = {
  code: "ARCHIVIST_MNEMONIC_CONTENT_HASH_INVALID",
  message: "The document identity could not be generated.",
 } as const;
+const MNEMONIC_ERROR = {
+ code: "ARCHIVIST_MNEMONIC_INVALID",
+ message: "The document mnemonic is invalid.",
+} as const;
 
 function thrownBy(operation: () => unknown): unknown {
  try {
@@ -87,6 +91,30 @@ it.each([
  const mnemonics = await identity();
  expect(thrownBy(() => mnemonics.fromContentHash(contentHash))).toStrictEqual(
   CONTENT_HASH_ERROR,
+ );
+});
+
+it("trims and validates canonical public input", async () => {
+ const mnemonics = await identity();
+
+ expect(mnemonics.normalize("  senso-udell-coarb-3389\n")).toBe(
+  "senso-udell-coarb-3389",
+ );
+});
+
+it.each([
+ "",
+ "mn1:senso-udell-coarb-3389",
+ "Senso-udell-coarb-3389",
+ "senso-udell-coarb-3388",
+ "senso-udell-3389",
+ "senso-udell-coarb-extra-3389",
+ "xxxx-udell-coarb-3389",
+ "senso_udell_coarb_3389",
+] as const)("rejects invalid public mnemonic %s", async (candidate) => {
+ const mnemonics = await identity();
+ expect(thrownBy(() => mnemonics.normalize(candidate))).toStrictEqual(
+  MNEMONIC_ERROR,
  );
 });
 
