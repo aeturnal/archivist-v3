@@ -1,7 +1,7 @@
 # Mnemonic Citation System Design
 
-**Date:** 2026-08-06
-**Status:** Proposed for user review
+**Date:** 2026-08-07
+**Status:** Approved design; written review pending
 
 ## Goal
 
@@ -66,8 +66,8 @@ The TypeScript implementation ports the old Archivist algorithm with these inten
 
 Generation steps:
 
-1. Compute SHA-256 over the managed source bytes.
-2. Interpret the digest as a big-endian integer.
+1. Reuse the existing lowercase SHA-256 content hash computed over the managed source bytes.
+2. Decode the hash and interpret the digest as a big-endian integer.
 3. Repeatedly use modulo and integer division by the frozen word-list size to select three ordered words.
 4. Join the words with hyphens.
 5. Hash the joined words and derive a zero-padded four-digit decimal checksum from the first eight digest bytes.
@@ -75,54 +75,23 @@ Generation steps:
 
 The checksum detects common transcription mistakes but adds no collision entropy.
 
-The implementation must include fixed cross-language test vectors produced by the old Python algorithm adapted to the v2 word list. Generation must be deterministic across platforms.
+The identity module loads the packaged word list explicitly and creates an immutable codec with three core operations: generate from a content hash, parse a candidate mnemonic, and validate a public mnemonic. Validation is strict: exactly three canonical lowercase words, exactly four digits, no prefix or surrounding whitespace, membership in the frozen list, and a matching checksum.
 
-## Word-list v2 curation
+The implementation must include fixed cross-language test vectors produced by the old Python algorithm adapted to the sorted v2 word list. Generation must be deterministic across platforms.
 
-### Candidate reduction
+## Frozen word list v2
 
-Start from the old `config/random-words-v1.txt`, which contains 86,032 non-empty entries. Apply a deterministic filter that retains words containing at most five ASCII letters. The current source produces 14,987 candidates: 5,006 entries of four letters or fewer and 9,981 five-letter entries.
+Before mnemonic identities are issued, `resources/random-words-v2.txt` is sorted once using lowercase ASCII byte order and then frozen. The final compatibility constants are:
 
-### Retention policy
+- 11,939 unique entries;
+- one lowercase ASCII word of four or five letters per line;
+- first word `aani`;
+- last word `zymin`;
+- SHA-256 `43d5aeacf03f5be9711300b17bd4e5ceda9df916c1dcbd1018019b0bdf6aaf67`.
 
-Retain familiar, modern, neutral English words and otherwise-neutral proper names.
+The vocabulary allows obscure English words and otherwise-neutral proper names. Its completed curation policy is not a runtime concern.
 
-Conservatively remove:
-
-- profanity and vulgar language;
-- slurs and derogatory labels;
-- sexual terms;
-- anatomy and bodily-function terms;
-- diseases, injuries, and disturbing medical terms;
-- violence, weapons, torture, and death-related terms;
-- illegal drugs and intoxication terms;
-- religious identities, figures, practices, and disputes;
-- political ideologies, parties, offices, and inflammatory political terms;
-- insults and strongly negative character descriptions;
-- frightening, gruesome, embarrassing, or awkward words;
-- obscure and archaic terms whose meaning is unclear or potentially unsuitable;
-- malformed words and unfamiliar non-English common words;
-- ambiguous abbreviations.
-
-Otherwise-neutral proper names are allowed regardless of origin, but the exclusion categories take precedence.
-
-### Review process
-
-Use read-only parallel subagents where possible.
-
-1. Mechanically produce the 14,987-word candidate set.
-2. Split it deterministically into batches of 1,000 words, with a smaller final batch.
-3. Run a first independent Luna classification pass over every batch.
-4. Run a second independent Luna review over retained candidates without revealing first-pass decisions.
-5. Send disagreements and uncertain cases to Terra for adjudication.
-6. Produce the final retained set without reordering retained source entries unless the implementation plan finds that stable sorting is required by an existing resource convention.
-7. Mechanically prove that every output word came from v1 and passed the length constraint.
-8. Validate lowercase ASCII format, uniqueness, non-empty lines, final count, and deterministic SHA-256.
-9. Review samples of retained and removed words before adoption.
-
-Each classification result must be structured and include the word, decision, category, and short reason. Rejected words and offensive terms do not need to be committed. A review artifact may record aggregate category counts and hashes without shipping a repository file full of rejected terms.
-
-The target is at least 8,000 retained words. If fewer survive, stop for user review rather than weakening the policy automatically.
+The exact file bytes, words, and ordering are part of the mnemonic algorithm. Runtime loading must verify the count, format, uniqueness, sorted order, and SHA-256 before constructing the codec. After this freeze, no word may be added, removed, changed, or reordered. Any future vocabulary change requires a separately versioned incompatible algorithm rather than an in-place edit.
 
 ## Storage and lifecycle
 
@@ -233,7 +202,7 @@ Required test coverage includes:
 
 - deterministic generation vectors;
 - parser, checksum, and malformed-input cases;
-- word-list count, format, uniqueness, provenance, and hash;
+- word-list count, format, uniqueness, sorted order, and frozen hash;
 - collision handling using controlled test doubles;
 - fresh registry creation and required uniqueness;
 - duplicate imports being skipped and resolving to the existing mnemonic;
