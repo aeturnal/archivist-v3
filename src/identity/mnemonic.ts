@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import type {
  DocumentMnemonic,
  StableError,
 } from "../domain/contracts.js";
 
+const BUNDLED_WORD_LIST_URL = new URL(
+ "../../resources/random-words-v2.txt",
+ import.meta.url,
+);
 const WORD_LIST_SHA256 =
  "43d5aeacf03f5be9711300b17bd4e5ceda9df916c1dcbd1018019b0bdf6aaf67";
 const CONTENT_HASH_PATTERN = /^[0-9a-f]{64}$/;
@@ -50,6 +55,14 @@ function frozenWords(resource: Uint8Array): readonly string[] {
  }
  const text = new TextDecoder("utf-8", { fatal: true }).decode(resource);
  return Object.freeze(text.slice(0, -1).split("\n"));
+}
+
+export async function loadMnemonicIdentity(): Promise<MnemonicIdentity> {
+ try {
+  return createMnemonicIdentity(await readFile(BUNDLED_WORD_LIST_URL));
+ } catch {
+  throw wordListError();
+ }
 }
 
 export function createMnemonicIdentity(resource: Uint8Array): MnemonicIdentity {

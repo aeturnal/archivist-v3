@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { expect, it } from "vitest";
 import {
  createMnemonicIdentity,
+ loadMnemonicIdentity,
  type MnemonicIdentity,
 } from "../../src/identity/mnemonic.js";
 
@@ -126,4 +127,14 @@ it("rejects modified word-list bytes with one redacted failure", async () => {
  expect(thrownBy(() => createMnemonicIdentity(modified))).toStrictEqual(
   WORD_LIST_ERROR,
  );
+});
+
+it("loads the bundled frozen vocabulary", async () => {
+ const mnemonics = await loadMnemonicIdentity();
+
+ expect(
+  mnemonics.fromContentHash(
+   "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  ),
+ ).toBe("senso-udell-coarb-3389");
 });

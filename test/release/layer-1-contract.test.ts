@@ -263,6 +263,7 @@ it("packs only the release runtime allowlist without creating a tarball", async 
 		"docs/layer-2.md",
 		"dist/bin/archivist.js",
 		"resources/main-agent/AGENTS.md",
+		"resources/random-words-v2.txt",
 	]));
 	for (const path of paths) {
 		expect(
