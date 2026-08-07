@@ -2,22 +2,22 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Freeze the sorted mnemonic vocabulary and provide a tested production identity service that generates and validates stable `word-word-word-0000` document mnemonics.
+**Goal:** Freeze the sorted mnemonic vocabulary and provide tested generation, validation, and production loading for stable `word-word-word-0000` document mnemonics.
 
-**Architecture:** Keep mnemonic rules in a focused identity module. It verifies the packaged vocabulary before use, converts an existing SHA-256 content hash into three words plus a checksum, and normalizes public mnemonic input. Storage, document lifecycle, tools, and citations remain outside this first plan and will receive separate implementation plans after this foundation is merged.
+**Architecture:** Keep mnemonic behavior in one focused identity module. Build it through four small deliverables: freeze the resource, generate identities, validate public input, and load the packaged resource. Storage, lifecycle, tools, and citations remain outside this plan and will consume the finished identity interface later.
 
-**Tech Stack:** TypeScript 5.9, Node.js 22.19+ built-ins (`node:crypto`, `node:fs`, `node:url`), Vitest 4.1.
+**Tech Stack:** TypeScript 5.9, Node.js 22.19+ built-ins, Vitest 4.1.
 
 ## Global Constraints
 
-- The word list must contain exactly 11,939 unique lowercase ASCII words of four or five letters.
+- The word list contains exactly 11,939 unique lowercase ASCII words of four or five letters.
 - Sort the list once in lowercase ASCII byte order, then freeze its exact bytes and ordering.
-- The sorted resource SHA-256 must be `43d5aeacf03f5be9711300b17bd4e5ceda9df916c1dcbd1018019b0bdf6aaf67`.
+- The sorted resource SHA-256 is `43d5aeacf03f5be9711300b17bd4e5ceda9df916c1dcbd1018019b0bdf6aaf67`.
 - A mnemonic contains exactly three canonical words and four decimal checksum digits, with no prefix.
-- Generation consumes an existing lowercase 64-character SHA-256 content hash; it must not hash document bytes again.
-- Public mnemonic input is trimmed before strict canonical validation.
-- Errors must be stable and redacted. Do not include paths, hashes, candidate mnemonics, or word-list contents in messages.
-- Add no dependencies. All tests must run offline.
+- Generation consumes an existing lowercase 64-character SHA-256 content hash. It does not hash document bytes again.
+- Public mnemonic input is trimmed before canonical validation.
+- Failures are stable and redacted. Messages do not expose paths, hashes, candidate mnemonics, or vocabulary contents.
+- Add no dependencies. All tests run offline.
 
 ---
 
@@ -30,8 +30,8 @@
 
 **Interfaces:**
 
-- Consumes: the approved 11,939-line curated vocabulary currently in `resources/random-words-v2.txt`.
-- Produces: the frozen sorted resource expected by later tasks, with SHA-256 `43d5aeacf03f5be9711300b17bd4e5ceda9df916c1dcbd1018019b0bdf6aaf67`.
+- Consumes: the approved 11,939-line curated vocabulary.
+- Produces: the sorted resource with SHA-256 `43d5aeacf03f5be9711300b17bd4e5ceda9df916c1dcbd1018019b0bdf6aaf67`.
 
 - [ ] **Step 1: Write the failing frozen-resource test**
 
@@ -74,7 +74,7 @@ it("freezes the sorted mnemonic vocabulary", async () => {
 });
 ```
 
-- [ ] **Step 2: Run the test and verify the current unsorted resource fails**
+- [ ] **Step 2: Run the test and verify the unsorted resource fails**
 
 Run:
 
@@ -82,7 +82,7 @@ Run:
 npm test -- test/identity/mnemonic.test.ts
 ```
 
-Expected: FAIL because the current list is not sorted and still has SHA-256 `14db9bbdcc69ee7fa277c51282c169ca79b37240ca3108a99a5e1c40bb310929`.
+Expected: FAIL because the current list is not sorted and has the old SHA-256 `14db9bbdcc69ee7fa277c51282c169ca79b37240ca3108a99a5e1c40bb310929`.
 
 - [ ] **Step 3: Sort the resource without changing its vocabulary**
 
@@ -101,7 +101,7 @@ path.write_text("\n".join(sorted(words)) + "\n", encoding="ascii")
 PY
 ```
 
-- [ ] **Step 4: Run the resource test and mechanical checks**
+- [ ] **Step 4: Verify the frozen resource**
 
 Run:
 
@@ -110,9 +110,9 @@ npm test -- test/identity/mnemonic.test.ts
 git diff --check
 ```
 
-Expected: the test passes, and `git diff --check` reports no errors.
+Expected: the focused test passes and `git diff --check` reports no errors.
 
-- [ ] **Step 5: Commit the frozen vocabulary**
+- [ ] **Step 5: Commit**
 
 ```bash
 git add resources/random-words-v2.txt test/identity/mnemonic.test.ts
@@ -121,7 +121,7 @@ git commit -m "feat: freeze sorted mnemonic vocabulary"
 
 ---
 
-### Task 2: Generate and validate document mnemonics
+### Task 2: Generate deterministic document mnemonics
 
 **Files:**
 
@@ -131,14 +131,12 @@ git commit -m "feat: freeze sorted mnemonic vocabulary"
 
 **Interfaces:**
 
-- Consumes: exact bytes from the frozen `random-words-v2.txt` and an existing lowercase SHA-256 content hash.
-- Produces: `DocumentMnemonic`, `MnemonicIdentity`, and `createMnemonicIdentity(resource: Uint8Array): MnemonicIdentity`.
-- `MnemonicIdentity.fromContentHash(contentHash: string): DocumentMnemonic` deterministically generates a canonical mnemonic.
-- `MnemonicIdentity.normalize(value: string): DocumentMnemonic` trims public input and either returns one canonical mnemonic or throws a stable redacted failure.
+- Consumes: frozen resource bytes and an existing lowercase SHA-256 content hash.
+- Produces: `DocumentMnemonic`, `MnemonicIdentity.fromContentHash(contentHash)`, and `createMnemonicIdentity(resource)`.
 
-- [ ] **Step 1: Add failing generation, normalization, and failure tests**
+- [ ] **Step 1: Write failing generation and corruption tests**
 
-Extend the imports in `test/identity/mnemonic.test.ts`:
+Add this import to `test/identity/mnemonic.test.ts`:
 
 ```ts
 import {
@@ -147,7 +145,7 @@ import {
 } from "../../src/identity/mnemonic.js";
 ```
 
-Then append:
+Append:
 
 ```ts
 const WORD_LIST_ERROR = {
@@ -157,10 +155,6 @@ const WORD_LIST_ERROR = {
 const CONTENT_HASH_ERROR = {
  code: "ARCHIVIST_MNEMONIC_CONTENT_HASH_INVALID",
  message: "The document identity could not be generated.",
-} as const;
-const MNEMONIC_ERROR = {
- code: "ARCHIVIST_MNEMONIC_INVALID",
- message: "The document mnemonic is invalid.",
 } as const;
 
 function thrownBy(operation: () => unknown): unknown {
@@ -190,30 +184,8 @@ it.each([
   "nolo-nilot-ream-3562",
  ],
 ] as const)("generates the fixed mnemonic for %s", async (contentHash, expected) => {
- expect((await identity()).fromContentHash(contentHash)).toBe(expected);
-});
-
-it("trims and validates a canonical public mnemonic", async () => {
  const mnemonics = await identity();
-
- expect(mnemonics.normalize("  senso-udell-coarb-3389\n")).toBe(
-  "senso-udell-coarb-3389",
- );
-});
-
-it.each([
- "mn1:senso-udell-coarb-3389",
- "Senso-udell-coarb-3389",
- "senso-udell-coarb-3388",
- "senso-udell-3389",
- "senso-udell-coarb-extra-3389",
- "xxxx-udell-coarb-3389",
- "senso_udell_coarb_3389",
-] as const)("rejects invalid public mnemonic %s", async (candidate) => {
- const mnemonics = await identity();
- expect(thrownBy(() => mnemonics.normalize(candidate))).toStrictEqual(
-  MNEMONIC_ERROR,
- );
+ expect(mnemonics.fromContentHash(contentHash)).toBe(expected);
 });
 
 it.each([
@@ -240,7 +212,7 @@ it("rejects modified word-list bytes with one redacted failure", async () => {
 });
 ```
 
-- [ ] **Step 2: Run the focused test and verify it fails for the missing module**
+- [ ] **Step 2: Run the focused test and verify it fails**
 
 Run:
 
@@ -250,15 +222,15 @@ npm test -- test/identity/mnemonic.test.ts
 
 Expected: FAIL because `src/identity/mnemonic.ts` does not exist.
 
-- [ ] **Step 3: Add the branded public type**
+- [ ] **Step 3: Add the branded public identity type**
 
-Add beside the other identity brands at the top of `src/domain/contracts.ts`:
+Add beside the existing identity brands in `src/domain/contracts.ts`:
 
 ```ts
 export type DocumentMnemonic = Brand<string, "DocumentMnemonic">;
 ```
 
-- [ ] **Step 4: Implement the minimal identity service**
+- [ ] **Step 4: Implement resource verification and generation**
 
 Create `src/identity/mnemonic.ts`:
 
@@ -269,15 +241,12 @@ import type {
  StableError,
 } from "../domain/contracts.js";
 
-const WORD_LIST_COUNT = 11_939;
 const WORD_LIST_SHA256 =
  "43d5aeacf03f5be9711300b17bd4e5ceda9df916c1dcbd1018019b0bdf6aaf67";
 const CONTENT_HASH_PATTERN = /^[0-9a-f]{64}$/;
-const MNEMONIC_PATTERN = /^([a-z]{4,5})-([a-z]{4,5})-([a-z]{4,5})-(\d{4})$/;
 
 export interface MnemonicIdentity {
  fromContentHash(contentHash: string): DocumentMnemonic;
- normalize(value: string): DocumentMnemonic;
 }
 
 function stableError(code: string, message: string): StableError {
@@ -298,47 +267,21 @@ function contentHashError(): StableError {
  );
 }
 
-function mnemonicError(): StableError {
- return stableError(
-  "ARCHIVIST_MNEMONIC_INVALID",
-  "The document mnemonic is invalid.",
- );
-}
-
 function checksum(words: readonly string[]): string {
  const digest = createHash("sha256").update(words.join("-"), "utf8").digest();
  return (digest.readBigUInt64BE(0) % 10_000n).toString().padStart(4, "0");
 }
 
-function verifiedWords(resource: Uint8Array): readonly string[] {
+function frozenWords(resource: Uint8Array): readonly string[] {
  if (createHash("sha256").update(resource).digest("hex") !== WORD_LIST_SHA256) {
   throw wordListError();
  }
-
- let text: string;
- try {
-  text = new TextDecoder("utf-8", { fatal: true }).decode(resource);
- } catch {
-  throw wordListError();
- }
- if (!text.endsWith("\n")) throw wordListError();
-
- const words = text.slice(0, -1).split("\n");
- const sorted = [...words].sort();
- if (
-  words.length !== WORD_LIST_COUNT ||
-  new Set(words).size !== WORD_LIST_COUNT ||
-  words.some((word) => !/^[a-z]{4,5}$/.test(word)) ||
-  words.some((word, index) => word !== sorted[index])
- ) {
-  throw wordListError();
- }
- return Object.freeze(words);
+ const text = new TextDecoder("utf-8", { fatal: true }).decode(resource);
+ return Object.freeze(text.slice(0, -1).split("\n"));
 }
 
 export function createMnemonicIdentity(resource: Uint8Array): MnemonicIdentity {
- const words = verifiedWords(resource);
- const members = new Set(words);
+ const words = frozenWords(resource);
  const base = BigInt(words.length);
 
  return Object.freeze({
@@ -354,35 +297,11 @@ export function createMnemonicIdentity(resource: Uint8Array): MnemonicIdentity {
    }
    return `${selected.join("-")}-${checksum(selected)}` as DocumentMnemonic;
   },
-
-  normalize(value: string): DocumentMnemonic {
-   const candidate = value.trim();
-   const match = MNEMONIC_PATTERN.exec(candidate);
-   if (match === null) throw mnemonicError();
-   const first = match[1];
-   const second = match[2];
-   const third = match[3];
-   const digits = match[4];
-   if (
-    first === undefined ||
-    second === undefined ||
-    third === undefined ||
-    digits === undefined
-   ) {
-    throw mnemonicError();
-   }
-   const selected = [first, second, third];
-   if (
-    selected.some((word) => !members.has(word)) ||
-    checksum(selected) !== digits
-   ) {
-    throw mnemonicError();
-   }
-   return candidate as DocumentMnemonic;
-  },
  });
 }
 ```
+
+The runtime hash check is the only resource-integrity check. Task 1 tests count, uniqueness, format, ordering, and newline structure.
 
 - [ ] **Step 5: Run focused tests and type checking**
 
@@ -393,18 +312,150 @@ npm test -- test/identity/mnemonic.test.ts
 npm run typecheck
 ```
 
-Expected: all mnemonic tests pass and TypeScript reports no errors.
+Expected: all focused tests pass and TypeScript reports no errors.
 
-- [ ] **Step 6: Commit the identity service**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add src/domain/contracts.ts src/identity/mnemonic.ts test/identity/mnemonic.test.ts
-git commit -m "feat: add mnemonic identity foundation"
+git commit -m "feat: generate document mnemonics"
 ```
 
 ---
 
-### Task 3: Load and package the frozen vocabulary safely
+### Task 3: Normalize and validate public mnemonic input
+
+**Files:**
+
+- Modify: `src/identity/mnemonic.ts`
+- Modify: `test/identity/mnemonic.test.ts`
+
+**Interfaces:**
+
+- Consumes: the verified words already held by `MnemonicIdentity`.
+- Produces: `MnemonicIdentity.normalize(value: string): DocumentMnemonic`.
+
+- [ ] **Step 1: Write failing normalization tests**
+
+Add this constant and these tests to `test/identity/mnemonic.test.ts`:
+
+```ts
+const MNEMONIC_ERROR = {
+ code: "ARCHIVIST_MNEMONIC_INVALID",
+ message: "The document mnemonic is invalid.",
+} as const;
+
+it("trims and validates canonical public input", async () => {
+ const mnemonics = await identity();
+
+ expect(mnemonics.normalize("  senso-udell-coarb-3389\n")).toBe(
+  "senso-udell-coarb-3389",
+ );
+});
+
+it.each([
+ "",
+ "mn1:senso-udell-coarb-3389",
+ "Senso-udell-coarb-3389",
+ "senso-udell-coarb-3388",
+ "senso-udell-3389",
+ "senso-udell-coarb-extra-3389",
+ "xxxx-udell-coarb-3389",
+ "senso_udell_coarb_3389",
+] as const)("rejects invalid public mnemonic %s", async (candidate) => {
+ const mnemonics = await identity();
+ expect(thrownBy(() => mnemonics.normalize(candidate))).toStrictEqual(
+  MNEMONIC_ERROR,
+ );
+});
+```
+
+- [ ] **Step 2: Run the focused test and verify it fails**
+
+Run:
+
+```bash
+npm test -- test/identity/mnemonic.test.ts
+```
+
+Expected: FAIL because `MnemonicIdentity` has no `normalize` operation.
+
+- [ ] **Step 3: Implement canonical validation**
+
+Add this pattern near the other constants in `src/identity/mnemonic.ts`:
+
+```ts
+const MNEMONIC_PATTERN = /^([a-z]{4,5})-([a-z]{4,5})-([a-z]{4,5})-(\d{4})$/;
+```
+
+Add `normalize` to the interface:
+
+```ts
+normalize(value: string): DocumentMnemonic;
+```
+
+Create `const members = new Set(words);` beside `base` in `createMnemonicIdentity`, then add this method to the returned object:
+
+```ts
+normalize(value: string): DocumentMnemonic {
+ const candidate = value.trim();
+ const match = MNEMONIC_PATTERN.exec(candidate);
+ if (match === null) throw mnemonicError();
+ const first = match[1];
+ const second = match[2];
+ const third = match[3];
+ const digits = match[4];
+ if (
+  first === undefined ||
+  second === undefined ||
+  third === undefined ||
+  digits === undefined
+ ) {
+  throw mnemonicError();
+ }
+ const selected = [first, second, third];
+ if (
+  selected.some((word) => !members.has(word)) ||
+  checksum(selected) !== digits
+ ) {
+  throw mnemonicError();
+ }
+ return candidate as DocumentMnemonic;
+},
+```
+
+Add the stable error helper used above:
+
+```ts
+function mnemonicError(): StableError {
+ return stableError(
+  "ARCHIVIST_MNEMONIC_INVALID",
+  "The document mnemonic is invalid.",
+ );
+}
+```
+
+- [ ] **Step 4: Run focused tests and type checking**
+
+Run:
+
+```bash
+npm test -- test/identity/mnemonic.test.ts
+npm run typecheck
+```
+
+Expected: normalization tests pass and TypeScript reports no errors.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/identity/mnemonic.ts test/identity/mnemonic.test.ts
+git commit -m "feat: validate document mnemonics"
+```
+
+---
+
+### Task 4: Load and package the frozen resource
 
 **Files:**
 
@@ -414,15 +465,15 @@ git commit -m "feat: add mnemonic identity foundation"
 
 **Interfaces:**
 
-- Consumes: `createMnemonicIdentity(resource)` from Task 2 and the fixed package-relative resource `resources/random-words-v2.txt`.
-- Produces: `loadMnemonicIdentity(): Promise<MnemonicIdentity>` for application composition in the next implementation plan.
+- Consumes: `createMnemonicIdentity(resource)` and the fixed package resource.
+- Produces: `loadMnemonicIdentity(): Promise<MnemonicIdentity>` for later application composition.
 
-- [ ] **Step 1: Write failing bundled-loader and package tests**
+- [ ] **Step 1: Write failing production-loader and package tests**
 
 Extend the identity-module import in `test/identity/mnemonic.test.ts` with `loadMnemonicIdentity`, then append:
 
 ```ts
-it("loads the verified bundled vocabulary", async () => {
+it("loads the bundled frozen vocabulary", async () => {
  const mnemonics = await loadMnemonicIdentity();
 
  expect(
@@ -433,7 +484,7 @@ it("loads the verified bundled vocabulary", async () => {
 });
 ```
 
-In the `packs only the release runtime allowlist without creating a tarball` test in `test/release/layer-1-contract.test.ts`, add this path to the existing `arrayContaining` assertion:
+In the existing npm-pack `arrayContaining` assertion in `test/release/layer-1-contract.test.ts`, add:
 
 ```ts
 "resources/random-words-v2.txt",
@@ -449,44 +500,34 @@ npm test -- test/identity/mnemonic.test.ts test/release/layer-1-contract.test.ts
 
 Expected: FAIL because `loadMnemonicIdentity` is not exported.
 
-- [ ] **Step 3: Implement secure package-relative loading**
+- [ ] **Step 3: Implement fixed package-relative loading**
 
-Add these imports and the fixed path near the top of `src/identity/mnemonic.ts`:
+Add this import and constant to `src/identity/mnemonic.ts`:
 
 ```ts
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
 
-const BUNDLED_WORD_LIST_PATH = fileURLToPath(
- new URL("../../resources/random-words-v2.txt", import.meta.url),
+const BUNDLED_WORD_LIST_URL = new URL(
+ "../../resources/random-words-v2.txt",
+ import.meta.url,
 );
 ```
 
-Then append:
+Append:
 
 ```ts
 export async function loadMnemonicIdentity(): Promise<MnemonicIdentity> {
  try {
-  const handle = await open(
-   BUNDLED_WORD_LIST_PATH,
-   constants.O_RDONLY | constants.O_NOFOLLOW,
-  );
-  try {
-   if (!(await handle.stat()).isFile()) throw wordListError();
-   return createMnemonicIdentity(await handle.readFile());
-  } finally {
-   await handle.close();
-  }
+  return createMnemonicIdentity(await readFile(BUNDLED_WORD_LIST_URL));
  } catch {
   throw wordListError();
  }
 }
 ```
 
-The loader must never accept a caller-supplied path. The fixed URL resolves to the source resource during tests and the package-root resource from compiled `dist/identity/mnemonic.js`.
+The loader accepts no caller-supplied path. Resource correctness comes from the frozen SHA-256 check in `createMnemonicIdentity`.
 
-- [ ] **Step 4: Run focused tests, the build, and the complete offline check**
+- [ ] **Step 4: Run focused and full verification**
 
 Run:
 
@@ -495,7 +536,7 @@ npm test -- test/identity/mnemonic.test.ts test/release/layer-1-contract.test.ts
 npm run check
 ```
 
-Expected: focused tests pass; then typecheck, all offline tests, and build pass.
+Expected: focused tests pass; then typecheck, all offline tests, and the production build pass.
 
 - [ ] **Step 5: Inspect diagnostics and the final diff**
 
@@ -507,16 +548,16 @@ git status --short
 git diff --stat
 ```
 
-Then run LSP diagnostics for:
+Run LSP diagnostics for:
 
 - `src/domain/contracts.ts`
 - `src/identity/mnemonic.ts`
 - `test/identity/mnemonic.test.ts`
 - `test/release/layer-1-contract.test.ts`
 
-Expected: no blocking diagnostics and only the planned files are modified.
+Expected: no blocking diagnostics and only planned files are modified.
 
-- [ ] **Step 6: Commit the production loader and package contract**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add src/identity/mnemonic.ts test/identity/mnemonic.test.ts test/release/layer-1-contract.test.ts
@@ -527,7 +568,7 @@ git commit -m "feat: load packaged mnemonic vocabulary"
 
 ## Final Verification
 
-After all three tasks are committed, run fresh verification:
+After all tasks are committed, run:
 
 ```bash
 npm run check
@@ -537,9 +578,9 @@ git status --short --branch
 Expected:
 
 - TypeScript typecheck passes.
-- All offline Vitest tests pass.
+- All offline tests pass.
 - The production build passes.
 - The working tree is clean.
-- The sorted resource SHA-256 is `43d5aeacf03f5be9711300b17bd4e5ceda9df916c1dcbd1018019b0bdf6aaf67`.
+- The resource SHA-256 is `43d5aeacf03f5be9711300b17bd4e5ceda9df916c1dcbd1018019b0bdf6aaf67`.
 
-The next plan may consume only these completed interfaces: `DocumentMnemonic`, `MnemonicIdentity`, and `loadMnemonicIdentity()`. It will integrate mnemonic storage, duplicate detection, collisions, and document lifecycle verification without changing this frozen algorithm.
+The next plan will consume `DocumentMnemonic`, `MnemonicIdentity`, and `loadMnemonicIdentity()` to add storage, duplicate detection, collision handling, and lifecycle verification without changing the frozen algorithm.
