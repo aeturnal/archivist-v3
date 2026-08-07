@@ -8,6 +8,7 @@ export type ChunkId = Brand<string, "ChunkId">;
 export type EvidenceId = Brand<string, "EvidenceId">;
 export type QueryRunId = Brand<string, "QueryRunId">;
 export type ClaimId = Brand<string, "ClaimId">;
+export type DocumentMnemonic = Brand<string, "DocumentMnemonic">;
 
 export const QUERY_LIMITS = {
 	searchCount: 1,
