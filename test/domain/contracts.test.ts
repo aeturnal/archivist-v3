@@ -77,7 +77,8 @@ const validSchemas: readonly [string, TSchema, unknown][] = [
 		{
 			chunkId: "chunk-1",
 			rowId: "row-1",
-			payloadDigest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			payloadDigest:
+				"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		},
 	],
 	[
@@ -177,8 +178,16 @@ describe("answer claim semantics", () => {
 		["grounded", [], "ARCHIVIST_ANSWER_CITATION_REQUIRED"],
 		["partial", [], "ARCHIVIST_ANSWER_CITATION_REQUIRED"],
 		["weak_evidence", [], "ARCHIVIST_ANSWER_CITATION_REQUIRED"],
-		["no_evidence", [{ heading: "User heading", claims: [] }], "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN"],
-		["retrieval_error", [{ heading: "User heading", claims: [] }], "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN"],
+		[
+			"no_evidence",
+			[{ heading: "User heading", claims: [] }],
+			"ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN",
+		],
+		[
+			"retrieval_error",
+			[{ heading: "User heading", claims: [] }],
+			"ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN",
+		],
 	] as const)(
 		"rejects sections that violate the answer content policy for %s",
 		(status, sections, expectedCode) => {
@@ -211,11 +220,16 @@ describe("expected chunk identity", () => {
 		"ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
 		"abcdef",
 	])("accepts only exact lowercase SHA-256 digest %s", (payloadDigest) => {
-		expect(Value.Check(ExpectedChunkIdentitySchema, {
-			chunkId: "chunk-1",
-			rowId: "row-1",
-			payloadDigest,
-		})).toBe(payloadDigest.length === 64 && payloadDigest === payloadDigest.toLowerCase());
+		expect(
+			Value.Check(ExpectedChunkIdentitySchema, {
+				chunkId: "chunk-1",
+				rowId: "row-1",
+				payloadDigest,
+			}),
+		).toBe(
+			payloadDigest.length === 64 &&
+				payloadDigest === payloadDigest.toLowerCase(),
+		);
 	});
 });
 
@@ -236,7 +250,10 @@ describe("exact fingerprint union", () => {
 			}),
 		).toBe(false);
 		expect(
-			Value.Check(IndexFingerprintSchema, { ...layer2Fingerprint, unknown: true }),
+			Value.Check(IndexFingerprintSchema, {
+				...layer2Fingerprint,
+				unknown: true,
+			}),
 		).toBe(false);
 	});
 
@@ -249,8 +266,16 @@ describe("exact fingerprint union", () => {
 		} as const;
 
 		expect(Value.Check(CorpusStatusSchema, status)).toBe(true);
-		for (const field of ["fingerprint", "registry", "lance", "matches", "unknown"]) {
-			expect(Value.Check(CorpusStatusSchema, { ...status, [field]: true })).toBe(false);
+		for (const field of [
+			"fingerprint",
+			"registry",
+			"lance",
+			"matches",
+			"unknown",
+		]) {
+			expect(
+				Value.Check(CorpusStatusSchema, { ...status, [field]: true }),
+			).toBe(false);
 		}
 	});
 

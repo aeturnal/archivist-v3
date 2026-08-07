@@ -29,10 +29,12 @@
 ### Task 1: Terminate completed document imports
 
 **Files:**
+
 - Modify: `src/pi/tools.ts:30-105, 170-198`
 - Modify: `test/pi/tools.test.ts:31-60, 330-365`
 
 **Interfaces:**
+
 - Consumes: `container.imports.import(params): Promise<{ items: ImportReportItem[] }>` where each item has `normalizedName`, `outcome`, and a failed-item `error.code`.
 - Produces: terminal `ingest_documents` results with unchanged `details.kind === "ingest"`.
 
@@ -91,7 +93,7 @@
      "Document ingestion completed: <imported> imported, <skipped> skipped, <failed> failed<codes>."
      ```
 
-     where `<codes>` is empty when no item failed and otherwise has the form ` (CODE_A, CODE_B)`.
+     where `<codes>` is empty when no item failed and otherwise starts with one space followed by `(CODE_A, CODE_B)`.
   3. Change the successful `ingest_documents` return to pass that summary and `true` to `result(...)`.
   4. In the import `catch`, return a terminal application-owned result with exactly:
 
@@ -121,10 +123,12 @@
 ### Task 2: Render issued evidence IDs in visible retrieval output
 
 **Files:**
+
 - Modify: `src/pi/tools.ts:90-98`
 - Modify: `test/pi/tools.test.ts:170-225`
 
 **Interfaces:**
+
 - Consumes: each issued evidence object with `evidenceId`, `displayName`, `heading`, and `text`.
 - Produces: non-terminal `search_corpus` and `read_evidence` text that visibly names each issued `evidenceId`.
 
@@ -185,10 +189,12 @@
 ### Task 3: Remove the mandatory-answer policy without weakening limits
 
 **Files:**
+
 - Modify: `resources/main-agent/AGENTS.md:16-23`
 - Modify: `test/pi/resources.test.ts:98-124`
 
 **Interfaces:**
+
 - Consumes: the bundled policy loaded by `createArchivistResourceLoader(policyPath)`.
 - Produces: one policy that still names all eleven permitted tools and retains the closed-world limits, but contains no mandatory search or final-submission workflow.
 

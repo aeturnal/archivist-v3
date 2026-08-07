@@ -2,7 +2,10 @@
 
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { InteractiveMode, type AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
+import {
+	InteractiveMode,
+	type AgentSessionRuntime,
+} from "@earendil-works/pi-coding-agent";
 import {
 	createArchivistContainer,
 	type ArchivistContainer,
@@ -45,7 +48,10 @@ export interface CliDependencies<
 		options: InteractiveLaunchOptions,
 		onReady: () => void,
 	): Promise<void>;
-	addSignalListener(signal: "SIGINT" | "SIGTERM", listener: () => void): () => void;
+	addSignalListener(
+		signal: "SIGINT" | "SIGTERM",
+		listener: () => void,
+	): () => void;
 	addExitListener(listener: (code: number) => void): () => void;
 	requestSignal(signal: "SIGTERM"): void;
 	setExitCode(code: number): void;
@@ -55,7 +61,9 @@ function stableError(code: string, message: string): CliError {
 	return { code, message };
 }
 
-function parseVersion(version: string): readonly [number, number, number] | undefined {
+function parseVersion(
+	version: string,
+): readonly [number, number, number] | undefined {
 	const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
 	if (match === null) return undefined;
 	const major = Number(match[1]);
@@ -69,7 +77,9 @@ function isSupportedNodeVersion(version: string): boolean {
 	const parsed = parseVersion(version);
 	if (parsed === undefined) return false;
 	const [major, minor, patch] = parsed;
-	return major > 22 || (major === 22 && (minor > 19 || (minor === 19 && patch >= 0)));
+	return (
+		major > 22 || (major === 22 && (minor > 19 || (minor === 19 && patch >= 0)))
+	);
 }
 
 function formatHealth(health: HealthReport): string {
@@ -161,7 +171,10 @@ const productionCliDependencies: CliDependencies = {
 
 export async function main(
 	argv: readonly string[] = process.argv.slice(2),
-	dependencies: CliDependencies<CliContainer, CliRuntime> = productionCliDependencies,
+	dependencies: CliDependencies<
+		CliContainer,
+		CliRuntime
+	> = productionCliDependencies,
 ): Promise<void> {
 	if (!isSupportedNodeVersion(dependencies.nodeVersion)) {
 		throw stableError(
@@ -171,7 +184,10 @@ export async function main(
 	}
 	const checkOnly = argv.length === 1 && argv[0] === "--check";
 	if (!(argv.length === 0 || checkOnly)) {
-		throw stableError("ARCHIVIST_CLI_INVALID", "Archivist received unsupported command arguments.");
+		throw stableError(
+			"ARCHIVIST_CLI_INVALID",
+			"Archivist received unsupported command arguments.",
+		);
 	}
 
 	const launchCwd = dependencies.getWorkingDirectory();
@@ -208,7 +224,10 @@ export async function main(
 	let shutdownPromise: Promise<void> | undefined;
 	let shutdownFailure: unknown;
 	const strictShutdown = (): Promise<void> =>
-		shutdownPromise ??= dispose({ dispose: originalRuntimeDispose }, container);
+		(shutdownPromise ??= dispose(
+			{ dispose: originalRuntimeDispose },
+			container,
+		));
 	const piSafeShutdown = async (): Promise<void> => {
 		try {
 			await strictShutdown();
@@ -222,18 +241,25 @@ export async function main(
 	const removeHandlers: Array<() => void> = [];
 	const onReady = (): void => {
 		try {
-			removeHandlers.push(dependencies.addSignalListener("SIGINT", () => {
-				if (desiredExitCode !== undefined) return;
-				desiredExitCode = 130;
-				dependencies.requestSignal("SIGTERM");
-			}));
-			removeHandlers.push(dependencies.addSignalListener("SIGTERM", () => {
-				desiredExitCode ??= 143;
-			}));
-			removeHandlers.push(dependencies.addExitListener(() => {
-				if (shutdownFailure !== undefined) dependencies.setExitCode(1);
-				else if (desiredExitCode !== undefined) dependencies.setExitCode(desiredExitCode);
-			}));
+			removeHandlers.push(
+				dependencies.addSignalListener("SIGINT", () => {
+					if (desiredExitCode !== undefined) return;
+					desiredExitCode = 130;
+					dependencies.requestSignal("SIGTERM");
+				}),
+			);
+			removeHandlers.push(
+				dependencies.addSignalListener("SIGTERM", () => {
+					desiredExitCode ??= 143;
+				}),
+			);
+			removeHandlers.push(
+				dependencies.addExitListener(() => {
+					if (shutdownFailure !== undefined) dependencies.setExitCode(1);
+					else if (desiredExitCode !== undefined)
+						dependencies.setExitCode(desiredExitCode);
+				}),
+			);
 		} catch (error) {
 			for (const remove of removeHandlers.splice(0)) remove();
 			throw error;
@@ -242,12 +268,16 @@ export async function main(
 
 	let primaryFailure: unknown;
 	try {
-		await dependencies.runInteractive(runtime, {
-			...interactiveOptions,
-			...(runtime.modelFallbackMessage === undefined
-				? {}
-				: { modelFallbackMessage: runtime.modelFallbackMessage }),
-		}, onReady);
+		await dependencies.runInteractive(
+			runtime,
+			{
+				...interactiveOptions,
+				...(runtime.modelFallbackMessage === undefined
+					? {}
+					: { modelFallbackMessage: runtime.modelFallbackMessage }),
+			},
+			onReady,
+		);
 	} catch (error) {
 		primaryFailure = error;
 	} finally {
@@ -264,7 +294,10 @@ export async function main(
 function isDirectExecution(): boolean {
 	if (process.argv[1] === undefined) return false;
 	try {
-		return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+		return (
+			realpathSync(fileURLToPath(import.meta.url)) ===
+			realpathSync(process.argv[1])
+		);
 	} catch {
 		return false;
 	}
