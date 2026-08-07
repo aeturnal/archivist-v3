@@ -75,9 +75,9 @@ Generation steps:
 
 The checksum detects common transcription mistakes but adds no collision entropy.
 
-The identity module loads the packaged word list explicitly and creates an immutable codec with three core operations: generate from a content hash, parse a candidate mnemonic, and validate a public mnemonic. Validation is strict: exactly three canonical lowercase words, exactly four digits, no prefix or surrounding whitespace, membership in the frozen list, and a matching checksum.
+The identity layer generates mnemonics from content hashes and validates public mnemonic input. Public input is trimmed before validation. The canonical value must contain exactly three lowercase words from the frozen list, exactly four checksum digits, no prefix, and a matching checksum.
 
-The implementation must include fixed cross-language test vectors produced by the old Python algorithm adapted to the sorted v2 word list. Generation must be deterministic across platforms.
+The implementation must include fixed deterministic test vectors. Generation must be deterministic across platforms.
 
 ## Frozen word list v2
 
@@ -85,13 +85,11 @@ Before mnemonic identities are issued, `resources/random-words-v2.txt` is sorted
 
 - 11,939 unique entries;
 - one lowercase ASCII word of four or five letters per line;
-- first word `aani`;
-- last word `zymin`;
 - SHA-256 `43d5aeacf03f5be9711300b17bd4e5ceda9df916c1dcbd1018019b0bdf6aaf67`.
 
 The vocabulary allows obscure English words and otherwise-neutral proper names. Its completed curation policy is not a runtime concern.
 
-The exact file bytes, words, and ordering are part of the mnemonic algorithm. Runtime loading must verify the count, format, uniqueness, sorted order, and SHA-256 before constructing the codec. After this freeze, no word may be added, removed, changed, or reordered. Any future vocabulary change requires a separately versioned incompatible algorithm rather than an in-place edit.
+The exact file bytes, words, and ordering are part of the mnemonic algorithm. Runtime loading must verify the frozen resource before using it. Tests must verify its count, format, uniqueness, sorted order, and SHA-256. After this freeze, the file cannot change in place.
 
 ## Storage and lifecycle
 
@@ -156,62 +154,29 @@ Document-oriented tools accept the mnemonic as their public document reference. 
 
 Tool results continue to obey existing redaction rules. Mnemonic support must not expose private paths, hashes, vectors, scores, distances, or internal failures.
 
-## Composition and likely code changes
+## System boundaries
 
-Add:
+Mnemonic generation and validation belong in a small identity layer. Storage remains responsible for uniqueness, lookup, and full-hash integrity. Document services apply the identity during lifecycle operations. Evidence and citation services bind the public mnemonic to exact issued evidence. Public tools display and accept the mnemonic while keeping internal identities private.
 
-- `src/identity/mnemonic.ts` for generation, parsing, and checksum validation;
-- `resources/random-words-v2.txt` as the only runtime word list;
-- a public document-reference resolver at the domain/storage boundary.
-
-Change:
-
-- `src/domain/contracts.ts` for `DocumentMnemonic`, citation schemas, limits, interfaces, and stable errors;
-- `src/storage/registry.ts` for required storage, uniqueness, and mnemonic lookup;
-- ingestion, replacement, rebuild, recovery, and activation services for generation and verification;
-- `src/retrieval/search-service.ts` to attach registered mnemonics to evidence;
-- `src/evidence/run-store.ts` to retain exact mnemonic-to-evidence bindings;
-- `src/evidence/citations.ts` to reject unknown, stale, or invented mnemonic citations;
-- `src/evidence/render.ts` for compact visible rendering;
-- `src/pi/tools.ts` for consistent display and mnemonic input;
-- `resources/main-agent/AGENTS.md` for compact citation behavior;
-- `src/app/container.ts` for composition;
-- README and layer contracts.
-
-Exact file boundaries may be refined in the implementation plan after symbol-level inspection. The implementation must follow existing service and storage patterns and avoid unrelated refactoring.
+The implementation must follow existing service and storage patterns and avoid unrelated refactoring.
 
 ## Error handling
 
-Stable, redacted failures are required for:
+Archivist must return stable, redacted failures for invalid or unknown public mnemonics, content collisions, stored identity corruption, unissued or stale citation evidence, an invalid packaged word list, and an incompatible registry schema.
 
-- mnemonic collision with a different full content hash;
-- malformed mnemonic or invalid checksum;
-- unknown mnemonic input;
-- mnemonic and stored-version mismatch;
-- stale or inactive version evidence;
-- assistant citation without matching issued evidence;
-- packaged word-list hash mismatch;
-- rebuild producing an unexpected mnemonic;
-- incompatible pre-mnemonic registry schema.
-
-All cases fail closed. No automatic fallback to internal IDs or source paths is allowed.
+All identity and citation integrity failures fail closed. No automatic fallback to internal IDs or source paths is allowed.
 
 ## Verification
 
 Required test coverage includes:
 
-- deterministic generation vectors;
-- parser, checksum, and malformed-input cases;
-- word-list count, format, uniqueness, sorted order, and frozen hash;
-- collision handling using controlled test doubles;
-- fresh registry creation and required uniqueness;
-- duplicate imports being skipped and resolving to the existing mnemonic;
-- ingestion, replacement, removal, rebuild, recovery, and activation;
-- mnemonic lookup and public-tool redaction;
+- the frozen word list and deterministic generation;
+- parsing, trimming, checksum validation, and malformed input;
+- duplicate and collision handling;
+- storage uniqueness and document lifecycle operations;
+- mnemonic lookup, public display, and redaction;
 - exact evidence binding and invented-citation rejection;
-- repeated visible mnemonic citations bound to different passages;
-- compact citation rendering;
-- consistent display in every corpus tool;
+- compact rendering, including repeated labels for different passages;
 - an end-to-end fresh-corpus flow.
 
 All tests must run offline. Existing Layer 1 and Layer 2 checks must remain green.
