@@ -76,11 +76,11 @@ it("validates every schema before calling a service", async () => {
 	for (const [name, input] of [
 		["ingest_documents", { paths: [], confirmReplacement: false }],
 		["list_documents", { extra: true }],
-		["inspect_document", { documentId: "", extra: true }],
+		["inspect_document", { mnemonic: "", extra: true }],
 		["search_corpus", { question: "", extra: true }],
 		["read_evidence", { queryRunId: "", evidenceId: "x", extra: true }],
 		["corpus_status", { extra: true }],
-		["remove_documents", { documentIds: [], confirmed: false }],
+		["remove_documents", { mnemonics: [], confirmed: false }],
 		["rebuild_corpus", { confirmed: false, extra: true }],
 	] as const) {
 		const result = await executeTool(tools, name, input);
@@ -105,15 +105,26 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	});
 	expect(JSON.stringify(ingested)).not.toContain(originalPath);
 	expect(JSON.stringify(ingested)).not.toContain("hash");
+	const active = (await app.registry.listActive())[0];
+	if (active === undefined) throw new Error("Expected an active document.");
+	expect(ingested.details).toMatchObject({
+		items: [{ normalizedName: "source.md", outcome: "imported", mnemonic: active.mnemonic }],
+	});
+	expect(ingested.content[0]?.text).toContain(`[${active.mnemonic}] source.md`);
 
 	const listed = await executeTool(tools, "list_documents", {});
-	expect(listed.details).toEqual({
-		kind: "documents",
-		documents: [expect.objectContaining({ displayName: "source.md" })],
+	expect(listed.details).toMatchObject({
+		documents: [{ mnemonic: expect.any(String), displayName: "source.md" }],
 	});
-	const documentId = (listed.details as { documents: Array<{ documentId: string }> }).documents[0]!.documentId;
-	const inspected = await executeTool(tools, "inspect_document", { documentId });
-	expect(inspected.details).toMatchObject({ kind: "document", document: { documentId, displayName: "source.md" } });
+	expect(JSON.stringify(listed.details)).not.toMatch(/documentId|versionId|activeVersionId|contentHash/);
+	const mnemonic = (listed.details as { documents: Array<{ mnemonic: string }> }).documents[0]!.mnemonic;
+	expect(listed.content[0]?.text).toContain(`[${mnemonic}] source.md`);
+	const inspected = await executeTool(tools, "inspect_document", { mnemonic: `  ${mnemonic}\n` });
+	expect(inspected.details).toMatchObject({
+		kind: "document",
+		document: { mnemonic, displayName: "source.md" },
+	});
+	expect(JSON.stringify(inspected)).not.toMatch(/documentId|versionId|activeVersionId|contentHash/);
 
 	const searched = await executeTool(tools, "search_corpus", { question: "complete evidence" });
 	expect(searched.details).toMatchObject({
@@ -174,6 +185,26 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	expect(JSON.stringify(missing)).not.toContain("run_missing");
 });
 
+it("returns redacted stable codes for invalid and unknown mnemonics", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+
+	const invalid = await executeTool(tools, "inspect_document", {
+		mnemonic: "senso-udell-coarb-0000",
+	});
+	const unknown = await executeTool(tools, "inspect_document", {
+		mnemonic: "senso-udell-coarb-3389",
+	});
+
+	expect(invalid.details).toEqual({ kind: "error", code: "ARCHIVIST_TOOL_FAILED" });
+	expect(unknown.details).toEqual({ kind: "error", code: "ARCHIVIST_DOCUMENT_UNKNOWN" });
+	expect(JSON.stringify([invalid, unknown])).not.toMatch(
+		/documentId|versionId|activeVersionId|contentHash/,
+	);
+});
+
 it("renders lean status and requires explicit administration confirmation", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
@@ -193,7 +224,7 @@ it("renders lean status and requires explicit administration confirmation", asyn
 		codes: [],
 	});
 	const preview = await executeTool(tools, "remove_documents", {
-		documentIds: [active.documentId],
+		mnemonics: [active.mnemonic],
 		confirmed: false,
 	});
 	expect(preview).toMatchObject({
@@ -201,10 +232,13 @@ it("renders lean status and requires explicit administration confirmation", asyn
 			kind: "removal",
 			outcome: "confirmation_required",
 			documentCount: 1,
+			mnemonics: [active.mnemonic],
 			displayNames: ["guide.md"],
 			codes: [],
 		},
 	});
+	expect(preview.content[0]?.text).toContain(`[${active.mnemonic}] guide.md`);
+	expect(JSON.stringify(preview)).not.toMatch(/documentId|versionId|activeVersionId|contentHash/);
 	expect(preview).not.toHaveProperty("terminate");
 	expect(await app.registry.getActive(active.documentId)).toBeDefined();
 	const rebuildPreview = await executeTool(tools, "rebuild_corpus", { confirmed: false });
@@ -214,13 +248,20 @@ it("renders lean status and requires explicit administration confirmation", asyn
 	expect(rebuildPreview).not.toHaveProperty("terminate");
 
 	const removed = await executeTool(tools, "remove_documents", {
-		documentIds: [active.documentId],
+		mnemonics: [active.mnemonic],
 		confirmed: true,
 	});
 	expect(removed).toMatchObject({
-		details: { kind: "removal", outcome: "removed", documentCount: 1, codes: [] },
+		details: {
+			kind: "removal",
+			outcome: "removed",
+			documentCount: 1,
+			mnemonics: [active.mnemonic],
+			codes: [],
+		},
 		terminate: true,
 	});
+	expect(removed.content[0]?.text).toContain(`[${active.mnemonic}] guide.md`);
 });
 
 it("renders only the safe legacy incomplete count and warning in a rebuild preview", async () => {
@@ -259,6 +300,7 @@ it("renders redacted administration reports and makes confirmed failures termina
 	app.corpus.remove = async () => ({
 		outcome: "failed",
 		documentCount: 0,
+		mnemonics: [],
 		displayNames: [],
 		errors: [{ code: "ARCHIVIST_REMOVAL_FAILED", message: "private exception at secret/path" }],
 	});
@@ -270,7 +312,7 @@ it("renders redacted administration reports and makes confirmed failures termina
 	});
 
 	const removal = await executeTool(tools, "remove_documents", {
-		documentIds: ["doc_fixture"],
+		mnemonics: ["senso-udell-coarb-3389"],
 		confirmed: true,
 	});
 	const rebuild = await executeTool(tools, "rebuild_corpus", { confirmed: true });
@@ -292,7 +334,7 @@ it("renders redacted administration reports and makes confirmed failures termina
 		throw { code: "ARCHIVIST_PRIVATE_FAILURE", message: "private exception at secret/path" };
 	};
 	const removalError = await executeTool(tools, "remove_documents", {
-		documentIds: ["doc_fixture"], confirmed: true,
+		mnemonics: ["senso-udell-coarb-3389"], confirmed: true,
 	});
 	const rebuildError = await executeTool(tools, "rebuild_corpus", { confirmed: true });
 	expect(removalError).toMatchObject({
@@ -311,7 +353,7 @@ it("reports confirmed administration outcomes after cancellation begins during s
 	const tools = createArchivistTools(app);
 	const removalEntered = createDeferred<void>();
 	const rebuildEntered = createDeferred<void>();
-	const removalReport = createDeferred<{ outcome: "removed"; documentCount: number; displayNames: readonly string[]; errors: readonly [] }>();
+	const removalReport = createDeferred<{ outcome: "removed"; documentCount: number; mnemonics: readonly string[]; displayNames: readonly string[]; errors: readonly [] }>();
 	const rebuildReport = createDeferred<{ outcome: "rebuilt"; documentCount: number; errors: readonly []; legacyIncompleteCount: number }>();
 	app.corpus.remove = async () => {
 		removalEntered.resolve();
@@ -324,11 +366,17 @@ it("reports confirmed administration outcomes after cancellation begins during s
 
 	const removalController = new AbortController();
 	const removalPending = executeTool(tools, "remove_documents", {
-		documentIds: ["doc_fixture"], confirmed: true,
+		mnemonics: ["senso-udell-coarb-3389"], confirmed: true,
 	}, removalController.signal);
 	await removalEntered.promise;
 	removalController.abort();
-	removalReport.resolve({ outcome: "removed", documentCount: 1, displayNames: ["guide.md"], errors: [] });
+	removalReport.resolve({
+		outcome: "removed",
+		documentCount: 1,
+		mnemonics: ["senso-udell-coarb-3389"],
+		displayNames: ["guide.md"],
+		errors: [],
+	});
 
 	const rebuildController = new AbortController();
 	const rebuildPending = executeTool(tools, "rebuild_corpus", { confirmed: true }, rebuildController.signal);
@@ -480,10 +528,12 @@ it("redacts mixed ingest results and terminates with counts and public failure c
 		items: [
 			{
 				normalizedName: "imported.md",
+				mnemonic: "senso-udell-coarb-3389",
 				outcome: "imported",
 			},
 			{
 				normalizedName: "skipped.md",
+				mnemonic: "senso-udell-coarb-3389",
 				outcome: "skipped",
 			},
 			{
@@ -501,13 +551,21 @@ it("redacts mixed ingest results and terminates with counts and public failure c
 	expect(report).toMatchObject({
 		content: [{
 			type: "text",
-			text: "Document ingestion completed: 1 imported, 1 skipped, 1 failed (ARCHIVIST_EMBEDDING_AUTH_REQUIRED).",
+			text: "Document ingestion completed: 1 imported, 1 skipped, 1 failed (ARCHIVIST_EMBEDDING_AUTH_REQUIRED).\n[senso-udell-coarb-3389] imported.md — imported\n[senso-udell-coarb-3389] skipped.md — skipped",
 		}],
 		details: {
 			kind: "ingest",
 			items: [
-				{ normalizedName: "imported.md", outcome: "imported" },
-				{ normalizedName: "skipped.md", outcome: "skipped" },
+				{
+					normalizedName: "imported.md",
+					mnemonic: "senso-udell-coarb-3389",
+					outcome: "imported",
+				},
+				{
+					normalizedName: "skipped.md",
+					mnemonic: "senso-udell-coarb-3389",
+					outcome: "skipped",
+				},
 				{
 					normalizedName: "failed.md",
 					outcome: "failed",
@@ -527,8 +585,17 @@ it("reports only a safe pending-cleanup count for committed imports", async () =
 	const tools = createArchivistTools(app);
 	app.imports.import = async () => ({
 		items: [
-			{ normalizedName: "first.md", outcome: "imported" as const, cleanupPending: true as const },
-			{ normalizedName: "second.md", outcome: "imported" as const },
+			{
+				normalizedName: "first.md",
+				mnemonic: "senso-udell-coarb-3389" as const,
+				outcome: "imported" as const,
+				cleanupPending: true as const,
+			},
+			{
+				normalizedName: "second.md",
+				mnemonic: "senso-udell-coarb-3389" as const,
+				outcome: "imported" as const,
+			},
 		],
 	});
 
@@ -540,13 +607,21 @@ it("reports only a safe pending-cleanup count for committed imports", async () =
 	expect(report).toMatchObject({
 		content: [{
 			type: "text",
-			text: "Document ingestion completed: 2 imported, 0 skipped, 0 failed; 1 pending cleanup.",
+			text: "Document ingestion completed: 2 imported, 0 skipped, 0 failed; 1 pending cleanup.\n[senso-udell-coarb-3389] first.md — imported\n[senso-udell-coarb-3389] second.md — imported",
 		}],
 		details: {
 			kind: "ingest",
 			items: [
-				{ normalizedName: "first.md", outcome: "imported" },
-				{ normalizedName: "second.md", outcome: "imported" },
+				{
+					normalizedName: "first.md",
+					mnemonic: "senso-udell-coarb-3389",
+					outcome: "imported",
+				},
+				{
+					normalizedName: "second.md",
+					mnemonic: "senso-udell-coarb-3389",
+					outcome: "imported",
+				},
 			],
 			pendingCleanupCount: 1,
 		},
@@ -562,8 +637,16 @@ it("summarizes all-imported batches as terminal redacted results", async () => {
 	const tools = createArchivistTools(app);
 	app.imports.import = async () => ({
 		items: [
-			{ normalizedName: "first.md", outcome: "imported" },
-			{ normalizedName: "second.md", outcome: "imported" },
+			{
+				normalizedName: "first.md",
+				mnemonic: "senso-udell-coarb-3389",
+				outcome: "imported",
+			},
+			{
+				normalizedName: "second.md",
+				mnemonic: "senso-udell-coarb-3389",
+				outcome: "imported",
+			},
 		],
 	});
 
@@ -575,13 +658,21 @@ it("summarizes all-imported batches as terminal redacted results", async () => {
 	expect(report).toMatchObject({
 		content: [{
 			type: "text",
-			text: "Document ingestion completed: 2 imported, 0 skipped, 0 failed.",
+			text: "Document ingestion completed: 2 imported, 0 skipped, 0 failed.\n[senso-udell-coarb-3389] first.md — imported\n[senso-udell-coarb-3389] second.md — imported",
 		}],
 		details: {
 			kind: "ingest",
 			items: [
-				{ normalizedName: "first.md", outcome: "imported" },
-				{ normalizedName: "second.md", outcome: "imported" },
+				{
+					normalizedName: "first.md",
+					mnemonic: "senso-udell-coarb-3389",
+					outcome: "imported",
+				},
+				{
+					normalizedName: "second.md",
+					mnemonic: "senso-udell-coarb-3389",
+					outcome: "imported",
+				},
 			],
 		},
 		terminate: true,
@@ -967,11 +1058,11 @@ it("rejects pre-aborted calls for all tools without service access", async () =>
 	for (const [name, input] of [
 		["ingest_documents", { paths: ["fixture.md"], confirmReplacement: false }],
 		["list_documents", {}],
-		["inspect_document", { documentId: "doc_fixture" }],
+		["inspect_document", { mnemonic: "senso-udell-coarb-3389" }],
 		["search_corpus", { question: "fixture" }],
 		["read_evidence", { queryRunId: "run_fixture", evidenceId: "ev_fixture" }],
 		["corpus_status", {}],
-		["remove_documents", { documentIds: ["doc_fixture"], confirmed: true }],
+		["remove_documents", { mnemonics: ["senso-udell-coarb-3389"], confirmed: true }],
 		["rebuild_corpus", { confirmed: true }],
 	] as const) {
 		const cancelled = await executeTool(tools, name, input, controller.signal);

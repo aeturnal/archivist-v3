@@ -21,7 +21,7 @@ type ToolDetails = Record<string, unknown>;
 
 const EmptySchema = Type.Object({}, { additionalProperties: false });
 const InspectDocumentSchema = Type.Object(
-	{ documentId: Type.String({ minLength: 1 }) },
+	{ mnemonic: Type.String({ minLength: 1 }) },
 	{ additionalProperties: false },
 );
 
@@ -102,6 +102,7 @@ function stableCode(value: unknown): string {
 
 function summarizeImportReport(items: ReadonlyArray<{
 	readonly normalizedName: string;
+	readonly mnemonic?: string;
 	readonly outcome: "imported" | "skipped" | "failed" | string;
 	readonly error?: { readonly code: string };
 	readonly code?: string;
@@ -122,7 +123,12 @@ function summarizeImportReport(items: ReadonlyArray<{
 	const cleanupSummary = pendingCleanupCount === 0
 		? ""
 		: `; ${pendingCleanupCount} pending cleanup`;
-	return `Document ingestion completed: ${imported} imported, ${skipped} skipped, ${failed} failed${codeSummary}${cleanupSummary}.`;
+	const itemSummary = items
+		.filter((item) => item.outcome === "imported" || item.outcome === "skipped")
+		.map((item) => `[${item.mnemonic}] ${item.normalizedName} — ${item.outcome}`)
+		.join("\n");
+	const headline = `Document ingestion completed: ${imported} imported, ${skipped} skipped, ${failed} failed${codeSummary}${cleanupSummary}.`;
+	return itemSummary === "" ? headline : `${headline}\n${itemSummary}`;
 }
 
 function cancelled(signal: AbortSignal | undefined) {
@@ -195,15 +201,23 @@ export function createArchivistTools(
 					const pendingCleanupCount = report.items.filter(
 						(item) => item.outcome === "imported" && item.cleanupPending === true,
 					).length;
-					const detailItems = report.items.map((item) =>
-						item.outcome === "failed"
-							? {
+					const detailItems = report.items.map((item) => {
+						if (item.outcome === "failed") {
+							return {
 								normalizedName: item.normalizedName,
 								outcome: item.outcome,
 								code: publicCode(item.error.code),
-							}
-							: { normalizedName: item.normalizedName, outcome: item.outcome },
-					);
+							};
+						}
+						if (item.outcome === "replacement_confirmation_required") {
+							return { normalizedName: item.normalizedName, outcome: item.outcome };
+						}
+						return {
+							normalizedName: item.normalizedName,
+							mnemonic: item.mnemonic,
+							outcome: item.outcome,
+						};
+					});
 					return result(summarizeImportReport(detailItems, pendingCleanupCount), {
 						kind: "ingest" as const,
 						items: detailItems,
@@ -233,10 +247,19 @@ export function createArchivistTools(
 					const documents = await container.registry.listActive();
 					const stoppedAfterCall = cancelled(signal);
 					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
-					return result("Active documents listed.", {
-						kind: "documents" as const,
-						documents: documents.map(({ documentId, displayName, normalizedName, mediaType, chunkCount }) => ({ documentId, displayName, normalizedName, mediaType, chunkCount })),
-					});
+					const publicDocuments = documents.map(({ mnemonic, displayName, normalizedName, mediaType, chunkCount }) => ({
+						mnemonic,
+						displayName,
+						normalizedName,
+						mediaType,
+						chunkCount,
+					}));
+					return result(
+						publicDocuments.map((document) =>
+							`[${document.mnemonic}] ${document.displayName} — ${document.mediaType} — ${document.chunkCount} chunks`,
+						).join("\n"),
+						{ kind: "documents" as const, documents: publicDocuments },
+					);
 				} catch (cause) {
 					return cancelled(signal) ?? error(stableCode(cause));
 				}
@@ -252,12 +275,19 @@ export function createArchivistTools(
 				if (stopped !== undefined) return stopped;
 				if (!Value.Check(InspectDocumentSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
 				try {
-					const document = await container.registry.inspect(params.documentId);
+					const mnemonic = container.mnemonics.normalize(params.mnemonic);
+					const document = await container.registry.findActiveByMnemonic(mnemonic);
 					const stoppedAfterCall = cancelled(signal);
 					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
 					if (document === undefined) return error("ARCHIVIST_DOCUMENT_UNKNOWN");
-					const { documentId, displayName, normalizedName, mediaType, chunkCount, state } = document;
-					return result("Document inspected.", { kind: "document" as const, document: { documentId, displayName, normalizedName, mediaType, chunkCount, state } });
+					const { displayName, normalizedName, mediaType, actualChunkCount: chunkCount } = document;
+					return result(
+						`Document inspected: [${mnemonic}] ${displayName}.`,
+						{
+							kind: "document" as const,
+							document: { mnemonic, displayName, normalizedName, mediaType, chunkCount, state: "ready" as const },
+						},
+					);
 				} catch (cause) {
 					return cancelled(signal) ?? error(stableCode(cause));
 				}
@@ -399,10 +429,15 @@ export function createArchivistTools(
 						const stoppedAfterPreview = cancelled(signal);
 						if (stoppedAfterPreview !== undefined) return stoppedAfterPreview;
 					}
-					return result(`Document removal ${report.outcome}: ${report.documentCount} document(s).`, {
+					const removedDocuments = report.mnemonics.map((mnemonic, index) =>
+						`[${mnemonic}] ${report.displayNames[index] ?? "Document"}`,
+					).join("\n");
+					const headline = `Document removal ${report.outcome}: ${report.documentCount} document(s).`;
+					return result(removedDocuments === "" ? headline : `${headline}\n${removedDocuments}`, {
 						kind: "removal" as const,
 						outcome: report.outcome,
 						documentCount: report.documentCount,
+						mnemonics: report.mnemonics,
 						displayNames: report.displayNames,
 						codes: report.errors.map((item) => publicCode(item.code)),
 					}, params.confirmed);

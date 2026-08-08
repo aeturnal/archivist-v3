@@ -12,6 +12,8 @@ import {
 	EvidenceReadRequestSchema,
 	ImportRequestSchema,
 	IndexFingerprintSchema,
+	RemovalReportSchema,
+	RemovalRequestSchema,
 	SearchRequestSchema,
 	StableErrorSchema,
 	TraceEventSchema,
@@ -72,6 +74,22 @@ const validSchemas: readonly [string, TSchema, unknown][] = [
 		{ paths: ["/tmp/document.md"], confirmReplacement: false },
 	],
 	["document summary", DocumentSummarySchema, documentSummary],
+	[
+		"removal request",
+		RemovalRequestSchema,
+		{ mnemonics: ["senso-udell-coarb-3389"], confirmed: false },
+	],
+	[
+		"removal report",
+		RemovalReportSchema,
+		{
+			outcome: "confirmation_required",
+			documentCount: 1,
+			mnemonics: ["senso-udell-coarb-3389"],
+			displayNames: ["Document"],
+			errors: [],
+		},
+	],
 	[
 		"expected chunk identity",
 		ExpectedChunkIdentitySchema,
@@ -197,6 +215,22 @@ describe("answer claim semantics", () => {
 			).toMatchObject({ ok: false, error: { code: expectedCode } });
 		},
 	);
+});
+
+describe("public removal mnemonic", () => {
+	it("accepts public mnemonic strings without performing identity validation", () => {
+		expect(Value.Check(RemovalRequestSchema, {
+			mnemonics: ["not-a-verified-mnemonic"],
+			confirmed: false,
+		})).toBe(true);
+	});
+
+	it("rejects legacy internal document identifiers", () => {
+		expect(Value.Check(RemovalRequestSchema, {
+			documentIds: ["doc_1"],
+			confirmed: false,
+		})).toBe(false);
+	});
 });
 
 describe("document summary mnemonic", () => {
@@ -364,6 +398,11 @@ const unknownPropertyCases: readonly [string, TSchema, unknown][] = [
 		"document summary",
 		DocumentSummarySchema,
 		{ ...documentSummary, unknown: true },
+	],
+	[
+		"removal request",
+		RemovalRequestSchema,
+		{ mnemonics: ["senso-udell-coarb-3389"], confirmed: false, unknown: true },
 	],
 	[
 		"trace event",

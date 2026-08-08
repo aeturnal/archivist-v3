@@ -513,8 +513,12 @@ export type CorpusStatus = Static<typeof CorpusStatusSchema>;
 
 export const RemovalRequestSchema = Type.Object(
 	{
-		documentIds: Type.Immutable(
-			Type.Array(DocumentIdSchema, { minItems: 1, maxItems: 50, uniqueItems: true }),
+		mnemonics: Type.Immutable(
+			Type.Array(Type.String({ minLength: 1 }), {
+				minItems: 1,
+				maxItems: 50,
+				uniqueItems: true,
+			}),
 		),
 		confirmed: Type.Boolean(),
 	},
@@ -536,6 +540,7 @@ export const RemovalReportSchema = Type.Object(
 			Type.Literal("failed"),
 		]),
 		documentCount: Type.Integer({ minimum: 0 }),
+		mnemonics: Type.Immutable(Type.Array(DocumentMnemonicSchema)),
 		displayNames: Type.Immutable(Type.Array(Type.String({ minLength: 1 }))),
 		errors: Type.Immutable(Type.Array(StableErrorSchema)),
 	},

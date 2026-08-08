@@ -259,11 +259,12 @@ it("fails a staged replacement when confirmed removal finishes cleanup first", a
 	const replacing = imports.import({ paths: [changed], confirmReplacement: true });
 	await entered;
 	expect(await app.corpus.remove({
-		documentIds: [active.documentId],
+		mnemonics: [active.mnemonic],
 		confirmed: true,
 	})).toEqual({
 		outcome: "removed",
 		documentCount: 1,
+		mnemonics: [active.mnemonic],
 		displayNames: ["guide.md"],
 		errors: [],
 	});

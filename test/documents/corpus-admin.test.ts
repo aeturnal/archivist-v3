@@ -59,11 +59,15 @@ it("does nothing before removal confirmation", async () => {
 	);
 
 	const report = await (app as unknown as CorpusContainer).corpus.remove({
-		documentIds: [active.documentId],
+		mnemonics: [`  ${active.mnemonic}\n`],
 		confirmed: false,
 	});
 
-	expect(report).toMatchObject({ outcome: "confirmation_required", documentCount: 1 });
+	expect(report).toMatchObject({
+		outcome: "confirmation_required",
+		documentCount: 1,
+		mnemonics: [active.mnemonic],
+	});
 	expect((await app.registry.getActive(active.documentId))?.versionId).toBe(active.activeVersionId);
 	expect(await app.index.verify(
 		active.activeVersionId,
@@ -121,11 +125,15 @@ it("inactivates removal before idempotent source and vector cleanup", async () =
 	if (active === undefined) throw new Error("Expected an active document.");
 
 	const report = await app.corpus.remove({
-		documentIds: [active.documentId],
+		mnemonics: [active.mnemonic],
 		confirmed: true,
 	});
 
-	expect(report).toMatchObject({ outcome: "removed", documentCount: 1 });
+	expect(report).toMatchObject({
+		outcome: "removed",
+		documentCount: 1,
+		mnemonics: [active.mnemonic],
+	});
 	expect(await app.registry.getActive(active.documentId)).toBeUndefined();
 	expect((await app.registry.counts()).pendingCleanupCount).toBe(0);
 	expect(await app.sources.exists(active.documentId, active.activeVersionId)).toBe(false);
@@ -149,9 +157,10 @@ it("returns a redacted failure when a pending replacement races confirmed remova
 		expectedActiveVersionId: active.activeVersionId,
 	});
 
-	expect(await app.corpus.remove({ documentIds: [active.documentId], confirmed: true })).toEqual({
+	expect(await app.corpus.remove({ mnemonics: [active.mnemonic], confirmed: true })).toEqual({
 		outcome: "failed",
 		documentCount: 0,
+		mnemonics: [],
 		displayNames: [],
 		errors: [{
 			code: "ARCHIVIST_CORPUS_ADMIN_REQUEST_INVALID",
@@ -182,9 +191,10 @@ it("reports committed removal truthfully when external cleanup fails", async () 
 		}),
 	});
 
-	expect(await corpus.remove({ documentIds: [active.documentId], confirmed: true })).toEqual({
+	expect(await corpus.remove({ mnemonics: [active.mnemonic], confirmed: true })).toEqual({
 		outcome: "removed",
 		documentCount: 1,
+		mnemonics: [active.mnemonic],
 		displayNames: ["guide.md"],
 		errors: [{
 			code: "ARCHIVIST_CLEANUP_PENDING",
@@ -704,7 +714,7 @@ it("keeps import and removal behind a running confirmed rebuild", async () => {
 			},
 		}],
 	});
-	expect(await app.corpus.remove({ documentIds: [active.documentId], confirmed: true })).toMatchObject({
+	expect(await app.corpus.remove({ mnemonics: [active.mnemonic], confirmed: true })).toMatchObject({
 		outcome: "failed",
 	});
 	if (releaseResolve === undefined) throw new Error("Expected the source read to pause.");
@@ -719,7 +729,7 @@ it("returns a redacted failure when a removal preview cannot read active documen
 		mnemonics: app.mnemonics,
 		registry: new Proxy(app.registry, {
 			get(target, property, receiver) {
-				if (property === "listActive") return async () => { throw new Error("private preview failure"); };
+				if (property === "findActiveByMnemonic") return async () => { throw new Error("private preview failure"); };
 				return Reflect.get(target, property, receiver);
 			},
 		}),
@@ -730,9 +740,10 @@ it("returns a redacted failure when a removal preview cannot read active documen
 		cleanup: app.cleanup,
 	});
 
-	expect(await corpus.remove({ documentIds: ["doc_missing"], confirmed: false })).toEqual({
+	expect(await corpus.remove({ mnemonics: ["senso-udell-coarb-3389"], confirmed: false })).toEqual({
 		outcome: "failed",
 		documentCount: 0,
+		mnemonics: [],
 		displayNames: [],
 		errors: [{
 			code: "ARCHIVIST_CORPUS_ADMIN_REQUEST_INVALID",
@@ -924,10 +935,11 @@ it("does not reset the index while a paused search holds the shared read permiss
 });
 
 it.each([
-	{ documentIds: [], confirmed: true },
-	{ documentIds: ["doc_duplicate", "doc_duplicate"], confirmed: true },
-	{ documentIds: ["doc_unknown"], confirmed: true },
-	{ documentIds: Array.from({ length: 51 }, (_, index) => `doc_${index}`), confirmed: true },
+	{ mnemonics: [], confirmed: true },
+	{ mnemonics: ["senso-udell-coarb-3389", "senso-udell-coarb-3389"], confirmed: true },
+	{ mnemonics: ["senso-udell-coarb-0000"], confirmed: true },
+	{ mnemonics: ["senso-udell-coarb-3389", " senso-udell-coarb-3389\n"], confirmed: true },
+	{ mnemonics: Array.from({ length: 51 }, () => "senso-udell-coarb-3389"), confirmed: true },
 ])("rejects invalid removal input before mutation", async (request) => {
 	const app = await makeLayer2Container();
 	await app.seedActive("guide.md", "# Guide\ntext");

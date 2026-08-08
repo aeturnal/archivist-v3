@@ -56,7 +56,7 @@ it("demonstrates durable Layer 2 lifecycle offline", async () => {
 
 		const active = (await restarted.registry.listActive())[0];
 		if (active === undefined) throw new Error("Expected an active document.");
-		await restarted.corpus.remove({ documentIds: [active.documentId], confirmed: true });
+		await restarted.corpus.remove({ mnemonics: [active.mnemonic], confirmed: true });
 		expect(await restarted.registry.listActive()).toEqual([]);
 	} finally {
 		await restarted.dispose();

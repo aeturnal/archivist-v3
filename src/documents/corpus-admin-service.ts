@@ -37,7 +37,7 @@ export interface CorpusAdminServiceDependencies {
 	readonly mnemonics: MnemonicIdentity;
 	readonly registry: Pick<
 		CorpusRegistry,
-		| "listActive"
+		| "findActiveByMnemonic"
 		| "countActiveDocuments"
 		| "rebuildPreview"
 		| "deactivateDocuments"
@@ -105,36 +105,38 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 	}
 
 	public async remove(request: RemovalRequest): Promise<RemovalReport> {
-		if (!Value.Check(RemovalRequestSchema, request)) {
-			return { outcome: "failed", documentCount: 0, displayNames: [], errors: [requestError()] };
-		}
+		if (!Value.Check(RemovalRequestSchema, request)) return this.removalRequestFailure();
 		const validated = Value.Clone(request);
-		let displayNames: readonly string[];
+		let documents: Awaited<ReturnType<CorpusRegistry["findActiveByMnemonic"]>>[];
+		let mnemonics: readonly RemovalRequest["mnemonics"][number][];
 		try {
-			const active = await this.dependencies.registry.listActive();
-			const documents = validated.documentIds.map((documentId) =>
-				active.find((document) => document.documentId === documentId),
+			mnemonics = validated.mnemonics.map((mnemonic) => this.dependencies.mnemonics.normalize(mnemonic));
+			if (new Set(mnemonics).size !== mnemonics.length) return this.removalRequestFailure();
+			documents = await Promise.all(
+				mnemonics.map((mnemonic) => this.dependencies.registry.findActiveByMnemonic(mnemonic)),
 			);
-			if (documents.some((document) => document === undefined)) {
-				return { outcome: "failed", documentCount: 0, displayNames: [], errors: [requestError()] };
-			}
-			displayNames = documents.map((document) => document!.displayName);
+			if (documents.some((document) => document === undefined)) return this.removalRequestFailure();
 		} catch {
-			return { outcome: "failed", documentCount: 0, displayNames: [], errors: [requestError()] };
+			return this.removalRequestFailure();
 		}
+		const active = documents as NonNullable<typeof documents[number]>[];
+		const displayNames = active.map((document) => document.displayName);
 		if (!validated.confirmed) {
 			return {
 				outcome: "confirmation_required",
-				documentCount: displayNames.length,
+				documentCount: active.length,
+				mnemonics,
 				displayNames,
 				errors: [],
 			};
 		}
 		let removed: { readonly displayNames: readonly string[]; readonly cleanupIds: readonly string[] };
 		try {
-			removed = await this.dependencies.registry.deactivateDocuments(validated.documentIds);
+			removed = await this.dependencies.registry.deactivateDocuments(
+				active.map((document) => document.documentId),
+			);
 		} catch {
-			return { outcome: "failed", documentCount: 0, displayNames: [], errors: [requestError()] };
+			return this.removalRequestFailure();
 		}
 		for (const cleanupId of removed.cleanupIds) {
 			try {
@@ -142,7 +144,8 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 			} catch {
 				return {
 					outcome: "removed",
-					documentCount: removed.displayNames.length,
+					documentCount: active.length,
+					mnemonics,
 					displayNames: removed.displayNames,
 					errors: [cleanupError()],
 				};
@@ -150,9 +153,20 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 		}
 		return {
 			outcome: "removed",
-			documentCount: removed.displayNames.length,
+			documentCount: active.length,
+			mnemonics,
 			displayNames: removed.displayNames,
 			errors: [],
+		};
+	}
+
+	private removalRequestFailure(): RemovalReport {
+		return {
+			outcome: "failed",
+			documentCount: 0,
+			mnemonics: [],
+			displayNames: [],
+			errors: [requestError()],
 		};
 	}
 
