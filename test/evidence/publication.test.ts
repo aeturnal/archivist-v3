@@ -11,7 +11,7 @@ import type {
 	SearchFailure,
 	SearchSuccess,
 } from "../../src/retrieval/search-service.js";
-import { makeOfflinePublicationServices, importGuide } from "../helpers.js";
+import { makeOfflinePublicationServices, importGuide, writeFixture } from "../helpers.js";
 
 function answer(
 	status: GroundedAnswer["status"],
@@ -93,6 +93,52 @@ it("publishes evidence from two successful searches", async () => {
 	expect(published.status).toBe("grounded");
 });
 
+it("renders compact mnemonic labels for evidence from two documents", async () => {
+	const app = await makeOfflinePublicationServices();
+	const firstPath = await writeFixture(
+		app.layout.home,
+		"first.md",
+		"# First\nFirst document unique evidence.",
+	);
+	const secondPath = await writeFixture(
+		app.layout.home,
+		"second.md",
+		"# Second\nSecond document unique evidence.",
+	);
+	await app.imports.import({ paths: [firstPath, secondPath], confirmReplacement: false });
+	const firstSearch = await app.search.search("first document unique evidence");
+	const secondSearch = await app.search.search("second document unique evidence");
+	if (firstSearch.kind !== "success" || secondSearch.kind !== "success") {
+		throw new Error("Expected successful searches.");
+	}
+	const first = firstSearch.results.find((result) => result.displayName === "first.md");
+	const second = secondSearch.results.find((result) => result.displayName === "second.md");
+	if (first === undefined || second === undefined) {
+		throw new Error("Expected evidence from both documents.");
+	}
+
+	const published = await app.answers.submit({
+		searches: [firstSearch, secondSearch],
+		answer: answer("grounded", [], [{
+			heading: "Answer",
+			claims: [{
+				text: "Both documents support this claim.",
+				citations: [
+					{ evidenceId: first.evidenceId, quote: first.text },
+					{ evidenceId: second.evidenceId, quote: second.text },
+				],
+			}],
+		}]),
+	});
+
+	expect(published.rendered).toContain(`[${first.mnemonic}]`);
+	expect(published.rendered).toContain(`[${second.mnemonic}]`);
+	expect(published.rendered.indexOf(`[${first.mnemonic}]`)).toBeLessThan(
+		published.rendered.indexOf(`[${second.mnemonic}]`),
+	);
+	expect(published.rendered).not.toContain("Source:");
+});
+
 it("rejects evidence whose owning run is omitted from the supplied searches", async () => {
 	const app = await makeOfflinePublicationServices();
 	await importGuide(app, "# Guide\nExact source sentence.");
@@ -141,10 +187,11 @@ it("returns application-rendered citations without model-controlled framing", as
 	});
 
 	expect(published.rendered).toContain("Answer\nExact source sentence.");
-	expect(published.rendered).toContain("Source: guide.md, lines 2-2");
+	expect(published.rendered).toContain(`[${evidence.mnemonic}]`);
 	expect(published.rendered).toContain(
 		"This answer is limited to claims supported by the cited corpus evidence.",
 	);
+	expect(published.rendered).not.toContain("Source:");
 	expect(published.rendered).not.toMatch(/SMUGGLED_GROUNDED|Mars is inhabited/);
 });
 
@@ -339,13 +386,13 @@ it("renders every validated citation with application line coordinates", async (
 
 	expect(published.rendered).toBe([
 		"Answer",
-		"Both source sentences are present.",
-		"Source: guide.md, lines 2-2",
-		"Source: guide.md, lines 3-3",
+		`Both source sentences are present. [${evidence.mnemonic}]`,
 		"",
 		"Limitations:",
 		"- The available corpus evidence is weak; treat this answer with caution.",
 	].join("\n"));
+	expect(published.rendered.match(new RegExp(`\\[${evidence.mnemonic}\\]`, "g"))).toHaveLength(1);
+	expect(published.rendered).not.toContain("Source:");
 	expect(published.rendered).not.toContain(evidence.text);
 	expect(published.rendered).not.toContain("offset");
 });

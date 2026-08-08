@@ -32,6 +32,67 @@ it.each([
 	expect(rendered).not.toMatch(/SMUGGLED|planet is inhabited/);
 });
 
+it("renders one compact label per mnemonic in first-occurrence order", () => {
+	const firstMnemonic = "alpha-bravo-charlie-0001" as DocumentMnemonic;
+	const secondMnemonic = "delta-echo-foxtrot-0002" as DocumentMnemonic;
+	const answer: ValidatedAnswer = {
+		status: "grounded",
+		limitations: [],
+		sections: [{
+			heading: "Answer",
+			claims: [{
+				text: "Supported claim.",
+				citations: [
+					{
+						evidenceId: "ev_a",
+						quote: "first",
+						resolved: {
+							mnemonic: firstMnemonic,
+							displayName: "First guide",
+							lineStart: 10,
+							lineEnd: 10,
+						},
+					},
+					{
+						evidenceId: "ev_b",
+						quote: "second",
+						resolved: {
+							mnemonic: secondMnemonic,
+							displayName: "Second guide",
+							lineStart: 20,
+							lineEnd: 20,
+						},
+					},
+					{
+						evidenceId: "ev_c",
+						quote: "third",
+						resolved: {
+							mnemonic: firstMnemonic,
+							displayName: "First guide",
+							lineStart: 30,
+							lineEnd: 30,
+						},
+					},
+				],
+			}],
+		}],
+	};
+	const before = structuredClone(answer);
+
+	const rendered = renderAnswer(answer);
+
+	expect(rendered).toBe([
+		"Answer",
+		`Supported claim. [${firstMnemonic}] [${secondMnemonic}]`,
+		"",
+		"Limitations:",
+		"- This answer is limited to claims supported by the cited corpus evidence.",
+	].join("\n"));
+	expect(rendered.match(new RegExp(`\\[${firstMnemonic}\\]`, "g"))).toHaveLength(1);
+	expect(rendered).not.toContain("Source:");
+	expect(answer).toEqual(before);
+});
+
 it("escapes regex metacharacters while resolving the selected occurrence", () => {
 	const quote = ".+? [a-z] (test) $^|\\";
 	const resolved = resolveCitation(citation(quote, 2), {

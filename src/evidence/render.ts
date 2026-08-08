@@ -107,12 +107,10 @@ export function renderAnswer(answer: ValidatedAnswer): string {
 	for (const [index, section] of answer.sections.entries()) {
 		lines.push(numberedSections ? `Answer ${index + 1}` : "Answer");
 		for (const claim of section.claims) {
-			lines.push(claim.text);
-			for (const citation of claim.citations) {
-				lines.push(
-					`Source: ${citation.resolved.displayName}, lines ${citation.resolved.lineStart}-${citation.resolved.lineEnd}`,
-				);
-			}
+			const labels = [...new Set(
+				claim.citations.map((citation) => `[${citation.resolved.mnemonic}]`),
+			)];
+			lines.push([claim.text, ...labels].join(" "));
 		}
 	}
 	const limitation = fixedLimitation(answer.status);
