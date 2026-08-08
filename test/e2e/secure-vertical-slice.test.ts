@@ -1,4 +1,4 @@
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { MessageEndEvent } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import { finalizePublicationMessage } from "../../src/pi/publication-guard.js";
 import { PublicationTurn } from "../../src/pi/publication-turn.js";
@@ -15,7 +15,9 @@ const usage = {
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-function assistant(content: AssistantMessage["content"]): AssistantMessage {
+type FinalizedAssistantMessage = Extract<MessageEndEvent["message"], { role: "assistant" }>;
+
+function assistant(content: FinalizedAssistantMessage["content"]): FinalizedAssistantMessage {
 	return {
 		role: "assistant",
 		content,
@@ -127,6 +129,9 @@ it("publishes one validated assistant answer from two current-request searches",
 			},
 		]),
 	);
+	if (finalizedSubmission.role !== "assistant" || !("content" in finalizedSubmission)) {
+		throw new Error("Expected a finalized assistant submission.");
+	}
 	const toolResult = await executeTool(tools, "submit_grounded_answer", {
 		status: "grounded",
 		sections: [{
@@ -160,7 +165,7 @@ it("publishes one validated assistant answer from two current-request searches",
 		.map((block) => block.text)
 		.join("");
 	const visibleAssistantAnswers = [finalizedSubmission, finalAssistant].filter(
-		(message) => message.role === "assistant" &&
+		(message) => message.role === "assistant" && "content" in message &&
 			message.content.some((block) => block.type === "text" && block.text.length > 0),
 	);
 
