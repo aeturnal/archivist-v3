@@ -128,7 +128,7 @@ For a corpus question, the flow is:
 7. Pi performs its normal follow-up model turn. That turn presents the validated rendering as a normal assistant message.
 8. Archivist requires the final assistant message to exactly match the validated rendering.
 
-The application renderer places compact labels after each supported claim. If separate exact passages from the same document version support a claim, the visible mnemonic may repeat; the hidden evidence bindings remain distinct.
+The application renderer places compact labels after each supported claim. Within one claim, it displays each mnemonic at most once while retaining every exact hidden evidence binding.
 
 The tool block displays only a compact validation status. The complete answer appears as the normal assistant response.
 
@@ -164,7 +164,7 @@ The required verification is:
 1. Storage, duplicate, collision, activation, and rebuild tests.
 2. Public-tool tests proving mnemonics are used and internal IDs remain hidden.
 3. Citation tests proving all current-request search evidence can be combined while older evidence is rejected.
-4. Renderer tests for compact mnemonic citations, including repeated labels with distinct hidden evidence.
+4. Renderer tests for compact mnemonic citations, including visible deduplication with distinct hidden evidence.
 5. An offline end-to-end fresh-corpus test proving one normal assistant answer appears with validated mnemonic citations and no duplicate draft.
 
 The frozen vocabulary and mnemonic identity tests remain unchanged. Existing Layer 1 and Layer 2 checks must remain green.
