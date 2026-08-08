@@ -207,16 +207,29 @@ function assertHash(bytes: Uint8Array, expected: string): void {
 }
 
 export class ImportService {
+	// One runtime owns this service, so later imports must observe earlier lifecycle results.
+	private importTail: Promise<void> = Promise.resolve();
+
 	public constructor(private readonly dependencies: ImportServiceDependencies) {}
 
 	public async import(request: ImportRequest): Promise<ImportReport> {
-		const files = await selectImportFiles(request);
-		const items: ImportItem[] = [];
+		const previous = this.importTail;
+		let release: (() => void) | undefined;
+		const current = new Promise<void>((resolve) => { release = resolve; });
+		this.importTail = previous.then(() => current, () => current);
+		await previous.catch(() => undefined);
 
-		for (const file of files) {
-			items.push(await this.importFile(file, request.confirmReplacement));
+		try {
+			const files = await selectImportFiles(request);
+			const items: ImportItem[] = [];
+
+			for (const file of files) {
+				items.push(await this.importFile(file, request.confirmReplacement));
+			}
+			return { items };
+		} finally {
+			release?.();
 		}
-		return { items };
 	}
 
 	private async importFile(

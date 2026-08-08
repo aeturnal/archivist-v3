@@ -28,6 +28,58 @@ class RecordingEmbeddingProvider implements EmbeddingProvider {
 	}
 }
 
+function deferred(): { readonly promise: Promise<void>; readonly resolve: () => void } {
+	let resolve: (() => void) | undefined;
+	const promise = new Promise<void>((done) => { resolve = done; });
+	return {
+		promise,
+		resolve: () => {
+			if (resolve === undefined) throw new Error("Expected a deferred resolver.");
+			resolve();
+		},
+	};
+}
+
+class ControlledEmbeddingProvider implements EmbeddingProvider {
+	readonly provider = "fake" as const;
+	readonly model = "controlled-fake";
+	readonly dimensions: 1536 = 1536;
+	private readonly fake = new DeterministicFakeEmbeddingProvider();
+	private readonly gates: readonly {
+		readonly entered: ReturnType<typeof deferred>;
+		readonly release: ReturnType<typeof deferred>;
+	}[];
+	private callCount = 0;
+
+	constructor(callCount: number) {
+		this.gates = Array.from({ length: callCount }, () => ({
+			entered: deferred(),
+			release: deferred(),
+		}));
+	}
+
+	async embed(texts: readonly string[]): Promise<Float32Array[]> {
+		const gate = this.gates[this.callCount];
+		this.callCount += 1;
+		if (gate === undefined) throw new Error("Unexpected controlled embedding call.");
+		gate.entered.resolve();
+		await gate.release.promise;
+		return this.fake.embed(texts);
+	}
+
+	async waitUntilEntered(callIndex: number): Promise<void> {
+		const gate = this.gates[callIndex];
+		if (gate === undefined) throw new Error("Expected a controlled embedding gate.");
+		await gate.entered.promise;
+	}
+
+	release(callIndex: number): void {
+		const gate = this.gates[callIndex];
+		if (gate === undefined) throw new Error("Expected a controlled embedding gate.");
+		gate.release.resolve();
+	}
+}
+
 function reportText(value: unknown): string {
 	return JSON.stringify(value);
 }
@@ -349,6 +401,115 @@ it("returns the registered mnemonic when different names contain identical conte
 	});
 	expect(await app.registry.listActive()).toHaveLength(1);
 	expect((await app.registry.counts()).pendingCleanupCount).toBe(0);
+	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
+});
+
+it("imports and skips concurrent identical content without duplicate artifacts", async () => {
+	const iterations = 5;
+	const embeddings = new ControlledEmbeddingProvider(iterations);
+	const app = await makeOfflineImportService({ embeddings });
+	const staged = Array.from({ length: iterations * 2 }, () => deferred());
+	let stagedCount = 0;
+	const sources = new Proxy(app.sources, {
+		get(source, property, receiver) {
+			const value = Reflect.get(source, property, receiver);
+			if (property !== "stageFromOriginal" || typeof value !== "function") return value;
+			return async (...arguments_: unknown[]): Promise<Awaited<ReturnType<typeof source.stageFromOriginal>>> => {
+				const copy = await Reflect.apply(
+					value,
+					source,
+					arguments_,
+				) as Awaited<ReturnType<typeof source.stageFromOriginal>>;
+				const gate = staged[stagedCount];
+				stagedCount += 1;
+				if (gate === undefined) throw new Error("Unexpected staged source.");
+				gate.resolve();
+				return copy;
+			};
+		},
+	});
+	const cleanup = new CleanupService({ registry: app.registry, index: app.index, sources });
+	const imports = new ImportService({
+		mnemonics: app.mnemonics,
+		registry: app.registry,
+		sources,
+		embeddings,
+		index: app.index,
+		fingerprint: app.layout.fingerprint,
+		health: app.health,
+		cleanup,
+	});
+
+	for (let iteration = 0; iteration < iterations; iteration += 1) {
+		const contents = `# Concurrent ${iteration}\ntrusted evidence ${iteration}`;
+		const firstPath = await writeFixture(
+			app.layout.home,
+			`concurrent-${iteration}/first-${iteration}.md`,
+			contents,
+		);
+		const secondPath = await writeFixture(
+			app.layout.home,
+			`concurrent-${iteration}/second-${iteration}.md`,
+			contents,
+		);
+		const first = imports.import({ paths: [firstPath], confirmReplacement: false });
+		const second = imports.import({ paths: [secondPath], confirmReplacement: false });
+
+		await embeddings.waitUntilEntered(iteration);
+		await Promise.race([
+			staged[(iteration * 2) + 1]!.promise,
+			new Promise<void>((resolve) => { setTimeout(resolve, 50); }),
+		]);
+		embeddings.release(iteration);
+		const reports = await Promise.all([first, second]);
+		const items = reports.map((report) => report.items[0]);
+		const contentHash = createHash("sha256").update(contents).digest("hex");
+		const active = await app.registry.findActiveByContentHash(contentHash);
+		if (active === undefined) throw new Error("Expected one trusted active version.");
+
+		expect(items.map((item) => item?.outcome).sort()).toEqual(["imported", "skipped"]);
+		expect(items).not.toContainEqual(expect.objectContaining({ outcome: "failed" }));
+		for (const item of items) expect(item).toMatchObject({ mnemonic: active.mnemonic });
+	}
+
+	const active = await app.registry.listActive();
+	expect(active).toHaveLength(iterations);
+	expect(active.every((summary) => summary.chunkCount === 1)).toBe(true);
+	expect(await app.registry.listIncomplete(100)).toEqual([]);
+	expect(await app.registry.listPendingCleanup(100)).toEqual([]);
+	expect(await app.registry.counts()).toEqual({
+		incompleteVersionCount: 0,
+		pendingCleanupCount: 0,
+	});
+	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(iterations);
+	const [queryVector] = await new DeterministicFakeEmbeddingProvider().embed([
+		"# Concurrent 0\ntrusted evidence 0",
+	]);
+	if (queryVector === undefined) throw new Error("Expected a deterministic query vector.");
+	const hits = await app.index.search(queryVector, 100);
+	expect(hits).toHaveLength(iterations);
+	expect(new Set(hits.map((hit) => hit.versionId)).size).toBe(iterations);
+});
+
+it("does not retain a rejected or failed import gate before a later retry", async () => {
+	const embeddings = new FirstEmbeddingResultHasWrongCardinality(
+		new DeterministicFakeEmbeddingProvider(),
+	);
+	const app = await makeOfflineImportService({ embeddings });
+	const firstPath = await writeFixture(app.layout.home, "failed/first.md", "# Retry\nsame bytes");
+	const retryPath = await writeFixture(app.layout.home, "retry/second.md", "# Retry\nsame bytes");
+
+	await expect(app.imports.import({
+		paths: [`${app.layout.home}/missing.md`],
+		confirmReplacement: false,
+	})).rejects.toMatchObject({ code: "ARCHIVIST_IMPORT_SOURCE_INVALID" });
+	expect(await app.imports.import({ paths: [firstPath], confirmReplacement: false }))
+		.toMatchObject({ items: [{ outcome: "failed" }] });
+	expect(await app.imports.import({ paths: [retryPath], confirmReplacement: false }))
+		.toMatchObject({ items: [{ outcome: "imported", mnemonic: expect.any(String) }] });
+	expect(await app.registry.listActive()).toHaveLength(1);
+	expect(await app.registry.listIncomplete(10)).toEqual([]);
+	expect(await app.registry.listPendingCleanup(10)).toEqual([]);
 	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
 });
 
