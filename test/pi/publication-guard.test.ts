@@ -57,6 +57,21 @@ it("removes draft prose from a grounded-answer submission but keeps its tool cal
 	});
 });
 
+it("removes non-submission tool calls from a grounded-answer submission", () => {
+	const turn = new PublicationTurn();
+	const submission = { type: "toolCall" as const, id: "submit-1", name: "submit_grounded_answer", arguments: {} };
+	const message = assistant([
+		submission,
+		{ type: "toolCall", id: "search-1", name: "search_corpus", arguments: { question: "Question" } },
+		{ type: "toolCall", id: "admin-1", name: "corpus_status", arguments: {} },
+	]);
+
+	expect(finalizePublicationMessage(turn, message)).toEqual({
+		...message,
+		content: [submission],
+	});
+});
+
 it("replaces the next assistant response with the pending validated rendering", () => {
 	const turn = new PublicationTurn();
 	turn.accept("Canonical answer. [senso-udell-coarb-3389]");

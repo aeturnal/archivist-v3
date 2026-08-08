@@ -35,7 +35,9 @@ export function finalizePublicationMessage(
 	if (isGroundedAnswerSubmission(message)) {
 		return {
 			...message,
-			content: message.content.filter((block) => block.type === "toolCall"),
+			content: message.content.filter(
+				(block) => block.type === "toolCall" && block.name === "submit_grounded_answer",
+			),
 		};
 	}
 
