@@ -1,0 +1,57 @@
+import { expect, it } from "vitest";
+import type { SearchResponse } from "../../src/retrieval/search-service.js";
+import { PublicationTurn } from "../../src/pi/publication-turn.js";
+
+function search(queryRunId: string, text: string) {
+	return {
+		kind: "success",
+		queryRunId: queryRunId as SearchResponse["queryRunId"],
+		results: [{
+			evidenceId: `${queryRunId}-evidence` as SearchResponse["results"][number]["evidenceId"],
+			mnemonic: "senso-udell-coarb-3389" as SearchResponse["results"][number]["mnemonic"],
+			text,
+			displayName: "Source document",
+			heading: "Evidence",
+		}],
+	} satisfies SearchResponse;
+}
+
+it("records isolated search snapshots and resets them", () => {
+	const turn = new PublicationTurn();
+	const firstSearch = search("first-run", "Original first evidence.");
+	const secondSearch = search("second-run", "Original second evidence.");
+
+	turn.recordSearch(firstSearch);
+	turn.recordSearch(secondSearch);
+	firstSearch.results[0]!.text = "Mutated source evidence.";
+	const returned = turn.searches();
+	(returned[0]!.results[0] as { text: string }).text = "Mutated returned evidence.";
+
+	expect(turn.hasSearches()).toBe(true);
+	expect(turn.searches().map((recorded) => recorded.queryRunId)).toEqual([
+		"first-run",
+		"second-run",
+	]);
+	expect(turn.searches()[0]?.results[0]?.text).toBe("Original first evidence.");
+
+	turn.reset();
+
+	expect(turn.hasSearches()).toBe(false);
+	expect(turn.searches()).toEqual([]);
+});
+
+it("rejects another accepted rendering until the pending rendering completes or resets", () => {
+	const turn = new PublicationTurn();
+
+	turn.accept("Validated answer. [senso-udell-coarb-3389]");
+	expect(turn.pendingRendering()).toBe("Validated answer. [senso-udell-coarb-3389]");
+	expect(() => turn.accept("A second rendering.")).toThrow();
+
+	turn.complete();
+	expect(turn.pendingRendering()).toBeUndefined();
+	expect(() => turn.accept("Replacement rendering.")).not.toThrow();
+
+	turn.reset();
+	expect(turn.pendingRendering()).toBeUndefined();
+	expect(() => turn.accept("Rendering after reset.")).not.toThrow();
+});

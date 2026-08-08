@@ -20,6 +20,7 @@ import { assertContained } from "../config/layout.js";
 import type { StableError } from "../domain/contracts.js";
 import { createArchivistResourceLoader } from "./resources.js";
 import { SearchTurnGate } from "./search-turn-gate.js";
+import { PublicationTurn } from "./publication-turn.js";
 import { IsolatedCredentialStore } from "./credential-store.js";
 import { createIsolatedPiSettingsManager } from "./isolated-config.js";
 import { createArchivistTools } from "./tools.js";
@@ -36,6 +37,12 @@ export interface RuntimeSelection {
 		| "xhigh"
 		| "max";
 }
+
+export type ArchivistRuntime = AgentSessionRuntime & {
+	readonly services: AgentSessionServices & {
+		readonly publicationTurn: PublicationTurn;
+	};
+};
 
 const BUNDLED_POLICY_ID = fileURLToPath(
 	new URL("../../resources/main-agent/AGENTS.md", import.meta.url),
@@ -439,6 +446,7 @@ class ArchivistCoordinator {
 
 	constructor(
 		private readonly searchGate: SearchTurnGate,
+		private readonly publicationTurn: PublicationTurn,
 		private readonly credentials: IsolatedCredentialStore,
 		private readonly settingsManager: SettingsManager,
 	) {}
@@ -448,6 +456,7 @@ class ArchivistCoordinator {
 		this.unsubscribe?.();
 		this.generation += 1;
 		this.searchGate.reset();
+		this.publicationTurn.reset();
 		this.session = session;
 		installPromptGuard(session, this.credentials, this.settingsManager);
 		this.unsubscribe = session.subscribe((event) => {
@@ -492,7 +501,7 @@ export async function createArchivistRuntime(
 	container: ArchivistContainer,
 	launchCwd: string,
 	selection?: RuntimeSelection,
-): Promise<AgentSessionRuntime> {
+): Promise<ArchivistRuntime> {
 	const piDir = dirname(container.layout.piAuth);
 	const settingsManager = await createIsolatedPiSettingsManager(container.layout);
 	const savedProvider = settingsManager.getDefaultProvider();
@@ -535,19 +544,22 @@ export async function createArchivistRuntime(
 	}
 	const resourceLoader = await createArchivistResourceLoader(BUNDLED_POLICY_ID);
 	const searchGate = new SearchTurnGate();
+	const publicationTurn = new PublicationTurn();
 	const customTools = [...createArchivistTools(container, searchGate)];
 	const coordinator = new ArchivistCoordinator(
 		searchGate,
+		publicationTurn,
 		credentials,
 		settingsManager,
 	);
-	const services: AgentSessionServices = {
+	const services: AgentSessionServices & { publicationTurn: PublicationTurn } = {
 		cwd: launchCwd,
 		agentDir: piDir,
 		modelRuntime,
 		settingsManager,
 		resourceLoader,
 		diagnostics: [],
+		publicationTurn,
 	};
 	const createRuntime: CreateAgentSessionRuntimeFactory = async ({
 		cwd,
@@ -627,7 +639,7 @@ export async function createArchivistRuntime(
 	installSessionBoundary(runtime, container.layout, launchCwd);
 		installRuntimeDisposal(runtime, settingsManager, snapshot);
 		coordinators.set(runtime, coordinator);
-		return runtime;
+		return runtime as ArchivistRuntime;
 	} catch (error) {
 		if (snapshot !== undefined) await disposeModelSnapshot(snapshot);
 		throw error;

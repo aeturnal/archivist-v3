@@ -506,6 +506,24 @@ it("uses the latest live model and thinking settings for a new blank session", a
 	}
 });
 
+it("keeps runtime publication state private to the current session", async () => {
+	const app = await appWithCredential();
+	const runtime = await createArchivistRuntime(app, app.layout.home, selection);
+	const publicationTurn = runtime.services.publicationTurn;
+	const searched = await app.search.search("What does the corpus say?");
+	try {
+		publicationTurn.recordSearch(searched);
+		expect(publicationTurn.searches()).toHaveLength(1);
+
+		await runtime.newSession();
+
+		expect(runtime.services.publicationTurn).toBe(publicationTurn);
+		expect(runtime.services.publicationTurn.searches()).toEqual([]);
+	} finally {
+		await runtime.dispose();
+	}
+});
+
 it("persists thinking selection before disposal and changes the current session immediately", async () => {
 	const app = await appWithCredential();
 	const runtime = await createArchivistRuntime(app, app.layout.home, selection);
