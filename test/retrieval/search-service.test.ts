@@ -69,9 +69,9 @@ function issueCounter(evidence: SearchApp["evidence"]): {
 	return {
 		evidence: {
 			begin: evidence.begin.bind(evidence),
-			issue(queryRunId, hit, displayName) {
+			issue(queryRunId, hit, displayName, mnemonic) {
 				issued += 1;
-				return evidence.issue(queryRunId, hit, displayName);
+				return evidence.issue(queryRunId, hit, displayName, mnemonic);
 			},
 		},
 		count: () => issued,
@@ -142,6 +142,22 @@ function indexReturning(
 		search: async () => unsafe<readonly VectorHit[]>(value),
 	};
 }
+
+it("carries the active mnemonic into public and private search evidence", async () => {
+	const app = await makeOfflineSearchService();
+	await importGuide(app, "# Guide\nExact source sentence.");
+	const [active] = await app.registry.listActive();
+	if (active === undefined) throw new Error("Expected an active document.");
+
+	const found = successful(await app.search.search("source sentence"));
+	const result = found.results[0];
+	if (result === undefined) throw new Error("Expected a search result.");
+
+	expect(result).toMatchObject({ mnemonic: active.mnemonic });
+	expect(app.evidence.getIssued(found.queryRunId, result.evidenceId)).toMatchObject({
+		mnemonic: active.mnemonic,
+	});
+});
 
 it("issues only active-ready evidence and distinguishes an empty search from failure", async () => {
 	const populated = await makeOfflineSearchService();
@@ -217,6 +233,7 @@ it("returns complete exact text with safe public evidence metadata", async () =>
 		"displayName",
 		"evidenceId",
 		"heading",
+		"mnemonic",
 		"text",
 	]);
 	for (const internalField of [

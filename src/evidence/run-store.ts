@@ -3,6 +3,7 @@ import {
 	QUERY_LIMITS,
 	type ChunkId,
 	type DocumentId,
+	type DocumentMnemonic,
 	type EvidenceId,
 	type EvidenceStrength,
 	type QueryQualityPolicy,
@@ -21,6 +22,7 @@ export interface StartedQueryRun {
 
 export interface IssuedEvidence {
 	readonly evidenceId: EvidenceId;
+	readonly mnemonic: DocumentMnemonic;
 	readonly text: string;
 	readonly displayName: string;
 	readonly headingPath: readonly string[];
@@ -28,6 +30,7 @@ export interface IssuedEvidence {
 
 export interface TrustedIssuedEvidence {
 	readonly evidenceId: EvidenceId;
+	readonly mnemonic: DocumentMnemonic;
 	readonly documentId: DocumentId;
 	readonly versionId: VersionId;
 	readonly chunkId: ChunkId;
@@ -210,7 +213,12 @@ export class RunEvidenceStore {
 		}
 	}
 
-	issue(queryRunId: QueryRunId, hit: VectorHit, displayName: string): IssuedEvidence {
+	issue(
+		queryRunId: QueryRunId,
+		hit: VectorHit,
+		displayName: string,
+		mnemonic: DocumentMnemonic,
+	): IssuedEvidence {
 		const run = this.#runs.get(queryRunId);
 		if (!run) {
 			throw stableError("ARCHIVIST_QUERY_RUN_UNKNOWN", "The query run is not active.");
@@ -218,6 +226,7 @@ export class RunEvidenceStore {
 		const evidenceId = `ev_${randomUUID()}` as EvidenceId;
 		const issued: TrustedIssuedEvidence = {
 			evidenceId,
+			mnemonic,
 			documentId: hit.documentId,
 			versionId: hit.versionId,
 			chunkId: hit.chunkId,
@@ -233,6 +242,7 @@ export class RunEvidenceStore {
 		this.#owners.set(evidenceId, queryRunId);
 		return {
 			evidenceId,
+			mnemonic,
 			text: hit.text,
 			displayName,
 			headingPath: [...hit.headingPath],
@@ -283,5 +293,17 @@ export class RunEvidenceStore {
 		if (this.#owners.get(evidenceId) !== queryRunId) return undefined;
 		const issued = this.#runs.get(queryRunId)?.issued.get(evidenceId);
 		return issued ? copyIssued(issued) : undefined;
+	}
+
+	getIssuedFromRuns(
+		queryRunIds: ReadonlySet<QueryRunId>,
+		evidenceId: EvidenceId,
+	): { readonly queryRunId: QueryRunId; readonly evidence: TrustedIssuedEvidence } | undefined {
+		const queryRunId = this.#owners.get(evidenceId);
+		if (queryRunId === undefined || !queryRunIds.has(queryRunId)) return undefined;
+		const evidence = this.#runs.get(queryRunId)?.issued.get(evidenceId);
+		return evidence === undefined
+			? undefined
+			: { queryRunId, evidence: copyIssued(evidence) };
 	}
 }

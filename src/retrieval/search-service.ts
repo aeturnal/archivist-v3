@@ -32,6 +32,7 @@ export interface SearchServiceDependencies {
 
 export interface SearchResult {
 	readonly evidenceId: EvidenceId;
+	readonly mnemonic?: DocumentSummary["mnemonic"];
 	readonly text: string;
 	readonly displayName: string;
 	readonly heading: string;
@@ -55,6 +56,7 @@ export type SearchResponse = SearchSuccess | SearchFailure;
 interface PreparedEvidence {
 	readonly hit: VectorHit;
 	readonly displayName: string;
+	readonly mnemonic: DocumentSummary["mnemonic"];
 }
 
 const retrievalFailure: StableError = {
@@ -175,6 +177,7 @@ function isDocumentSummary(value: unknown): value is DocumentSummary {
 	if (!isRecord(value)) return false;
 	return (
 		isNonEmptyString(value.documentId) &&
+		isNonEmptyString(value.mnemonic) &&
 		isNonEmptyString(value.displayName) &&
 		isNonEmptyString(value.normalizedName) &&
 		isNonEmptyString(value.activeVersionId) &&
@@ -186,16 +189,25 @@ function isDocumentSummary(value: unknown): value is DocumentSummary {
 function activeDisplayNames(
 	value: unknown,
 	candidateIds: ReadonlySet<string>,
-): ReadonlyMap<string, string> {
+): ReadonlyMap<
+	string,
+	{ readonly displayName: string; readonly mnemonic: DocumentSummary["mnemonic"] }
+> {
 	if (!Array.isArray(value) || !value.every(isDocumentSummary)) {
 		throw retrievalFailure;
 	}
-	const names = new Map<string, string>();
+	const names = new Map<
+		string,
+		{ readonly displayName: string; readonly mnemonic: DocumentSummary["mnemonic"] }
+	>();
 	for (const summary of value) {
 		if (!candidateIds.has(summary.activeVersionId) || names.has(summary.activeVersionId)) {
 			throw retrievalFailure;
 		}
-		names.set(summary.activeVersionId, summary.displayName);
+		names.set(summary.activeVersionId, {
+			displayName: summary.displayName,
+			mnemonic: summary.mnemonic,
+		});
 	}
 	return names;
 }
@@ -265,8 +277,10 @@ export class SearchService {
 			const selected: readonly PreparedEvidence[] = hits
 				.slice(0, QUERY_LIMITS.candidates)
 				.flatMap((hit) => {
-					const displayName = active.get(hit.versionId);
-					return displayName === undefined ? [] : [{ hit, displayName }];
+					const activeDocument = active.get(hit.versionId);
+					return activeDocument === undefined
+						? []
+						: [{ hit, ...activeDocument }];
 				})
 				.slice(0, QUERY_LIMITS.evidenceReads);
 			assertDeadline(budget, Date.now());
@@ -275,14 +289,16 @@ export class SearchService {
 				elapsedMs: elapsedSince(traceStartedAt),
 				details: { evidenceCount: selected.length },
 			});
-			const results = selected.map(({ hit, displayName }): SearchResult => {
+			const results = selected.map(({ hit, displayName, mnemonic }): SearchResult => {
 				const issued = this.dependencies.evidence.issue(
 					run.queryRunId,
 					hit,
 					displayName,
+					mnemonic,
 				);
 				return {
 					evidenceId: issued.evidenceId,
+					mnemonic: issued.mnemonic,
 					text: issued.text,
 					displayName: issued.displayName,
 					heading: issued.headingPath.join(" > "),

@@ -51,7 +51,7 @@ it("rejects another run's evidence before exposing its text", async () => {
 	const store = new RunEvidenceStore();
 	const first = store.begin("one", 0);
 	const second = store.begin("two", 0);
-	const evidence = store.issue(first.queryRunId, hit(), "Guide");
+	const evidence = store.issue(first.queryRunId, hit(), "Guide", "alpha beta gamma");
 
 	await expect(store.read(second.queryRunId, evidence.evidenceId, 1)).rejects.toMatchObject({
 		code: "ARCHIVIST_EVIDENCE_RUN_MISMATCH",
@@ -60,6 +60,32 @@ it("rejects another run's evidence before exposing its text", async () => {
 	expect(store.getIssued(first.queryRunId, evidence.evidenceId)?.text).toBe(
 		"private evidence",
 	);
+});
+
+it("restricts run-set lookup to the private owner and returns defensive copies", () => {
+	const store = new RunEvidenceStore();
+	const first = store.begin("one", 0);
+	const second = store.begin("two", 0);
+	const evidence = store.issue(second.queryRunId, hit(), "Second", "alpha beta gamma");
+
+	expect(
+		store.getIssuedFromRuns(new Set([first.queryRunId]), evidence.evidenceId),
+	).toBeUndefined();
+
+	const allowed = store.getIssuedFromRuns(
+		new Set([first.queryRunId, second.queryRunId]),
+		evidence.evidenceId,
+	);
+	expect(allowed).toMatchObject({
+		queryRunId: second.queryRunId,
+		evidence: { mnemonic: "alpha beta gamma" },
+	});
+	if (allowed === undefined) throw new Error("Expected the owning run evidence.");
+	(allowed.evidence.headingPath as string[]).push("mutated");
+	expect(
+		store.getIssuedFromRuns(new Set([second.queryRunId]), evidence.evidenceId)?.evidence
+			.headingPath,
+	).toEqual(["Guide", "Private"]);
 });
 
 it("allows exactly one search and gives deadline errors precedence", () => {
@@ -132,7 +158,7 @@ it("never rejects evidence reads because aggregate character telemetry is large"
 	const store = new RunEvidenceStore();
 	const run = store.begin("large", 0);
 	const text = "x".repeat(10_000);
-	const evidence = store.issue(run.queryRunId, hit({ text }), "Guide");
+	const evidence = store.issue(run.queryRunId, hit({ text }), "Guide", "alpha beta gamma");
 
 	for (let index = 0; index < QUERY_LIMITS.evidenceReads; index += 1) {
 		await expect(store.read(run.queryRunId, evidence.evidenceId, index)).resolves.toMatchObject({
@@ -147,7 +173,7 @@ it("never rejects evidence reads because aggregate character telemetry is large"
 it("rejects deadline before exhausted evidence budgets and leaves rejected reads unspent", async () => {
 	const store = new RunEvidenceStore();
 	const run = store.begin("one", 0);
-	const evidence = store.issue(run.queryRunId, hit({ text: "x" }), "Guide");
+	const evidence = store.issue(run.queryRunId, hit({ text: "x" }), "Guide", "alpha beta gamma");
 
 	for (let index = 0; index < QUERY_LIMITS.evidenceReads; index += 1) {
 		await store.read(run.queryRunId, evidence.evidenceId, index);
@@ -192,7 +218,7 @@ it("rejects unknown runs and evidence IDs without exposing text", async () => {
 		code: "ARCHIVIST_QUERY_RUN_UNKNOWN",
 	});
 	expectCode(
-		() => store.issue("run_unknown", hit(), "Guide"),
+		() => store.issue("run_unknown", hit(), "Guide", "alpha beta gamma"),
 		"ARCHIVIST_QUERY_RUN_UNKNOWN",
 	);
 });
@@ -200,7 +226,12 @@ it("rejects unknown runs and evidence IDs without exposing text", async () => {
 it("allows repeated reads while charging each accepted read", async () => {
 	const store = new RunEvidenceStore();
 	const run = store.begin("one", 0);
-	const evidence = store.issue(run.queryRunId, hit({ text: "repeat" }), "Guide");
+	const evidence = store.issue(
+		run.queryRunId,
+		hit({ text: "repeat" }),
+		"Guide",
+		"alpha beta gamma",
+	);
 
 	await expect(store.read(run.queryRunId, evidence.evidenceId, 1)).resolves.toMatchObject({
 		text: "repeat",
@@ -217,12 +248,14 @@ it("issues opaque prefixed IDs with complete exact text and safe display metadat
 		run.queryRunId,
 		hit({ text: "p".repeat(501) }),
 		"Guide",
+		"alpha beta gamma",
 	);
 
 	expect(run.queryRunId).toMatch(/^run_[0-9a-f-]{36}$/);
 	expect(evidence.evidenceId).toMatch(/^ev_[0-9a-f-]{36}$/);
 	expect(evidence).toEqual({
 		evidenceId: evidence.evidenceId,
+		mnemonic: "alpha beta gamma",
 		text: "p".repeat(501),
 		displayName: "Guide",
 		headingPath: ["Guide", "Private"],
@@ -235,11 +268,12 @@ it("issues opaque prefixed IDs with complete exact text and safe display metadat
 it("keeps only citation-safe fields in same-run trusted issued evidence", () => {
 	const store = new RunEvidenceStore();
 	const run = store.begin("one", 0);
-	const evidence = store.issue(run.queryRunId, hit(), "Guide");
+	const evidence = store.issue(run.queryRunId, hit(), "Guide", "alpha beta gamma");
 	const issued = store.getIssued(run.queryRunId, evidence.evidenceId);
 
 	expect(issued).toEqual({
 		evidenceId: evidence.evidenceId,
+		mnemonic: "alpha beta gamma",
 		chunkId: "chunk_a",
 		documentId: "doc_a",
 		versionId: "ver_a",
