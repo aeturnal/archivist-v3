@@ -172,7 +172,7 @@ function fingerprintForValue(value: string): IndexFingerprint | undefined {
 function readCleanup(row: SqlRow): CleanupRecord {
 	const kind = requiredString(row, "kind");
 	const step = requiredString(row, "step");
-	if ((kind !== "superseded_version" && kind !== "removed_document" && kind !== "failed_version") ||
+	if ((kind !== "superseded_version" && kind !== "removed_document" && kind !== "failed_version" && kind !== "staged_source") ||
 		(step !== "pending" && step !== "vectors_deleted" && step !== "source_deleted")) throw registryError();
 	return { cleanupId: requiredString(row, "cleanup_id"), kind, documentId: requiredString(row, "document_id"), versionId: requiredString(row, "version_id"), step };
 }
@@ -261,7 +261,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 					) STRICT;
 					CREATE TABLE IF NOT EXISTS cleanup_records (
 						cleanup_id TEXT PRIMARY KEY,
-						kind TEXT NOT NULL CHECK (kind IN ('superseded_version','removed_document','failed_version')),
+						kind TEXT NOT NULL CHECK (kind IN ('superseded_version','removed_document','failed_version','staged_source')),
 						document_id TEXT NOT NULL, version_id TEXT NOT NULL,
 						step TEXT NOT NULL CHECK (step IN ('pending','vectors_deleted','source_deleted')),
 						created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE (kind, version_id)
@@ -426,14 +426,18 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	async listPendingCleanup(limit: number): Promise<readonly CleanupRecord[]> { try { if (!Number.isInteger(limit) || limit < 0) throw registryError(); return this.database.prepare("SELECT cleanup_id, kind, document_id, version_id, step FROM cleanup_records ORDER BY created_at, cleanup_id LIMIT ?").all(limit).map((row) => readCleanup(row as SqlRow)); } catch (error) { throw publicError(error); } }
 	async advanceCleanup(cleanupId: string, from: CleanupStep, to: CleanupStep): Promise<void> { try { if (!canAdvanceCleanup(from, to)) throw registryError(); this.transaction(() => { if (this.database.prepare("UPDATE cleanup_records SET step = ?, updated_at = ? WHERE cleanup_id = ? AND step = ?").run(to, Date.now(), cleanupId, from).changes !== 1) throw registryError(); }); } catch (error) { throw publicError(error); } }
 	async finishCleanup(cleanupId: string): Promise<void> { try { this.transaction(() => {
-		const row = this.database.prepare("SELECT cleanup_id, document_id, version_id, step FROM cleanup_records WHERE cleanup_id = ?").get(cleanupId) as SqlRow | undefined;
+		const row = this.database.prepare("SELECT cleanup_id, kind, document_id, version_id, step FROM cleanup_records WHERE cleanup_id = ?").get(cleanupId) as SqlRow | undefined;
 		if (row === undefined) return;
 		if (requiredString(row, "step") !== "source_deleted") throw registryError();
 		const versionId = requiredString(row, "version_id"); const documentId = requiredString(row, "document_id");
 		const active = this.database.prepare("SELECT 1 FROM documents WHERE active_version_id = ? LIMIT 1").get(versionId);
 		if (active !== undefined) throw registryError();
-		this.database.prepare("DELETE FROM document_versions WHERE version_id = ?").run(versionId);
-		this.deleteEmptyDocument(documentId);
+		if (requiredString(row, "kind") === "staged_source") {
+			if (this.database.prepare("SELECT 1 FROM document_versions WHERE version_id = ? LIMIT 1").get(versionId) !== undefined) throw registryError();
+		} else {
+			this.database.prepare("DELETE FROM document_versions WHERE version_id = ?").run(versionId);
+			this.deleteEmptyDocument(documentId);
+		}
 		this.database.prepare("DELETE FROM cleanup_records WHERE cleanup_id = ?").run(cleanupId);
 	}); } catch (error) { throw publicError(error); } }
 
@@ -474,6 +478,20 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		if (existing !== undefined) return requiredString(existing, "cleanup_id");
 		const cleanupId = randomUUID(); const now = Date.now();
 		this.database.prepare("INSERT INTO cleanup_records (cleanup_id, kind, document_id, version_id, step, created_at, updated_at) VALUES (?, 'failed_version', ?, ?, 'pending', ?, ?)").run(cleanupId, requiredString(row, "document_id"), versionId, now, now);
+		return cleanupId;
+	}); } catch (error) { throw publicError(error); } }
+
+	async scheduleStagedSourceCleanup(documentId: DocumentId, versionId: VersionId): Promise<string> { try { return this.transaction(() => {
+		this.assertNoRunningRebuild();
+		if (this.database.prepare("SELECT 1 FROM document_versions WHERE version_id = ? LIMIT 1").get(versionId) !== undefined ||
+			this.database.prepare("SELECT 1 FROM documents WHERE active_version_id = ? LIMIT 1").get(versionId) !== undefined) throw registryError();
+		const existing = this.database.prepare("SELECT cleanup_id, document_id FROM cleanup_records WHERE kind = 'staged_source' AND version_id = ?").get(versionId) as SqlRow | undefined;
+		if (existing !== undefined) {
+			if (requiredString(existing, "document_id") !== documentId) throw registryError();
+			return requiredString(existing, "cleanup_id");
+		}
+		const cleanupId = randomUUID(); const now = Date.now();
+		this.database.prepare("INSERT INTO cleanup_records (cleanup_id, kind, document_id, version_id, step, created_at, updated_at) VALUES (?, 'staged_source', ?, ?, 'pending', ?, ?)").run(cleanupId, documentId, versionId, now, now);
 		return cleanupId;
 	}); } catch (error) { throw publicError(error); } }
 

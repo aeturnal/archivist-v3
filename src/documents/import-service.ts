@@ -271,8 +271,12 @@ export class ImportService {
 				copy.contentHash,
 			);
 			if (duplicate !== undefined) {
-				await this.discardStaged(identity);
+				const cleanupId = await this.dependencies.registry.scheduleStagedSourceCleanup(
+					identity.documentId,
+					identity.versionId,
+				);
 				staged = false;
+				await this.dependencies.cleanup.run(cleanupId);
 				return {
 					normalizedName: file.normalizedName,
 					mnemonic: duplicate.mnemonic,

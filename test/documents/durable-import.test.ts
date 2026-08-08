@@ -104,6 +104,111 @@ function failStateOnce<Target extends object>(target: Target, state: string): {
 	};
 }
 
+it("durably retries staged-source deletion before failing an active duplicate import", async () => {
+	const app = await makeLayer2Container();
+	const contents = "# Shared\ntrusted active evidence";
+	const first = await writeFixture(app.layout.home, "one/first.md", contents);
+	const duplicate = await writeFixture(app.layout.home, "two/duplicate.md", contents);
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	const active = (await app.registry.listActive())[0];
+	if (active === undefined) throw new Error("Expected an active document.");
+
+	let stagedIdentity: { readonly documentId: DocumentId; readonly versionId: VersionId } | undefined;
+	let deletionFailed = false;
+	const sources = new Proxy(app.sources, {
+		get(source, property, receiver) {
+			const value = Reflect.get(source, property, receiver);
+			if (typeof value !== "function") return value;
+			return async (...arguments_: unknown[]) => {
+				if (property === "stageFromOriginal") {
+					const copy = await Reflect.apply(
+						value,
+						source,
+						arguments_,
+					) as Awaited<ReturnType<typeof source.stageFromOriginal>>;
+					stagedIdentity = copy;
+					return copy;
+				}
+				if (!deletionFailed && (property === "discardStaged" || property === "discard")) {
+					deletionFailed = true;
+					throw new Error("injected staged-source deletion failure");
+				}
+				return Reflect.apply(value, source, arguments_);
+			};
+		},
+	});
+	const cleanup = new CleanupService({ registry: app.registry, index: app.index, sources });
+	const report = await app.makeImportService({ sources, cleanup }).import({
+		paths: [duplicate],
+		confirmReplacement: false,
+	});
+
+	expect(report).toEqual({
+		items: [{
+			normalizedName: "duplicate.md",
+			outcome: "failed",
+			error: {
+				code: "ARCHIVIST_IMPORT_FAILED",
+				message: "The document import could not be completed.",
+			},
+		}],
+	});
+	if (stagedIdentity === undefined) throw new Error("Expected a staged duplicate identity.");
+	const records = await app.registry.listPendingCleanup(25);
+	expect(records).toMatchObject([{
+		kind: "staged_source",
+		documentId: stagedIdentity.documentId,
+		versionId: stagedIdentity.versionId,
+		step: "vectors_deleted",
+	}]);
+	expect((await app.registry.counts()).pendingCleanupCount).toBe(1);
+	expect(records[0]?.versionId).not.toBe(active.activeVersionId);
+	expect(await app.registry.getActiveByVersionIds([records[0]!.versionId])).toEqual([]);
+	expect(Buffer.from(await app.sources.readStaged(
+		stagedIdentity.documentId,
+		stagedIdentity.versionId,
+	)).toString()).toBe(contents);
+	await expectOldEvidenceToRemain(app, active, contents);
+
+	await app.recovery.recover();
+	expect(await app.registry.listPendingCleanup(25)).toEqual([]);
+	expect((await app.registry.counts()).pendingCleanupCount).toBe(0);
+	await expect(app.sources.readStaged(
+		stagedIdentity.documentId,
+		stagedIdentity.versionId,
+	)).rejects.toThrow("Managed source does not exist.");
+	await expect(app.cleanup.run(records[0]!.cleanupId)).resolves.toBeUndefined();
+	await expectOldEvidenceToRemain(app, active, contents);
+});
+
+it("fails closed with the stable public error when duplicate cleanup scheduling fails", async () => {
+	const app = await makeLayer2Container();
+	const contents = "# Shared\nduplicate scheduling";
+	const first = await writeFixture(app.layout.home, "one/first.md", contents);
+	const duplicate = await writeFixture(app.layout.home, "two/duplicate.md", contents);
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	const registry = failOnce(app.registry, "scheduleStagedSourceCleanup");
+	const cleanup = new CleanupService({ registry, index: app.index, sources: app.sources });
+
+	expect(await app.makeImportService({ registry, cleanup }).import({
+		paths: [duplicate],
+		confirmReplacement: false,
+	})).toEqual({
+		items: [{
+			normalizedName: "duplicate.md",
+			outcome: "failed",
+			error: {
+				code: "ARCHIVIST_IMPORT_FAILED",
+				message: "The document import could not be completed.",
+			},
+		}],
+	});
+	expect(await app.registry.listPendingCleanup(25)).toEqual([]);
+	expect((await readdir(app.layout.sourcesDir, { recursive: true, withFileTypes: true }))
+		.filter((entry) => entry.isFile())).toHaveLength(1);
+	await expectOldEvidenceToRemain(app, (await app.registry.listActive())[0]!, contents);
+});
+
 it("cleans staged artifacts after a mnemonic collision", async () => {
 	const collidingIdentity: MnemonicIdentity = {
 		fromContentHash: () => "senso-udell-coarb-3389" as DocumentMnemonic,
@@ -130,6 +235,7 @@ it("cleans staged artifacts after a mnemonic collision", async () => {
 	});
 
 	expect(await app.registry.listActive()).toMatchObject([{ normalizedName: "first.md" }]);
+	expect((await app.registry.counts()).pendingCleanupCount).toBe(0);
 	const [secondVector] = await app.embeddings.embed(["# Second\nsecond evidence"]);
 	if (secondVector === undefined) throw new Error("Expected a deterministic embedding.");
 	expect(
@@ -155,10 +261,17 @@ it("cleans finalized artifacts when persistence returns a mismatched mnemonic", 
 		get(source, property, receiver) {
 			const value = Reflect.get(source, property, receiver);
 			if (property !== "createPending" || typeof value !== "function") return value;
-			return async (...arguments_: unknown[]) => ({
-				...await Reflect.apply(value, source, arguments_),
-				mnemonic: "corrupted-mnemonic" as DocumentMnemonic,
-			});
+			return async (...arguments_: unknown[]) => {
+				const created = await Reflect.apply(
+					value,
+					source,
+					arguments_,
+				) as Awaited<ReturnType<typeof source.createPending>>;
+				return {
+					...created,
+					mnemonic: "corrupted-mnemonic" as DocumentMnemonic,
+				};
+			};
 		},
 	});
 

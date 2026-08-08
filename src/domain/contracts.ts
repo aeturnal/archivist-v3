@@ -75,7 +75,8 @@ export interface ExpectedChunkIdentity {
 export type CleanupKind =
 	| "superseded_version"
 	| "removed_document"
-	| "failed_version";
+	| "failed_version"
+	| "staged_source";
 export type CleanupStep = "pending" | "vectors_deleted" | "source_deleted";
 export interface CleanupRecord {
 	readonly cleanupId: string;
@@ -195,6 +196,10 @@ export interface CorpusRegistry {
 	activateReady(versionId: VersionId): Promise<ActivationResult>;
 	listIncomplete(limit: number): Promise<readonly IncompleteVersion[]>;
 	failAndScheduleCleanup(versionId: VersionId, error: StableError): Promise<string>;
+	scheduleStagedSourceCleanup(
+		documentId: DocumentId,
+		versionId: VersionId,
+	): Promise<string>;
 	listPendingCleanup(limit: number): Promise<readonly CleanupRecord[]>;
 	advanceCleanup(cleanupId: string, from: CleanupStep, to: CleanupStep): Promise<void>;
 	finishCleanup(cleanupId: string): Promise<void>;

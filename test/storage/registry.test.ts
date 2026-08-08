@@ -203,6 +203,9 @@ it("persists schema version 3, unique identities, and WAL with configured foreig
 				.filter((index) => index.unique === 1)
 				.map((index) => database.prepare(`PRAGMA index_info('${index.name}')`).all()[0]?.name),
 		).toEqual(expect.arrayContaining(["mnemonic", "content_hash"]));
+		expect(
+			database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cleanup_records'").get(),
+		).toMatchObject({ sql: expect.stringContaining("'staged_source'") });
 		expect(database.prepare("PRAGMA journal_mode").get()).toEqual({
 			journal_mode: "wal",
 		});

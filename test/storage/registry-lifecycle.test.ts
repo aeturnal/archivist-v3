@@ -506,6 +506,21 @@ it("rolls all confirmed removals back when one pointer update fails", async () =
 	expect((await app.registry.getActive(two.documentId))?.versionId).toBe(two.versionId);
 });
 
+it("refuses to schedule staged-source cleanup for an active version", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const ready = await seedReadyVersion(app, {
+		documentId: "doc_active_staged_cleanup",
+		versionId: "ver_active_staged_cleanup",
+	});
+
+	await expect(app.registry.scheduleStagedSourceCleanup(
+		ready.documentId,
+		ready.versionId,
+	)).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
+	expect(await app.registry.listPendingCleanup(1)).toEqual([]);
+});
+
 it("advances cleanup with compare-and-set progress and finishes absent cleanup", async () => {
 	const app = await makeRegistryFixture(createLayer2Fingerprint());
 	registries.add(app.registry);

@@ -348,6 +348,7 @@ it("returns the registered mnemonic when different names contain identical conte
 		items: [{ outcome: "skipped", mnemonic: "senso-udell-coarb-3389" }],
 	});
 	expect(await app.registry.listActive()).toHaveLength(1);
+	expect((await app.registry.counts()).pendingCleanupCount).toBe(0);
 	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
 });
 
