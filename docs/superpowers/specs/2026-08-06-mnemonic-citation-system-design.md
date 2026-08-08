@@ -5,189 +5,174 @@
 
 ## Goal
 
-Add stable, readable mnemonic identities to Archivist document versions and use them consistently anywhere a document is shown or accepted as input. Keep existing internal document and version identifiers for database relationships and lifecycle management.
-
-A visible mnemonic has this form:
+Give every Archivist document version a stable public mnemonic such as:
 
 ```text
 calm-lake-mint-1234
 ```
 
-It contains three words and a four-digit typo-detection checksum. It has no version prefix anywhere in storage, APIs, parsing, or display.
+Use that mnemonic on every public document surface and in compact, evidence-backed assistant citations:
+
+```text
+Supported claim. [calm-lake-mint-1234]
+```
+
+Keep internal document, version, chunk, query-run, and evidence IDs for application integrity. Do not expose them as normal public document references.
 
 ## Scope
 
-This work includes:
+This design completes the mnemonic identity foundation by adding:
 
-- a conservatively curated `random-words-v2.txt`;
-- deterministic mnemonic generation and validation;
-- durable mnemonic storage on every document version;
-- mnemonic lookup for document operations;
-- consistent mnemonic display in all corpus tools and assistant citations;
-- compact citations backed by exact run-scoped evidence;
-- collision, corruption, and invented-citation rejection;
-- offline unit, integration, and end-to-end tests;
-- documentation of the new identity and citation rules.
+- durable mnemonic storage;
+- duplicate and collision handling;
+- lifecycle verification;
+- mnemonic lookup and public tool presentation;
+- current-request evidence scoping;
+- validated mnemonic citations;
+- one normal visible assistant answer.
 
-This work does not include:
+The frozen word list and deterministic mnemonic generator already exist. This design does not replace their algorithm.
 
-- migration or backfilling of an existing corpus;
-- automatic corpus deletion;
-- replacing internal database identifiers;
-- durable answer history;
-- a desktop citation-review interface;
-- configurable word lists or mnemonic algorithms;
-- runtime support for the old word list.
+This work does not include legacy migration, automatic corpus deletion, durable answer history, configurable word lists, or replacing internal IDs.
 
-The user will manually delete and rebuild the corpus. An incompatible old registry must fail with a clear schema error rather than being modified automatically.
+## Identity rules
 
-## Identity model
+A mnemonic identifies one exact document version. It has three frozen vocabulary words and a four-digit checksum, with no prefix:
 
-Archivist keeps separate identities for separate purposes:
+```text
+word-word-word-0000
+```
 
-- `documentId` identifies a logical document internally.
-- `versionId` identifies one imported document version internally.
-- `chunkId` identifies a chunk within a version.
-- `evidenceId` identifies evidence issued for one query run.
-- `mnemonic` is the public, durable identity of one document version.
+The mnemonic is derived deterministically from the existing lowercase SHA-256 hash of the managed source bytes. The full hash remains authoritative for integrity and collision checks.
 
-The mnemonic is derived from the managed source bytes used for that version. Reimporting changed content produces a new version and a new mnemonic. An import with content identical to an existing registered version is skipped and returns the existing public document reference rather than creating another document or version.
+Public mnemonic input is trimmed and then strictly validated. Archivist never silently changes, suffixes, or reassigns a mnemonic.
 
-Every mnemonic resolution must also verify the full content hash and expected version relationship. The mnemonic is not a replacement for cryptographic integrity metadata.
+The frozen vocabulary remains exactly:
 
-## Mnemonic algorithm
-
-The TypeScript implementation ports the old Archivist algorithm with these intentional changes:
-
-- use `random-words-v2.txt`;
-- emit no `mn1:` prefix;
-- retain exactly three words;
-- retain a four-digit checksum derived from the selected words.
-
-Generation steps:
-
-1. Reuse the existing lowercase SHA-256 content hash computed over the managed source bytes.
-2. Decode the hash and interpret the digest as a big-endian integer.
-3. Repeatedly use modulo and integer division by the frozen word-list size to select three ordered words.
-4. Join the words with hyphens.
-5. Hash the joined words and derive a zero-padded four-digit decimal checksum from the first eight digest bytes.
-6. Return `word-word-word-0000`.
-
-The checksum detects common transcription mistakes but adds no collision entropy.
-
-The identity layer generates mnemonics from content hashes and validates public mnemonic input. Public input is trimmed before validation. The canonical value must contain exactly three lowercase words from the frozen list, exactly four checksum digits, no prefix, and a matching checksum.
-
-The implementation must include fixed deterministic test vectors. Generation must be deterministic across platforms.
-
-## Frozen word list v2
-
-Before mnemonic identities are issued, `resources/random-words-v2.txt` is sorted once using lowercase ASCII byte order and then frozen. The final compatibility constants are:
-
-- 11,939 unique entries;
-- one lowercase ASCII word of four or five letters per line;
+- 11,939 lowercase ASCII words;
+- four or five letters per word;
+- ASCII-alphabetical order;
 - SHA-256 `43d5aeacf03f5be9711300b17bd4e5ceda9df916c1dcbd1018019b0bdf6aaf67`.
-
-The vocabulary allows obscure English words and otherwise-neutral proper names. Its completed curation policy is not a runtime concern.
-
-The exact file bytes, words, and ordering are part of the mnemonic algorithm. Runtime loading must verify the frozen resource before using it. Tests must verify its count, format, uniqueness, sorted order, and SHA-256. After this freeze, the file cannot change in place.
 
 ## Storage and lifecycle
 
-The registry schema requires a mnemonic for every document version. The mnemonic column must be non-null and uniquely indexed.
+The registry stores a non-null mnemonic on every document-version row and enforces mnemonic uniqueness.
 
-During ingestion:
+The corpus schema version is bumped. Archivist does not migrate an older corpus automatically; it reports an incompatible schema and requires a fresh corpus.
 
-1. Create the managed source and existing content hash.
-2. Generate the candidate mnemonic from the managed source bytes.
-3. Validate its format and checksum.
-4. Check for an existing identical content hash. If found, skip the duplicate import and return its existing mnemonic.
-5. Check registry uniqueness.
-6. If the mnemonic exists with a different full content hash, stop with a stable collision error.
-7. Persist the mnemonic with the pending version.
-8. Reverify mnemonic, content hash, and version relationship before activation.
+During import Archivist:
 
-Replacement creates a new version and candidate mnemonic while the old version remains active until the replacement passes existing activation checks. Mnemonics are never silently reassigned, suffixed, or regenerated to avoid a collision.
+1. creates the managed source and computes its full content hash;
+2. derives and validates the mnemonic;
+3. skips the import if the full hash already exists and returns the existing mnemonic;
+4. rejects the import if the mnemonic belongs to a different full hash;
+5. stores the mnemonic with the pending version;
+6. reverifies the source hash and mnemonic before activation.
 
-Removal and cleanup follow existing lifecycle rules. Registry history must never associate an existing mnemonic with different content.
+Replacement keeps the old version active until the new version passes the existing activation checks. Rebuild regenerates each mnemonic from its managed source and fails closed on any mismatch.
 
-Rebuild must reproduce and verify each mnemonic from its managed source. A mismatch fails closed.
+Internal IDs continue to own database relationships and lifecycle transitions. The mnemonic is the public reference.
 
-## Retrieval and evidence
+## Public tools
 
-Search continues to use internal IDs and existing integrity fences. When evidence is issued, Archivist attaches the registered public mnemonic for the exact document version.
+Every public document surface uses mnemonics:
 
-A citation binding retains:
+- `ingest_documents` returns the imported or existing mnemonic;
+- `list_documents` displays mnemonics instead of internal IDs;
+- `inspect_document` accepts and displays a mnemonic;
+- `remove_documents` accepts mnemonics;
+- `search_corpus` includes mnemonic citation labels;
+- `read_evidence` includes mnemonic citation labels;
+- rebuild and document-specific reports display mnemonics when identifying versions.
 
-- mnemonic;
-- query-run and evidence IDs;
-- internal document, version, and chunk identities;
-- exact quote and occurrence;
-- line and character coordinates.
-
-The model must not invent chunk identifiers, offsets, or unissued mnemonic references. Archivist validates every citation against evidence issued during the current query run.
-
-Several citations may display the same mnemonic while resolving to different exact passages. The hidden structured binding, not the visible label alone, distinguishes them.
-
-## Presentation and tool behavior
-
-The compact visible citation is:
+Search and evidence output gives the model both the visible citation and the temporary validation identity before answer composition:
 
 ```text
-[calm-lake-mint-1234]
+Citation: [calm-lake-mint-1234]
+Evidence ID: ev_...
+Document: guide.md
+Heading: Storage
+<complete evidence text>
 ```
 
-Exact chunk, quote, occurrence, and coordinate details remain available through evidence or document inspection rather than appearing in ordinary answer prose.
+Evidence IDs remain temporary and internal to citation validation. Public tools do not expose content hashes, filesystem paths, vectors, scores, distances, or internal document/version/chunk IDs.
 
-The mnemonic appears consistently in:
+## Current-request evidence scope
 
-- `ingest_documents`;
-- `list_documents`;
-- `inspect_document`;
-- `search_corpus`;
-- `read_evidence`;
-- `remove_documents`;
-- `rebuild_corpus`;
-- assistant citations;
-- document-specific status and recovery reports.
+Each user request owns an in-memory publication scope.
 
-Document-oriented tools accept the mnemonic as their public document reference. Internal IDs are not normally exposed.
+Every `search_corpus` call made for that request adds its query run to the scope. The model may combine evidence from any or all searches in the scope.
 
-Tool results continue to obey existing redaction rules. Mnemonic support must not expose private paths, hashes, vectors, scores, distances, or internal failures.
+Each issued evidence record retains its owning query run, exact internal document version and chunk, registered mnemonic, text, and managed coordinates. Archivist accepts a citation only when its evidence ID belongs to the current request's scope.
 
-## System boundaries
+Evidence from an earlier request, another session, an unknown run, or an unissued result is rejected. The runtime supplies the allowed query-run set; the model cannot choose or expand it.
 
-Mnemonic generation and validation belong in a small identity layer. Storage remains responsible for uniqueness, lookup, and full-hash integrity. Document services apply the identity during lifecycle operations. Evidence and citation services bind the public mnemonic to exact issued evidence. Public tools display and accept the mnemonic while keeping internal identities private.
+## Validated answer flow
 
-The implementation must follow existing service and storage patterns and avoid unrelated refactoring.
+Archivist restores the historical tool name:
 
-## Error handling
+```text
+submit_grounded_answer
+```
 
-Archivist must return stable, redacted failures for invalid or unknown public mnemonics, content collisions, stored identity corruption, unissued or stale citation evidence, an invalid packaged word list, and an incompatible registry schema.
+The implementation reuses the existing dormant grounded-answer schema, citation validator, publication service, and deterministic renderer rather than creating a second publication system. The bundled agent policy lists the restored tool and requires the search, evidence, submission, and presentation sequence below.
 
-All identity and citation integrity failures fail closed. No automatic fallback to internal IDs or source paths is allowed.
+For a corpus question, the flow is:
+
+1. The model searches and optionally reads evidence. Mnemonic labels are already present in those results.
+2. The model's next response contains only a `submit_grounded_answer` call, not answer prose.
+3. The tool receives structured answer claims with evidence IDs, exact quotes, and optional quote occurrences. The model does not submit mnemonic values.
+4. Archivist validates every claim and citation against evidence from the current request scope.
+5. Archivist resolves each citation's mnemonic from trusted registered evidence and renders the final text.
+6. The non-terminal tool returns the validated rendering to Pi.
+7. Pi performs its normal follow-up model turn. That turn presents the validated rendering as a normal assistant message.
+8. Archivist requires the final assistant message to exactly match the validated rendering.
+
+The application renderer places compact labels after each supported claim. If separate exact passages from the same document version support a claim, the visible mnemonic may repeat; the hidden evidence bindings remain distinct.
+
+The tool block displays only a compact validation status. The complete answer appears as the normal assistant response.
+
+## Runtime guard
+
+A small runtime publication guard prevents the two problems from the old submission flow:
+
+- Any prose emitted alongside the submission call is removed before display.
+- The final assistant message is checked against the application-rendered answer.
+
+The guard does not inject a synthetic user correction. It does not ask the model to compose a second answer. The first model turn creates the structured answer; the second turn only presents the validated rendering.
+
+If publication does not produce a valid rendered answer, Archivist returns one safe failure response rather than uncited prose.
+
+Administrative requests such as import, list, inspect, remove, rebuild, and status keep their normal tool-result behavior and do not require answer publication.
+
+## Failure behavior
+
+Archivist fails closed when:
+
+- a stored mnemonic does not match its content;
+- a mnemonic collides with different content;
+- public mnemonic input is invalid or unknown;
+- a citation is not backed by evidence from the current user request;
+- a structured answer cannot be validated.
+
+Failures expose only safe messages and stable error codes. Archivist never falls back to internal IDs, source paths, or uncited factual prose.
 
 ## Verification
 
-Required test coverage includes:
+The required verification is:
 
-- the frozen word list and deterministic generation;
-- parsing, trimming, checksum validation, and malformed input;
-- duplicate and collision handling;
-- storage uniqueness and document lifecycle operations;
-- mnemonic lookup, public display, and redaction;
-- exact evidence binding and invented-citation rejection;
-- compact rendering, including repeated labels for different passages;
-- an end-to-end fresh-corpus flow.
+1. Storage, duplicate, collision, activation, and rebuild tests.
+2. Public-tool tests proving mnemonics are used and internal IDs remain hidden.
+3. Citation tests proving all current-request search evidence can be combined while older evidence is rejected.
+4. Renderer tests for compact mnemonic citations, including repeated labels with distinct hidden evidence.
+5. An offline end-to-end fresh-corpus test proving one normal assistant answer appears with validated mnemonic citations and no duplicate draft.
 
-All tests must run offline. Existing Layer 1 and Layer 2 checks must remain green.
+The frozen vocabulary and mnemonic identity tests remain unchanged. Existing Layer 1 and Layer 2 checks must remain green.
 
-## Delivery sequence
+## Delivery order
 
-1. Curate and approve `random-words-v2.txt`.
-2. Implement and test mnemonic identity primitives.
-3. Add registry storage and lifecycle integration.
-4. Add mnemonic lookup and tool presentation.
-5. Add validated compact assistant citations.
-6. Update documentation and run full verification.
-
-Implementation planning should identify independent work that can be assigned to parallel subagents without overlapping files or shared mutable state. Word-list batch classification is the primary parallel task. Integration changes that share central contracts or registry code must remain sequential or use non-overlapping worktrees with controlled integration.
+1. Add registry storage, duplicate handling, and lifecycle verification.
+2. Add mnemonic lookup and public-tool behavior.
+3. Add mnemonics to issued evidence and current-request publication scope.
+4. Restore `submit_grounded_answer`, compact rendering, and the one-answer runtime guard.
+5. Update public documentation and run the offline end-to-end verification.
