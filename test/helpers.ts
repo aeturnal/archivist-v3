@@ -34,7 +34,7 @@ import type {
 import { CorpusHealthService } from "../src/app/corpus-health.js";
 import { SearchRebuildGate } from "../src/app/search-rebuild-gate.js";
 import { CleanupService } from "../src/documents/cleanup-service.js";
-import { chunkMarkdown } from "../src/documents/chunker.js";
+import { chunkMarkdown, chunkMarkdownAtomicV2 } from "../src/documents/chunker.js";
 import { CorpusAdminService } from "../src/documents/corpus-admin-service.js";
 import { ImportService } from "../src/documents/import-service.js";
 import { RecoveryService } from "../src/documents/recovery-service.js";
@@ -662,6 +662,64 @@ export interface Layer2ImportService {
 	seedActive(name: string, contents: string): Promise<void>;
 }
 
+export async function seedIndexedNeverActive(
+	app: Layer2ImportService,
+	name: string,
+	contents: string,
+	finalize = false,
+): Promise<{ readonly documentId: string; readonly versionId: VersionId }> {
+	const documentId = `doc_${name.replace(/\W/g, "_")}`;
+	const versionId = `ver_${name.replace(/\W/g, "_")}` as VersionId;
+	const original = await writeFixture(app.layout.home, `original/${name}`, contents);
+	const copy = await app.sources.stageFromOriginal({
+		originalPath: original,
+		documentId,
+		versionId,
+		mediaType: "text/markdown",
+	});
+	await app.registry.createPending({
+		documentId,
+		versionId,
+		mnemonic: app.mnemonics.fromContentHash(copy.contentHash),
+		normalizedName: name,
+		displayName: name,
+		contentHash: copy.contentHash,
+		mediaType: "text/markdown",
+		expectedChunkCount: 0,
+		indexFingerprint: app.layout.fingerprint.value,
+	});
+	await app.registry.markState(versionId, "copied");
+	await app.registry.markState(versionId, "chunking");
+	const chunks = chunkMarkdownAtomicV2(contents, versionId);
+	const indexed = chunks.map((chunk) => ({
+		rowId: `${versionId}_${chunk.chunkId}`,
+		documentId,
+		versionId,
+		chunkId: chunk.chunkId,
+		text: chunk.text,
+		vector: new Float32Array([1, ...Array(1535).fill(0)]),
+		headingPath: chunk.headingPath,
+		characterStart: chunk.characterStart,
+		characterEnd: chunk.characterEnd,
+		lineStart: chunk.lineStart,
+		lineEnd: chunk.lineEnd,
+		contentHash: copy.contentHash,
+		chunkingVersion: chunk.chunkingVersion,
+		indexFingerprint: app.layout.fingerprint.value,
+	}));
+	const expected = indexed.map(({ vector: _vector, ...chunk }) => ({
+		chunkId: chunk.chunkId,
+		rowId: chunk.rowId,
+		payloadDigest: nonVectorChunkPayloadDigest(chunk),
+	}));
+	await app.registry.recordExpectedChunks(versionId, expected);
+	await app.registry.markState(versionId, "embedding");
+	await app.index.index(indexed);
+	await app.registry.markState(versionId, "indexed", { actualChunkCount: chunks.length });
+	if (finalize) await app.sources.finalize(documentId, versionId);
+	return { documentId, versionId };
+}
+
 export async function makeLayer2Container(options: {
 	readonly embeddings?: EmbeddingProvider;
 	readonly mnemonics?: MnemonicIdentity;
@@ -678,7 +736,7 @@ export async function makeLayer2Container(options: {
 	const cleanup = new CleanupService({ registry, index, sources });
 	const rebuildGate = new SearchRebuildGate();
 	const corpus = new CorpusAdminService({ layout, registry, index, sources, embeddings, health, cleanup, rebuildGate });
-	const recovery = new RecoveryService({ layout, registry, index, sources, cleanup });
+	const recovery = new RecoveryService({ layout, mnemonics, registry, index, sources, cleanup });
 	const makeImportService = (
 		overrides: Partial<ConstructorParameters<typeof ImportService>[0]> = {},
 	): ImportService => new ImportService({
@@ -706,8 +764,16 @@ export async function makeLayer2Container(options: {
 		rebuildGate,
 	});
 	onTestFinished(() => {
-		index.close();
-		registry.close();
+		try {
+			index.close();
+		} catch {
+			// Tests may close the fixture early before reopening it.
+		}
+		try {
+			registry.close();
+		} catch {
+			// Tests may close the fixture early before reopening it.
+		}
 	});
 	return {
 		mnemonics,

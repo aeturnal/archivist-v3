@@ -18,6 +18,7 @@ import { chunkMarkdownAtomicV2 } from "./chunker.js";
 import { isManagedSourceAbsentError } from "./managed-source.js";
 import { normalizeText } from "./text.js";
 import { nonVectorChunkPayloadDigest } from "../storage/chunk-payload.js";
+import type { MnemonicIdentity } from "../identity/mnemonic.js";
 
 export { RECOVERY_ITEM_LIMIT } from "./cleanup-service.js";
 
@@ -35,6 +36,7 @@ export interface RecoveryServiceLike {
 
 export interface RecoveryServiceDependencies {
 	readonly layout: ArchivistLayout;
+	readonly mnemonics: MnemonicIdentity;
 	readonly registry: Pick<
 		CorpusRegistry,
 		| "readFingerprint"
@@ -215,6 +217,12 @@ export class RecoveryService implements RecoveryServiceLike {
 		}
 		const staged = await this.readManaged(version);
 		if (!matchesHash(staged.bytes, version.contentHash)) throw recoveryFailure();
+		if (this.dependencies.mnemonics.fromContentHash(version.contentHash) !== version.mnemonic) {
+			throw {
+				code: "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR",
+				message: "The document mnemonic could not be verified.",
+			};
+		}
 		const expected = expectedFromSource(version, staged.bytes, fingerprint);
 		if (!sameExpected(expected, version.expected)) throw recoveryFailure();
 		const verification = await this.dependencies.index.verify(

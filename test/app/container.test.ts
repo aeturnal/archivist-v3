@@ -25,6 +25,7 @@ import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
 import {
 	makeLayer2Container,
 	mnemonicIdentity,
+	seedIndexedNeverActive,
 	makeLegacyLayer1Container,
 	makeOfflineContainer,
 	temporaryDirectory,
@@ -95,6 +96,21 @@ class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
 		return super.embed(texts);
 	}
 }
+
+it("passes the shared mnemonic identity to startup recovery", async () => {
+	const app = await makeLayer2Container();
+	const work = await seedIndexedNeverActive(app, "startup-recovery.md", "# Startup\nrecovery");
+	app.index.close();
+	app.registry.close();
+
+	const restarted = await createArchivistContainer({
+		home: app.layout.home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+	});
+
+	expect((await restarted.registry.getActive(work.documentId))?.versionId).toBe(work.versionId);
+	await restarted.dispose();
+});
 
 it("creates and revalidates the complete canonical corpus profile", async () => {
 	const layout = await temporaryLayout();

@@ -285,6 +285,7 @@ export async function createArchivistContainer(
 		const corpus = new CorpusAdminService({ layout, registry, index, sources, embeddings, health, cleanup, rebuildGate });
 		const recovery = new RecoveryService({
 			layout,
+			mnemonics,
 			registry,
 			index,
 			sources,

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { link, symlink, unlink } from "node:fs/promises";
 import { createArchivistContainer } from "../../src/app/container.js";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
 import {
@@ -17,6 +17,7 @@ import {
 	indexedChunk,
 	makeLayer2Container,
 	mnemonicIdentity,
+	seedIndexedNeverActive,
 	replaceLanceChunk,
 	temporaryLayout,
 	writeFixture,
@@ -68,64 +69,6 @@ function expectedIdentitiesFromChunks(
 			indexFingerprint: fingerprintValue,
 		}),
 	}));
-}
-
-async function seedIndexedNeverActive(
-	app: Awaited<ReturnType<typeof makeLayer2Container>>,
-	name: string,
-	contents: string,
-	finalize = false,
-): Promise<{ readonly documentId: string; readonly versionId: VersionId }> {
-	const documentId = `doc_${name.replace(/\W/g, "_")}`;
-	const versionId = `ver_${name.replace(/\W/g, "_")}` as VersionId;
-	const original = await writeFixture(app.layout.home, `original/${name}`, contents);
-	const copy = await app.sources.stageFromOriginal({
-		originalPath: original,
-		documentId,
-		versionId,
-		mediaType: "text/markdown",
-	});
-	await app.registry.createPending({
-		documentId,
-		versionId,
-		mnemonic: app.mnemonics.fromContentHash(copy.contentHash),
-		normalizedName: name,
-		displayName: name,
-		contentHash: copy.contentHash,
-		mediaType: "text/markdown",
-		expectedChunkCount: 0,
-		indexFingerprint: app.layout.fingerprint.value,
-	});
-	await app.registry.markState(versionId, "copied");
-	await app.registry.markState(versionId, "chunking");
-	const chunks = chunkMarkdownAtomicV2(contents, versionId);
-	const indexed = chunks.map((chunk) => ({
-		rowId: `${versionId}_${chunk.chunkId}`,
-		documentId,
-		versionId,
-		chunkId: chunk.chunkId,
-		text: chunk.text,
-		vector: new Float32Array([1, ...Array(1535).fill(0)]),
-		headingPath: chunk.headingPath,
-		characterStart: chunk.characterStart,
-		characterEnd: chunk.characterEnd,
-		lineStart: chunk.lineStart,
-		lineEnd: chunk.lineEnd,
-		contentHash: copy.contentHash,
-		chunkingVersion: chunk.chunkingVersion,
-		indexFingerprint: app.layout.fingerprint.value,
-	}));
-	const expected = indexed.map(({ vector: _vector, ...chunk }) => ({
-		chunkId: chunk.chunkId,
-		rowId: chunk.rowId,
-		payloadDigest: nonVectorChunkPayloadDigest(chunk),
-	}));
-	await app.registry.recordExpectedChunks(versionId, expected);
-	await app.registry.markState(versionId, "embedding");
-	await app.index.index(indexed);
-	await app.registry.markState(versionId, "indexed", { actualChunkCount: chunks.length });
-	if (finalize) await app.sources.finalize(documentId, versionId);
-	return { documentId, versionId };
 }
 
 it("processes at most 25 incomplete versions and makes no embedding call", async () => {
@@ -180,6 +123,7 @@ it("fails a malformed incomplete fingerprint and continues later records", async
 	}
 	const recovery = new RecoveryService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		index: app.index,
 		sources: app.sources,
@@ -198,6 +142,39 @@ it("fails a malformed incomplete fingerprint and continues later records", async
 	expect((await app.registry.listPendingCleanup(RECOVERY_ITEM_LIMIT))
 		.map((record) => record.versionId)
 		.sort()).toEqual(["ver_a_malformed", "ver_z_valid"]);
+});
+
+it("fails a checksum-valid mnemonic mismatch and cleans staged source and index rows", async () => {
+	const app = await makeLayer2Container();
+	const work = await seedIndexedNeverActive(app, "mnemonic-mismatch.md", "# Mismatch\nsource");
+	const expected = await app.registry.expectedChunks(work.versionId);
+	const mismatchedMnemonic = app.mnemonics.fromContentHash(
+		createHash("sha256").update("different content").digest("hex"),
+	);
+	const database = new DatabaseSync(app.layout.registryPath);
+	try {
+		database.prepare("UPDATE document_versions SET mnemonic = ? WHERE version_id = ?")
+			.run(mismatchedMnemonic, work.versionId);
+	} finally {
+		database.close();
+	}
+
+	vi.spyOn(app.registry, "activateReady").mockResolvedValue({ ready: undefined as never });
+	const report = await recoveryFor(app).recover();
+
+	expect(report).toMatchObject({
+		inspectedVersions: 1,
+		activatedVersions: 0,
+		failedVersions: 1,
+	});
+	expect(await app.registry.listIncomplete(RECOVERY_ITEM_LIMIT)).toEqual([]);
+	expect((await app.registry.counts()).pendingCleanupCount).toBe(0);
+	expect(await app.sources.exists(work.documentId, work.versionId)).toBe(false);
+	await expect(app.sources.readStaged(work.documentId, work.versionId)).rejects.toThrow(
+		"Managed source does not exist.",
+	);
+	await expect(app.index.verify(work.versionId, expected, app.layout.fingerprint))
+		.rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
 });
 
 it("isolates a SQL-corrupted uppercase expected digest, schedules cleanup, and activates a later indexed version without embedding", async () => {
@@ -223,6 +200,7 @@ it("isolates a SQL-corrupted uppercase expected digest, schedules cleanup, and a
 	}
 	const recovery = new RecoveryService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		index: app.index,
 		sources: app.sources,
@@ -276,6 +254,7 @@ it("leaves queued versions blocked when expected identity reads fail", async () 
 	}
 	const recovery = new RecoveryService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		index: app.index,
 		sources: app.sources,
@@ -350,6 +329,7 @@ it("fails recovery verification when raw Lance heading metadata differs from the
 		const cleanup = new CleanupService({ registry: app.registry, index, sources: app.sources });
 		const report = await new RecoveryService({
 			layout: app.layout,
+			mnemonics: app.mnemonics,
 			registry: app.registry,
 			index,
 			sources: app.sources,
@@ -407,6 +387,7 @@ it("falls back to final recovery only for a typed staged-absent result", async (
 	const bytes = await app.sources.readStaged(work.documentId, work.versionId);
 	const recovery = new RecoveryService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		index: app.index,
 		sources: {
@@ -539,6 +520,7 @@ it("persists each cleanup boundary and resumes after a source failure", async ()
 	expect(await app.registry.getCleanup(cleanupId)).toMatchObject({ step: "vectors_deleted" });
 	await new RecoveryService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		index: app.index,
 		sources: app.sources,
@@ -563,7 +545,7 @@ it("fails an interrupted rebuild without touching index data or calling embeddin
 	const cleanup = new CleanupService({ registry, index, sources });
 	await registry.beginRebuild(createLayer2Fingerprint());
 
-	const report = await new RecoveryService({ layout, registry, index, sources, cleanup }).recover();
+	const report = await new RecoveryService({ layout, mnemonics: await mnemonicIdentity, registry, index, sources, cleanup }).recover();
 
 	expect((await registry.readRebuildOperation())?.state).toBe("failed");
 	expect(report.inspectedVersions).toBe(0);
