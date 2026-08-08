@@ -2,11 +2,13 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ArchivistContainer } from "../app/container.js";
+import { PublicationTurn } from "./publication-turn.js";
 import {
 	SEARCHES_PER_USER_MESSAGE,
 	type SearchTurnGateLike,
 } from "./search-turn-gate.js";
 import {
+	AnswerSchema,
 	EvidenceReadRequestSchema,
 	ImportRequestSchema,
 	RebuildRequestSchema,
@@ -81,12 +83,13 @@ function error(code: string, terminate = false) {
 }
 
 function renderEvidence(evidence: {
+	readonly mnemonic: string;
 	readonly evidenceId: string;
 	readonly displayName: string;
 	readonly heading: string;
 	readonly text: string;
 }): string {
-	return `Evidence ID: ${evidence.evidenceId}\n${evidence.displayName}\n${evidence.heading}\n${evidence.text}`;
+	return `Citation: [${evidence.mnemonic}]\nEvidence ID: ${evidence.evidenceId}\n${evidence.displayName}\n${evidence.heading}\n${evidence.text}`;
 }
 
 function searchHeader(used: number, limit: number, queryRunId: string): string {
@@ -181,6 +184,7 @@ function finishSearchTrace(
 export function createArchivistTools(
 	container: ArchivistContainer,
 	searchGate?: SearchTurnGateLike,
+	publicationTurn: PublicationTurn = new PublicationTurn(),
 ): readonly CustomTool[] {
 	return [
 		defineTool<typeof ImportRequestSchema, ToolDetails>({
@@ -322,6 +326,7 @@ export function createArchivistTools(
 				}
 				try {
 					const searched = await container.search.search(params.question);
+					publicationTurn.recordSearch(searched);
 					const stoppedAfterCall = cancelled(signal);
 					if (stoppedAfterCall !== undefined) {
 						finishSearchTrace(container, searched.queryRunId, "retrieval_cancelled", {
@@ -351,7 +356,7 @@ export function createArchivistTools(
 							},
 						);
 					}
-					const evidence = searched.results.slice(0, 8).map(({ evidenceId, displayName, heading, text }) => ({ evidenceId, displayName, heading, text }));
+					const evidence = searched.results.slice(0, 8).map(({ mnemonic, evidenceId, displayName, heading, text }) => ({ mnemonic, evidenceId, displayName, heading, text }));
 					finishSearchTrace(container, searched.queryRunId, "retrieval_complete", {
 						type: "query_completed",
 						details: { evidenceCount: evidence.length, success: true },
@@ -384,8 +389,36 @@ export function createArchivistTools(
 					const issued = await container.evidence.read(params.queryRunId, params.evidenceId);
 					const stoppedAfterCall = cancelled(signal);
 					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
-					const evidence = { evidenceId: issued.evidenceId, displayName: issued.displayName, heading: issued.headingPath.join(" > "), text: issued.text };
+					const evidence = { mnemonic: issued.mnemonic, evidenceId: issued.evidenceId, displayName: issued.displayName, heading: issued.headingPath.join(" > "), text: issued.text };
 					return result(renderEvidence(evidence), { kind: "evidence" as const, evidence });
+				} catch (cause) {
+					return cancelled(signal) ?? error(stableCode(cause));
+				}
+			},
+		}),
+		defineTool<typeof AnswerSchema, ToolDetails>({
+			name: "submit_grounded_answer",
+			label: "Submit grounded answer",
+			description: "Submit a structured answer for citation validation and trusted rendering.",
+			parameters: AnswerSchema,
+			async execute(_toolCallId, params, signal) {
+				const stopped = cancelled(signal);
+				if (stopped !== undefined) return stopped;
+				if (!Value.Check(AnswerSchema, params)) {
+					return error("ARCHIVIST_TOOL_INPUT_INVALID");
+				}
+				try {
+					const published = await container.answers.submit({
+						searches: publicationTurn.searches(),
+						answer: params,
+					});
+					const stoppedAfterCall = cancelled(signal);
+					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
+					publicationTurn.accept(published.rendered);
+					return result(
+						"Answer validated. Present the validated answer now.",
+						{ kind: "validated_final" as const, status: published.status },
+					);
 				} catch (cause) {
 					return cancelled(signal) ?? error(stableCode(cause));
 				}

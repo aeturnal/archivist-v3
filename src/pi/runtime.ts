@@ -57,6 +57,7 @@ const TOOL_NAMES = [
 	"corpus_status",
 	"remove_documents",
 	"rebuild_corpus",
+	"submit_grounded_answer",
 ];
 const enabledToolNames = [...standardToolNames, ...TOOL_NAMES];
 const THINKING_LEVELS: ReadonlySet<string> = new Set([
@@ -545,7 +546,7 @@ export async function createArchivistRuntime(
 	const resourceLoader = await createArchivistResourceLoader(BUNDLED_POLICY_ID);
 	const searchGate = new SearchTurnGate();
 	const publicationTurn = new PublicationTurn();
-	const customTools = [...createArchivistTools(container, searchGate)];
+	const customTools = [...createArchivistTools(container, searchGate, publicationTurn)];
 	const coordinator = new ArchivistCoordinator(
 		searchGate,
 		publicationTurn,

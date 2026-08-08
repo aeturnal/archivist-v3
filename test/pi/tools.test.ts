@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { createArchivistContainer } from "../../src/app/container.js";
 import { createLayer1Fingerprint } from "../../src/config/fingerprint.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
+import { PublicationTurn } from "../../src/pi/publication-turn.js";
 import { SearchTurnGate } from "../../src/pi/search-turn-gate.js";
 import { createArchivistTools } from "../../src/pi/tools.js";
 import type { TrustedIssuedEvidence } from "../../src/evidence/run-store.js";
@@ -43,19 +44,149 @@ const corpusToolNames = [
 	"inspect_document",
 	"search_corpus",
 	"read_evidence",
+	"submit_grounded_answer",
 	"corpus_status",
 	"remove_documents",
 	"rebuild_corpus",
 ] as const;
 
-it("exposes exactly eight custom corpus tools", async () => {
+it("exposes exactly nine custom corpus tools including grounded answer submission", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
-	const tools = createArchivistTools(app);
+	const tools = createArchivistTools(app, undefined, new PublicationTurn());
 	expect(tools.map((tool) => tool.name)).toEqual(corpusToolNames);
-	expect(tools.map((tool) => tool.name)).not.toContain("submit_grounded_answer");
+	const submission = tools.find((tool) => tool.name === "submit_grounded_answer");
+	expect(submission).toBeDefined();
+	const schema = submission?.parameters as { properties: Record<string, unknown> };
+	expect(Object.keys(schema.properties)).toEqual(["status", "sections", "limitations"]);
+	expect(schema.properties).not.toHaveProperty("queryRunId");
+	expect(schema.properties).not.toHaveProperty("queryRunIds");
+	expect(schema.properties).not.toHaveProperty("mnemonic");
 	expect(tools.every((tool) => !("isTerminal" in tool))).toBe(true);
+});
+
+it("records every actual search response but not a gate rejection", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const turn = new PublicationTurn();
+	const tools = createArchivistTools(app, new SearchTurnGate(), turn);
+	const responses: SearchResponse[] = [
+		{ kind: "success", queryRunId: "run_no_evidence", results: [] },
+		{
+			kind: "retrieval_error",
+			queryRunId: "run_retrieval_error",
+			results: [],
+			error: { code: "ARCHIVIST_RETRIEVAL_FAILED", message: "private failure" },
+		},
+		{ kind: "success", queryRunId: "run_evidence", results: [] },
+	];
+	app.search.search = vi.fn(async () => responses.shift()!);
+
+	await executeTool(tools, "search_corpus", { question: "no evidence" });
+	await executeTool(tools, "search_corpus", { question: "retrieval error" });
+	await executeTool(tools, "search_corpus", { question: "evidence" });
+	const rejected = await executeTool(tools, "search_corpus", { question: "rejected" });
+
+	expect(turn.searches()).toEqual([
+		{ kind: "success", queryRunId: "run_no_evidence", results: [] },
+		{
+			kind: "retrieval_error",
+			queryRunId: "run_retrieval_error",
+			results: [],
+			error: { code: "ARCHIVIST_RETRIEVAL_FAILED", message: "private failure" },
+		},
+		{ kind: "success", queryRunId: "run_evidence", results: [] },
+	]);
+	expect(app.search.search).toHaveBeenCalledTimes(3);
+	expect(rejected.details).toMatchObject({
+		kind: "error",
+		code: "ARCHIVIST_SEARCH_LIMIT",
+	});
+});
+
+it("submits a validated answer from two recorded searches without exposing its prose", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const firstPath = await writeFixture(
+		app.layout.home,
+		"first.md",
+		"# First\nFirst document unique evidence.",
+	);
+	const secondPath = await writeFixture(
+		app.layout.home,
+		"second.md",
+		"# Second\nSecond document unique evidence.",
+	);
+	await app.imports.import({ paths: [firstPath, secondPath], confirmReplacement: false });
+	const turn = new PublicationTurn();
+	const tools = createArchivistTools(app, new SearchTurnGate(), turn);
+	const first = await executeTool(tools, "search_corpus", { question: "first document unique evidence" });
+	const second = await executeTool(tools, "search_corpus", { question: "second document unique evidence" });
+	const firstEvidence = (first.details as { evidence: Array<{ evidenceId: string; mnemonic: string; text: string }> }).evidence
+		.find((evidence) => evidence.text.includes("First document unique evidence."));
+	const secondEvidence = (second.details as { evidence: Array<{ evidenceId: string; mnemonic: string; text: string }> }).evidence
+		.find((evidence) => evidence.text.includes("Second document unique evidence."));
+	if (firstEvidence === undefined || secondEvidence === undefined) {
+		throw new Error("Expected evidence from both recorded searches.");
+	}
+
+	expect(first.content[0]?.text).toContain(
+		`Citation: [${firstEvidence.mnemonic}]\nEvidence ID: ${firstEvidence.evidenceId}`,
+	);
+	const read = await executeTool(tools, "read_evidence", {
+		queryRunId: (first.details as { queryRunId: string }).queryRunId,
+		evidenceId: firstEvidence.evidenceId,
+	});
+	expect(read.content[0]?.text).toContain(
+		`Citation: [${firstEvidence.mnemonic}]\nEvidence ID: ${firstEvidence.evidenceId}`,
+	);
+
+	const submitted = await executeTool(tools, "submit_grounded_answer", {
+		status: "grounded",
+		sections: [{
+			heading: "Answer",
+			claims: [{
+				text: "Both documents provide unique evidence.",
+				citations: [
+					{ evidenceId: firstEvidence.evidenceId, quote: firstEvidence.text },
+					{ evidenceId: secondEvidence.evidenceId, quote: secondEvidence.text },
+				],
+			}],
+		}],
+		limitations: [],
+	});
+
+	expect(turn.searches()).toHaveLength(2);
+	expect(submitted.content).toEqual([
+		{ type: "text", text: "Answer validated. Present the validated answer now." },
+	]);
+	expect(submitted.details).toEqual({ kind: "validated_final", status: "grounded" });
+	expect(submitted.terminate).not.toBe(true);
+	expect(turn.pendingRendering()).toContain(`[${firstEvidence.mnemonic}]`);
+	expect(JSON.stringify(submitted)).not.toContain("Both documents provide unique evidence.");
+});
+
+it("redacts invalid grounded answer submissions without accepting a rendering", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const turn = new PublicationTurn();
+	const tools = createArchivistTools(app, undefined, turn);
+
+	const rejected = await executeTool(tools, "submit_grounded_answer", {
+		status: "grounded",
+		sections: [],
+		limitations: [],
+	});
+
+	expect(rejected).toEqual({
+		content: [{ type: "text", text: "The Archivist request could not be completed." }],
+		details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED" },
+	});
+	expect(turn.pendingRendering()).toBeUndefined();
 });
 
 it("validates every schema before calling a service", async () => {
@@ -132,7 +263,7 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 		outcome: "success",
 		queryRunId: expect.any(String),
 	});
-	const search = searched.details as { queryRunId: string; evidence: Array<{ evidenceId: string; displayName: string; heading: string; text: string }> };
+	const search = searched.details as { queryRunId: string; evidence: Array<{ mnemonic: string; evidenceId: string; displayName: string; heading: string; text: string }> };
 	expect(search.evidence).toHaveLength(1);
 	expect(app.traces.get(search.queryRunId)).toMatchObject({
 		status: "retrieval_complete",
@@ -144,6 +275,7 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 		]),
 	});
 	expect(search.evidence[0]).toEqual({
+		mnemonic: active.mnemonic,
 		evidenceId: expect.any(String),
 		displayName: "source.md",
 		heading: "Heading",
@@ -153,7 +285,7 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 		type: "text",
 		text: expect.stringMatching(
 			new RegExp(
-				`^Search 1 of 3\\nQuery Run ID: ${search.queryRunId}\\n\\nEvidence ID: ${search.evidence[0]!.evidenceId}`,
+				`^Search 1 of 3\\nQuery Run ID: ${search.queryRunId}\\n\\nCitation: \\[${active.mnemonic}\\]\\nEvidence ID: ${search.evidence[0]!.evidenceId}`,
 			),
 		),
 	}]);
