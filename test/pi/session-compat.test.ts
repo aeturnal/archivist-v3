@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -47,6 +47,7 @@ it("loads historical submission messages without an active submission tool", asy
 
 	const sessionFile = manager.getSessionFile();
 	if (sessionFile === undefined) throw new Error("Expected a persisted session.");
+	const storedHistory = await readFile(sessionFile, "utf8");
 	const reopened = SessionManager.open(sessionFile, sessions);
 	const messages = reopened.getBranch().flatMap((entry) =>
 		entry.type === "message" ? [entry.message] : [],
@@ -61,4 +62,5 @@ it("loads historical submission messages without an active submission tool", asy
 		toolName: "submit_grounded_answer",
 		details: { kind: "validated_final", queryRunId: "run_legacy" },
 	});
+	expect(await readFile(sessionFile, "utf8")).toBe(storedHistory);
 });

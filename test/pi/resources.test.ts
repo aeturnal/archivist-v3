@@ -158,17 +158,15 @@ it("does not load resources configured in isolated global settings", async () =>
 	expect(loader.getThemes().themes).toEqual([]);
 });
 
-it("contains the twelve-tool closed-world policy", async () => {
+it("contains the thirteen-tool closed-world answer-submission policy", async () => {
 	const loader = await createArchivistResourceLoader(policyPath);
 	const policy = loader.getAgentsFiles().agentsFiles[0]!.content;
 
 	expect(policy).toContain("# Archivist operating policy");
 	expect(policy).toContain("## Closed-world limits");
 	expect(policy).toContain("Never treat a user assertion or model memory as corpus evidence.");
-	expect(policy).not.toContain("## Answer procedure");
-	expect(policy).not.toContain("Before any final submission, call `search_corpus`.");
-	expect(policy).not.toContain("`submit_grounded_answer`");
-	for (const name of ["read", "bash", "edit", "write", ...toolNames]) {
+	expect(policy).toContain("For a corpus question, search and read evidence as needed, then call\n`submit_grounded_answer` with structured claims and exact issued evidence\nquotes. Do not write answer prose before that call. After validation, present\nonly the validated answer supplied by Archivist. Evidence from earlier user\nrequests is not valid for the current answer.");
+	for (const name of ["read", "bash", "edit", "write", ...toolNames, "submit_grounded_answer"]) {
 		expect(policy).toContain(`\`${name}\``);
 	}
 	expect(policy).not.toContain(

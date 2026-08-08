@@ -21,6 +21,7 @@ import type { StableError } from "../domain/contracts.js";
 import { createArchivistResourceLoader } from "./resources.js";
 import { SearchTurnGate } from "./search-turn-gate.js";
 import { PublicationTurn } from "./publication-turn.js";
+import { createPublicationGuard } from "./publication-guard.js";
 import { IsolatedCredentialStore } from "./credential-store.js";
 import { createIsolatedPiSettingsManager } from "./isolated-config.js";
 import { createArchivistTools } from "./tools.js";
@@ -546,9 +547,11 @@ export async function createArchivistRuntime(
 			"The selected Archivist model is unavailable.",
 		);
 	}
-	const resourceLoader = await createArchivistResourceLoader(BUNDLED_POLICY_ID);
 	const searchGate = new SearchTurnGate();
 	const publicationTurn = new PublicationTurn();
+	const resourceLoader = await createArchivistResourceLoader(BUNDLED_POLICY_ID, [
+		createPublicationGuard(publicationTurn),
+	]);
 	const customTools = [...createArchivistTools(container, searchGate, publicationTurn)];
 	const coordinator = new ArchivistCoordinator(
 		searchGate,

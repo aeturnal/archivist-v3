@@ -313,7 +313,34 @@ it("isolates Pi managers and resources while using the launch directory and Arch
 				path: resolve("resources/main-agent/AGENTS.md"),
 			}),
 		]);
-		expect(runtime.session.resourceLoader.getExtensions().extensions).toEqual([]);
+		const policy = runtime.session.resourceLoader.getAgentsFiles().agentsFiles[0]?.content;
+		expect(policy).toContain("You are a closed-world Archivist agent. Use only these thirteen tools:");
+		expect(policy).toContain("For a corpus question, search and read evidence as needed, then call\n`submit_grounded_answer` with structured claims and exact issued evidence\nquotes. Do not write answer prose before that call. After validation, present\nonly the validated answer supplied by Archivist. Evidence from earlier user\nrequests is not valid for the current answer.");
+		const loadedExtensions = runtime.session.resourceLoader.getExtensions().extensions;
+		expect(loadedExtensions).toHaveLength(1);
+		expect(loadedExtensions[0]?.hidden).toBe(true);
+		const messageEnd = loadedExtensions[0]?.handlers.get("message_end")?.[0];
+		expect(messageEnd).toBeDefined();
+		runtime.services.publicationTurn.recordSearch({
+			kind: "success",
+			queryRunId: "shared-turn" as never,
+			results: [],
+		});
+		const guarded = await messageEnd?.({
+			type: "message_end",
+			message: {
+				...agentEndEvent().messages[0],
+				content: [{ type: "text", text: "Unvalidated answer." }],
+			},
+		});
+		expect(guarded).toMatchObject({
+			message: {
+				content: [{
+					type: "text",
+					text: "Archivist could not publish a validated answer.",
+				}],
+			},
+		});
 	} finally {
 		await runtime.dispose();
 	}
