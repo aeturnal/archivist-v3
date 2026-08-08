@@ -57,6 +57,7 @@ const PUBLIC_TOOL_CODES = new Set([
 	"ARCHIVIST_QUERY_RUN_UNKNOWN",
 	"ARCHIVIST_EVIDENCE_UNKNOWN",
 	"ARCHIVIST_EVIDENCE_RUN_MISMATCH",
+	"ARCHIVIST_CITATION_EVIDENCE_INVALID",
 	"ARCHIVIST_REBUILD_REQUIRED",
 	"ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
 	"ARCHIVIST_CORPUS_RECOVERING",
@@ -402,9 +403,13 @@ export function createArchivistTools(
 			description: "Read one complete issued evidence chunk from its query run.",
 			parameters: EvidenceReadRequestSchema,
 			async execute(_toolCallId, params, signal) {
+				publicationTurn.recordEvidenceReadAttempt();
 				const stopped = cancelled(signal);
 				if (stopped !== undefined) return stopped;
 				if (!Value.Check(EvidenceReadRequestSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
+				if (!publicationTurn.permitsEvidenceRead(params.queryRunId, params.evidenceId)) {
+					return error("ARCHIVIST_CITATION_EVIDENCE_INVALID");
+				}
 				try {
 					const issued = await container.evidence.read(params.queryRunId, params.evidenceId);
 					const stoppedAfterCall = cancelled(signal);

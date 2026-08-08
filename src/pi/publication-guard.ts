@@ -23,6 +23,12 @@ function hasToolCall(message: FinalizedAssistantMessage): boolean {
 	return message.content.some((block) => block.type === "toolCall");
 }
 
+function hasEvidenceReadCall(message: FinalizedAssistantMessage): boolean {
+	return message.content.some(
+		(block) => block.type === "toolCall" && block.name === "read_evidence",
+	);
+}
+
 function ordinaryToolCalls(
 	message: FinalizedAssistantMessage,
 ): FinalizedAssistantMessage["content"] {
@@ -55,6 +61,8 @@ export function finalizePublicationMessage(
 	message: FinalizedMessage,
 ): FinalizedMessage {
 	if (message.role !== "assistant") return message;
+
+	if (hasEvidenceReadCall(message)) turn.recordEvidenceReadAttempt();
 
 	const pendingRendering = turn.pendingRendering();
 	if (pendingRendering !== undefined) {

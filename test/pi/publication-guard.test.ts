@@ -299,6 +299,41 @@ it.each(["error", "aborted", "length"] as const)(
 	},
 );
 
+it("observes stale and schema-invalid finalized read attempts without removing them", () => {
+	const turn = new PublicationTurn();
+	const staleRead = {
+		type: "toolCall" as const,
+		id: "read-stale",
+		name: "read_evidence",
+		arguments: { queryRunId: "prior-run", evidenceId: "prior-evidence" },
+	};
+	const invalidRead = {
+		type: "toolCall" as const,
+		id: "read-invalid",
+		name: "read_evidence",
+		arguments: { queryRunId: "", evidenceId: "" },
+	};
+	const readAttempt = assistant([
+		{ type: "text", text: "Draft prose." },
+		staleRead,
+		invalidRead,
+	]);
+
+	expect(finalizePublicationMessage(turn, readAttempt)).toBe(readAttempt);
+	expect(turn.requiresEnforcement()).toBe(true);
+
+	const followUp = assistant([{ type: "text", text: "Uncited follow-up." }]);
+	expect(finalizePublicationMessage(turn, followUp)).toEqual({
+		...followUp,
+		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+	});
+
+	turn.reset();
+	expect(turn.requiresEnforcement()).toBe(false);
+	const nextRequest = assistant([{ type: "text", text: "Ordinary answer." }]);
+	expect(finalizePublicationMessage(turn, nextRequest)).toBe(nextRequest);
+});
+
 it("passes finalized no-submission assistant output through unchanged", () => {
 	const turn = new PublicationTurn();
 	const message = assistant([{ type: "text", text: "Ordinary answer." }]);

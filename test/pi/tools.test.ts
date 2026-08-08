@@ -106,6 +106,119 @@ it("records every actual search response but not a gate rejection", async () => 
 	});
 });
 
+it("permits only current successful evidence pairs and rejects stale reads before the store", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const source = await writeFixture(
+		app.layout.home,
+		"scope.md",
+		"# Scope\nCurrent request evidence.",
+	);
+	await app.imports.import({ paths: [source], confirmReplacement: false });
+	const gate = new SearchTurnGate();
+	const turn = new PublicationTurn();
+	const tools = createArchivistTools(app, gate, turn);
+	const firstSearch = await executeTool(tools, "search_corpus", {
+		question: "current request evidence",
+	});
+	const first = firstSearch.details as {
+		queryRunId: string;
+		evidence: Array<{ evidenceId: string }>;
+	};
+	const firstEvidenceId = first.evidence[0]?.evidenceId;
+	if (firstEvidenceId === undefined) throw new Error("Expected first issued evidence.");
+	const read = vi.spyOn(app.evidence, "read");
+
+	expect(await executeTool(tools, "read_evidence", {
+		queryRunId: first.queryRunId,
+		evidenceId: firstEvidenceId,
+	})).toMatchObject({ details: { kind: "evidence" } });
+	expect(read).toHaveBeenCalledTimes(1);
+
+	turn.reset();
+	gate.reset();
+	read.mockClear();
+	const stale = await executeTool(tools, "read_evidence", {
+		queryRunId: first.queryRunId,
+		evidenceId: firstEvidenceId,
+	});
+	expect(stale.details).toEqual({
+		kind: "error",
+		code: "ARCHIVIST_CITATION_EVIDENCE_INVALID",
+	});
+	expect(read).not.toHaveBeenCalled();
+	expect(JSON.stringify(stale)).not.toContain(first.queryRunId);
+	expect(JSON.stringify(stale)).not.toContain(firstEvidenceId);
+	expect(JSON.stringify(stale)).not.toContain("Current request evidence.");
+
+	const currentSearch = await executeTool(tools, "search_corpus", {
+		question: "current request evidence",
+	});
+	const foreignSearch = await executeTool(tools, "search_corpus", {
+		question: "current request evidence",
+	});
+	const current = currentSearch.details as {
+		queryRunId: string;
+		evidence: Array<{ evidenceId: string }>;
+	};
+	const foreign = foreignSearch.details as {
+		queryRunId: string;
+		evidence: Array<{ evidenceId: string }>;
+	};
+	const currentEvidenceId = current.evidence[0]?.evidenceId;
+	const foreignEvidenceId = foreign.evidence[0]?.evidenceId;
+	if (currentEvidenceId === undefined || foreignEvidenceId === undefined) {
+		throw new Error("Expected current issued evidence.");
+	}
+	const rejected = await Promise.all([
+		executeTool(tools, "read_evidence", {
+			queryRunId: "unknown-run",
+			evidenceId: currentEvidenceId,
+		}),
+		executeTool(tools, "read_evidence", {
+			queryRunId: current.queryRunId,
+			evidenceId: foreignEvidenceId,
+		}),
+	]);
+	for (const result of rejected) {
+		expect(result.details).toEqual({
+			kind: "error",
+			code: "ARCHIVIST_CITATION_EVIDENCE_INVALID",
+		});
+	}
+	expect(read).not.toHaveBeenCalled();
+
+	app.search.search = async () => ({
+		kind: "retrieval_error" as const,
+		queryRunId: "failed-run" as SearchResponse["queryRunId"],
+		results: [],
+		error: { code: "ARCHIVIST_RETRIEVAL_FAILED", message: "Private failure." },
+	});
+	const failedSearch = await executeTool(tools, "search_corpus", { question: "failed search" });
+	expect(failedSearch.details).toMatchObject({
+		kind: "search",
+		outcome: "retrieval_error",
+		queryRunId: "failed-run",
+	});
+	const gateRejected = await executeTool(tools, "search_corpus", { question: "rejected search" });
+	expect(gateRejected.details).toMatchObject({
+		kind: "error",
+		code: "ARCHIVIST_SEARCH_LIMIT",
+	});
+	for (const queryRunId of ["failed-run", first.queryRunId]) {
+		const rejectedRead = await executeTool(tools, "read_evidence", {
+			queryRunId,
+			evidenceId: currentEvidenceId,
+		});
+		expect(rejectedRead.details).toEqual({
+			kind: "error",
+			code: "ARCHIVIST_CITATION_EVIDENCE_INVALID",
+		});
+	}
+	expect(read).not.toHaveBeenCalled();
+});
+
 it("submits a validated answer from two recorded searches without exposing its prose", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
@@ -228,7 +341,8 @@ it("validates every schema before calling a service", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
-	const tools = createArchivistTools(app);
+	const turn = new PublicationTurn();
+	const tools = createArchivistTools(app, undefined, turn);
 	const calls = { imports: 0, list: 0, inspect: 0, search: 0, read: 0, status: 0, remove: 0, rebuild: 0 };
 	app.imports.import = async () => (calls.imports += 1, { items: [] });
 	app.registry.listActive = async () => (calls.list += 1, []);
@@ -253,6 +367,7 @@ it("validates every schema before calling a service", async () => {
 		expect(result.details).toEqual({ kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" });
 	}
 	expect(calls).toEqual({ imports: 0, list: 0, inspect: 0, search: 0, read: 0, status: 0, remove: 0, rebuild: 0 });
+	expect(turn.requiresEnforcement()).toBe(true);
 });
 
 it("returns only logical metadata, complete issued evidence, and redacted errors", async () => {
@@ -360,7 +475,7 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	expect(JSON.stringify(status)).not.toContain("fingerprint");
 
 	const missing = await executeTool(tools, "read_evidence", { queryRunId: "run_missing", evidenceId: "ev_missing" });
-	expect(missing.details).toEqual({ kind: "error", code: "ARCHIVIST_QUERY_RUN_UNKNOWN" });
+	expect(missing.details).toEqual({ kind: "error", code: "ARCHIVIST_CITATION_EVIDENCE_INVALID" });
 	expect(JSON.stringify(missing)).not.toContain("run_missing");
 });
 

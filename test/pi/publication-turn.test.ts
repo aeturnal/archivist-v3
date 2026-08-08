@@ -40,6 +40,33 @@ it("records isolated search snapshots and resets them", () => {
 	expect(turn.searches()).toEqual([]);
 });
 
+it("tracks evidence read attempts and permits only pairs issued by current successful searches", () => {
+	const turn = new PublicationTurn();
+	const successful = search("current-run", "Current evidence.");
+	const failed: SearchResponse = {
+		kind: "retrieval_error",
+		queryRunId: "failed-run" as SearchResponse["queryRunId"],
+		results: [],
+		error: { code: "ARCHIVIST_RETRIEVAL_FAILED", message: "Private failure." },
+	};
+	const evidence = successful.results[0]!;
+
+	turn.recordSearch(successful);
+	turn.recordSearch(failed);
+
+	expect(turn.permitsEvidenceRead(successful.queryRunId, evidence.evidenceId)).toBe(true);
+	expect(turn.permitsEvidenceRead("unknown-run", evidence.evidenceId)).toBe(false);
+	expect(turn.permitsEvidenceRead(successful.queryRunId, "other-evidence")).toBe(false);
+	expect(turn.permitsEvidenceRead(failed.queryRunId, evidence.evidenceId)).toBe(false);
+	expect(turn.requiresEnforcement()).toBe(true);
+
+	turn.reset();
+	turn.recordEvidenceReadAttempt();
+	expect(turn.requiresEnforcement()).toBe(true);
+	turn.reset();
+	expect(turn.requiresEnforcement()).toBe(false);
+});
+
 it("permits one finalized submission and keeps completion closed until reset", () => {
 	const turn = new PublicationTurn();
 

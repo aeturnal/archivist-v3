@@ -5,6 +5,7 @@ export class PublicationTurn {
 	#pendingRendering: string | undefined;
 	#submissionFinalized = false;
 	#submissionStarted = false;
+	#evidenceReadAttempt = false;
 	#completed = false;
 
 	reset(): void {
@@ -12,6 +13,7 @@ export class PublicationTurn {
 		this.#pendingRendering = undefined;
 		this.#submissionFinalized = false;
 		this.#submissionStarted = false;
+		this.#evidenceReadAttempt = false;
 		this.#completed = false;
 	}
 
@@ -25,6 +27,18 @@ export class PublicationTurn {
 
 	hasSearches(): boolean {
 		return this.#searches.length > 0;
+	}
+
+	permitsEvidenceRead(queryRunId: string, evidenceId: string): boolean {
+		return this.#searches.some((search) =>
+			search.kind === "success" &&
+			search.queryRunId === queryRunId &&
+			search.results.some((evidence) => evidence.evidenceId === evidenceId)
+		);
+	}
+
+	recordEvidenceReadAttempt(): void {
+		this.#evidenceReadAttempt = true;
 	}
 
 	hasSubmissionAttempt(): boolean {
@@ -45,7 +59,7 @@ export class PublicationTurn {
 	}
 
 	requiresEnforcement(): boolean {
-		return this.hasSearches() || this.hasSubmissionAttempt();
+		return this.hasSearches() || this.hasSubmissionAttempt() || this.#evidenceReadAttempt;
 	}
 
 	isComplete(): boolean {
