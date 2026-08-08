@@ -314,7 +314,6 @@ git commit -m "feat(storage): enforce mnemonic identity"
 
 **Interfaces:**
 
-- Consumes: `MnemonicIdentity.fromContentHash()` and the Task 2 registry lookup methods.
 - Consumes: the Task 1 `ImportServiceDependencies.mnemonics` and Task 2 registry lookup methods.
 - Produces: globally duplicated content as a skipped item carrying the already registered mnemonic.
 - Produces: stable collision and integrity failures with complete staged-source cleanup.
@@ -404,27 +403,93 @@ git commit -m "feat(documents): assign mnemonics during import"
 
 ---
 
-### Task 4: Verify mnemonics during recovery and rebuild
+### Task 4: Verify mnemonics during recovery
 
 **Files:**
 
 - Modify: `src/documents/recovery-service.ts`
-- Modify: `src/documents/corpus-admin-service.ts`
 - Modify: `src/app/container.ts`
 - Modify: `test/documents/recovery.test.ts`
+- Modify: `test/app/container.test.ts`
+- Modify: `test/helpers.ts`
+
+**Interfaces:**
+
+- Consumes: mnemonic-bearing incomplete versions from Tasks 1–2.
+- Consumes: the shared `ArchivistContainer.mnemonics` identity from Task 2.
+- Produces: `RecoveryServiceDependencies.mnemonics`.
+
+- [ ] **Step 1: Write the failing recovery test**
+
+Replace a pending row's mnemonic with a different checksum-valid mnemonic, run recovery, and assert the mismatched version is failed and its staged source and index rows are cleaned.
+
+- [ ] **Step 2: Run focused tests and confirm RED**
+
+Run:
+
+```bash
+npm test -- test/documents/recovery.test.ts test/app/container.test.ts
+```
+
+Expected: recovery does not yet receive or verify the shared identity.
+
+- [ ] **Step 3: Verify the mnemonic before recovery activation**
+
+Inject `MnemonicIdentity` into recovery. Immediately after the managed-source hash check, add:
+
+```ts
+if (mnemonics.fromContentHash(version.contentHash) !== version.mnemonic) {
+  throw {
+    code: "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR",
+    message: "The document mnemonic could not be verified.",
+  };
+}
+```
+
+The existing recovery failure path must mark and clean the incomplete version.
+
+- [ ] **Step 4: Wire the shared identity into recovery**
+
+Pass `container.mnemonics` to the recovery constructor and update direct test construction through `test/helpers.ts`. Do not construct another identity.
+
+- [ ] **Step 5: Run focused recovery validation**
+
+Run:
+
+```bash
+npm test -- test/documents/recovery.test.ts test/app/container.test.ts
+npm run typecheck
+```
+
+Expected: focused tests and typecheck pass.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/documents/recovery-service.ts src/app/container.ts test/documents/recovery.test.ts test/app/container.test.ts test/helpers.ts
+git commit -m "feat(documents): verify mnemonics during recovery"
+```
+
+---
+
+### Task 5: Verify mnemonics during rebuild
+
+**Files:**
+
+- Modify: `src/documents/corpus-admin-service.ts`
+- Modify: `src/app/container.ts`
 - Modify: `test/documents/corpus-admin.test.ts`
 - Modify: `test/app/container.test.ts`
 - Modify: `test/helpers.ts`
 
 **Interfaces:**
 
-- Consumes: mnemonic-bearing incomplete and active versions from Tasks 1–2.
-- Consumes: the shared `ArchivistContainer.mnemonics` identity from Task 2.
-- Produces: `RecoveryServiceDependencies.mnemonics` and `CorpusAdminServiceDependencies.mnemonics`.
+- Consumes: mnemonic-bearing active versions and `ArchivistContainer.mnemonics` from Tasks 1–2.
+- Produces: `CorpusAdminServiceDependencies.mnemonics`.
 
-- [ ] **Step 1: Write failing recovery and rebuild tests**
+- [ ] **Step 1: Write the failing rebuild test**
 
-Tamper a pending version so its mnemonic does not match its stored content hash, then run recovery and assert the version is failed and cleaned. For rebuild, use a registry test double whose `listManagedActiveVersions()` returns one ready version with a mismatched mnemonic; assert rebuild fails before publishing replacement index rows:
+Use a registry test double whose `listManagedActiveVersions()` returns one ready version with a mismatched mnemonic. Assert rebuild fails before replacing index rows:
 
 ```ts
 const report = await administration.rebuild({ confirmed: true });
@@ -440,14 +505,14 @@ expect(await index.countByVersion(active.versionId)).toBe(originalChunkCount);
 Run:
 
 ```bash
-npm test -- test/documents/recovery.test.ts test/documents/corpus-admin.test.ts test/app/container.test.ts
+npm test -- test/documents/corpus-admin.test.ts test/app/container.test.ts
 ```
 
-Expected: recovery and rebuild do not yet receive or verify the shared identity.
+Expected: rebuild does not yet receive or verify the shared identity.
 
-- [ ] **Step 3: Verify managed sources during recovery and rebuild**
+- [ ] **Step 3: Verify every active version before index replacement**
 
-Inject the same `MnemonicIdentity` into recovery and corpus administration. Immediately after every managed-source hash check, add:
+Inject `MnemonicIdentity` into corpus administration. Immediately after the first managed-source hash check and before `resetForConfirmedRebuild`, add:
 
 ```ts
 if (mnemonics.fromContentHash(version.contentHash) !== version.mnemonic) {
@@ -458,33 +523,33 @@ if (mnemonics.fromContentHash(version.contentHash) !== version.mnemonic) {
 }
 ```
 
-Recovery must fail and clean an incomplete version with a mismatch. Rebuild must fail closed before index publication when any active managed version mismatches.
+Retain the same check after rereading the source during indexing. A mismatch follows the existing redacted `ARCHIVIST_REBUILD_FAILED` report path.
 
-- [ ] **Step 4: Wire the shared identity into both services**
+- [ ] **Step 4: Wire the shared identity into corpus administration**
 
-Pass `container.mnemonics` to recovery and corpus administration constructors. Do not load another word list or construct another identity.
+Pass `container.mnemonics` to the corpus administration constructor and update direct test construction through `test/helpers.ts`.
 
-- [ ] **Step 5: Run focused lifecycle validation**
+- [ ] **Step 5: Run focused rebuild validation**
 
 Run:
 
 ```bash
-npm test -- test/documents/recovery.test.ts test/documents/corpus-admin.test.ts test/app/container.test.ts
+npm test -- test/documents/corpus-admin.test.ts test/app/container.test.ts
 npm run typecheck
 ```
 
-Expected: all focused tests and typecheck pass.
+Expected: focused tests and typecheck pass.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add src/documents/recovery-service.ts src/documents/corpus-admin-service.ts src/app/container.ts test/documents/recovery.test.ts test/documents/corpus-admin.test.ts test/app/container.test.ts test/helpers.ts
-git commit -m "feat(documents): verify mnemonics during recovery"
+git add src/documents/corpus-admin-service.ts src/app/container.ts test/documents/corpus-admin.test.ts test/app/container.test.ts test/helpers.ts
+git commit -m "feat(documents): verify mnemonics during rebuild"
 ```
 
 ---
 
-### Task 5: Make mnemonics the public document reference
+### Task 6: Make mnemonics the public document reference
 
 **Files:**
 
@@ -598,7 +663,7 @@ git commit -m "feat(tools): use public mnemonic references"
 
 ---
 
-### Task 6: Carry mnemonics into search evidence
+### Task 7: Carry mnemonics into search evidence
 
 **Files:**
 
@@ -681,28 +746,26 @@ git commit -m "feat(evidence): bind mnemonics to search evidence"
 
 ---
 
-### Task 7: Validate and render evidence across multiple searches
+### Task 8: Validate evidence across multiple searches
 
 **Files:**
 
 - Modify: `src/evidence/citations.ts`
 - Modify: `src/evidence/publication.ts`
-- Modify: `src/evidence/render.ts`
 - Modify: `src/app/container.ts`
 - Modify: `test/evidence/citations.test.ts`
 - Modify: `test/evidence/publication.test.ts`
-- Modify: `test/evidence/render.test.ts`
 
 **Interfaces:**
 
-- Consumes: the Task 6 trusted mnemonic evidence and `RunEvidenceStore.getIssuedFromRuns()`.
+- Consumes: the Task 7 trusted mnemonic evidence and `RunEvidenceStore.getIssuedFromRuns()`.
 - Changes: `CitationEvidence` and `ResolvedCitation` gain `mnemonic: DocumentMnemonic`.
 - Changes: `CitationValidationRun` becomes `{ searches: readonly SearchResponse[]; evidence: ReadonlyMap<EvidenceId, CitationEvidence> }`.
 - Changes: `AnswerSubmission` becomes `{ searches: readonly SearchResponse[]; answer: unknown }`; searches are supplied by application state, never model input.
 
-- [ ] **Step 1: Write failing multi-search publication tests**
+- [ ] **Step 1: Write failing multi-search validation tests**
 
-Create two successful search responses with different query runs and evidence, then submit one answer citing both:
+Create two successful search responses with different query runs and submit one answer citing both:
 
 ```ts
 const answer: GroundedAnswer = {
@@ -720,23 +783,22 @@ const answer: GroundedAnswer = {
   limitations: [],
 };
 const published = await answers.submit({ searches: [firstSearch, secondSearch], answer });
-expect(published.rendered).toContain(`[${first.mnemonic}]`);
-expect(published.rendered).toContain(`[${second.mnemonic}]`);
+expect(published.status).toBe("grounded");
 ```
 
-Add a negative test where the second evidence ID belongs to a run omitted from `searches`; expect `ARCHIVIST_CITATION_EVIDENCE_INVALID`.
+Add a negative test where the second evidence ID belongs to a run omitted from `searches`; expect `ARCHIVIST_CITATION_EVIDENCE_INVALID`. In the citation-unit test, assert both resolved citations retain their trusted mnemonics.
 
 - [ ] **Step 2: Run focused tests and confirm RED**
 
 Run:
 
 ```bash
-npm test -- test/evidence/citations.test.ts test/evidence/publication.test.ts test/evidence/render.test.ts
+npm test -- test/evidence/citations.test.ts test/evidence/publication.test.ts
 ```
 
-Expected: failures because publication accepts one run and rendering still emits `Source:` lines.
+Expected: failures because citation validation and publication accept only one run.
 
-- [ ] **Step 3: Validate a union of current-request searches**
+- [ ] **Step 3: Validate the union of current-request searches**
 
 Refactor citation validation to accept `searches`. A cited evidence ID is valid when one successful search contains the same evidence ID, text, display name, and mnemonic as the trusted evidence map.
 
@@ -752,11 +814,65 @@ const successes = searches.filter((search) => search.kind === "success");
 
 - [ ] **Step 4: Publish from the trusted search set**
 
-Remove the dormant single-query trace requirement from `AnswerPublicationService`. Validate the answer schema, build the allowed run set from `input.searches`, resolve every citation with `getIssuedFromRuns`, call the multi-search citation validator, and render the result. Keep deadline checks for the owning run of each cited evidence. Do not accept query-run IDs from model-controlled tool parameters.
+Remove the dormant single-query trace requirement from `AnswerPublicationService`. Validate the answer schema, build the allowed run set from `input.searches`, resolve every citation with `getIssuedFromRuns`, and call the multi-search citation validator. Keep deadline checks for the owning run of each cited evidence. Do not accept query-run IDs from model-controlled tool parameters.
 
-- [ ] **Step 5: Render compact deduplicated mnemonic labels**
+- [ ] **Step 5: Run focused validation**
 
-Keep line coordinates in `ResolvedCitation`, add its mnemonic, and replace `Source:` lines with one claim line:
+Run:
+
+```bash
+npm test -- test/evidence/citations.test.ts test/evidence/publication.test.ts
+npm run typecheck
+```
+
+Expected: focused tests and typecheck pass.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/evidence/citations.ts src/evidence/publication.ts src/app/container.ts test/evidence/citations.test.ts test/evidence/publication.test.ts
+git commit -m "feat(evidence): validate citations across searches"
+```
+
+---
+
+### Task 9: Render compact mnemonic citations
+
+**Files:**
+
+- Modify: `src/evidence/render.ts`
+- Modify: `test/evidence/render.test.ts`
+- Modify: `test/evidence/publication.test.ts`
+
+**Interfaces:**
+
+- Consumes: mnemonic-bearing `ResolvedCitation` values from Task 8.
+- Produces: compact `[mnemonic]` labels with each mnemonic shown once per claim.
+
+- [ ] **Step 1: Write the failing compact-rendering tests**
+
+Publish one claim with evidence from two documents and assert both labels appear. Then publish a claim with two distinct evidence bindings from one document and assert its label appears exactly once while both validated citations remain in the structured answer.
+
+```ts
+expect(rendered).toContain(`[${firstMnemonic}]`);
+expect(rendered).toContain(`[${secondMnemonic}]`);
+expect(rendered.match(new RegExp(`\\[${sharedMnemonic}\\]`, "g"))).toHaveLength(1);
+expect(rendered).not.toContain("Source:");
+```
+
+- [ ] **Step 2: Run rendering tests and confirm RED**
+
+Run:
+
+```bash
+npm test -- test/evidence/render.test.ts test/evidence/publication.test.ts
+```
+
+Expected: rendering still emits verbose `Source:` lines and repeats same-document labels.
+
+- [ ] **Step 3: Render one compact label per mnemonic per claim**
+
+Keep hidden line coordinates and exact bindings on `ResolvedCitation`, but replace visible source lines with:
 
 ```ts
 const labels = [...new Set(
@@ -765,45 +881,41 @@ const labels = [...new Set(
 lines.push([claim.text, ...labels].join(" "));
 ```
 
-Retain existing fixed limitation text. Add a test where two distinct evidence bindings share one mnemonic and assert that the visible label occurs once while both validated citations remain present.
+Retain existing fixed limitation text and section formatting.
 
-- [ ] **Step 6: Run focused publication validation**
+- [ ] **Step 4: Run focused rendering validation**
 
 Run:
 
 ```bash
-npm test -- test/evidence/citations.test.ts test/evidence/publication.test.ts test/evidence/render.test.ts
+npm test -- test/evidence/render.test.ts test/evidence/publication.test.ts
 npm run typecheck
 ```
 
-Expected: all focused tests and typecheck pass.
+Expected: focused tests and typecheck pass.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-git add src/evidence/citations.ts src/evidence/publication.ts src/evidence/render.ts src/app/container.ts test/evidence/citations.test.ts test/evidence/publication.test.ts test/evidence/render.test.ts
-git commit -m "feat(evidence): publish citations across searches"
+git add src/evidence/render.ts test/evidence/render.test.ts test/evidence/publication.test.ts
+git commit -m "feat(evidence): render compact mnemonic citations"
 ```
 
 ---
 
-### Task 8: Restore `submit_grounded_answer` with current-request scope
+### Task 10: Own current-request publication state in runtime
 
 **Files:**
 
 - Create: `src/pi/publication-turn.ts`
 - Create: `test/pi/publication-turn.test.ts`
-- Modify: `src/pi/tools.ts`
 - Modify: `src/pi/runtime.ts`
-- Modify: `test/pi/tools.test.ts`
 - Modify: `test/pi/runtime.test.ts`
 
 **Interfaces:**
 
 - Produces: `PublicationTurn.reset()`, `recordSearch(search)`, `searches()`, `hasSearches()`, `accept(rendered)`, `pendingRendering()`, and `complete()`.
-- Changes: `createArchivistTools(container, searchGate, publicationTurn)`.
-- Produces: active `submit_grounded_answer` using `AnswerSchema` directly as its model-controlled parameters.
-- Produces: one `PublicationTurn` owned by each Archivist runtime, exposed as `runtime.services.publicationTurn` for composition and shared with its tools.
+- Produces: one `PublicationTurn` owned by each Archivist runtime and exposed as `runtime.services.publicationTurn`.
 
 - [ ] **Step 1: Write failing publication-turn tests**
 
@@ -823,23 +935,63 @@ turn.reset();
 expect(turn.searches()).toEqual([]);
 ```
 
-- [ ] **Step 2: Run the new test and confirm RED**
+- [ ] **Step 2: Run the state tests and confirm RED**
 
 Run:
 
 ```bash
-npm test -- test/pi/publication-turn.test.ts
+npm test -- test/pi/publication-turn.test.ts test/pi/runtime.test.ts
 ```
 
-Expected: failure because `PublicationTurn` does not exist.
+Expected: `PublicationTurn` and runtime-owned publication state do not exist.
 
-- [ ] **Step 3: Implement the minimal publication-turn state**
+- [ ] **Step 3: Implement the state object**
 
 Store only the current request's trusted `SearchResponse[]` and optional validated rendering. Return copied arrays and reject a second `accept()` until `complete()` or `reset()`.
 
-- [ ] **Step 4: Write failing tool-flow tests**
+- [ ] **Step 4: Own and reset the state in runtime**
 
-Assert that each successful or failed `search_corpus` response is recorded. Add a valid `submit_grounded_answer` test using evidence from two recorded searches. Assert the result is non-terminal and compact:
+Create one `PublicationTurn` per Archivist runtime, expose it as `runtime.services.publicationTurn`, and reset it beside the existing search gate on session replacement. Record one search in the runtime test, call `runtime.newSession()`, and assert `runtime.services.publicationTurn.searches()` is empty.
+
+- [ ] **Step 5: Run focused state validation**
+
+Run:
+
+```bash
+npm test -- test/pi/publication-turn.test.ts test/pi/runtime.test.ts
+npm run typecheck
+```
+
+Expected: focused tests and typecheck pass.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/pi/publication-turn.ts test/pi/publication-turn.test.ts src/pi/runtime.ts test/pi/runtime.test.ts
+git commit -m "feat(pi): scope publication state to user requests"
+```
+
+---
+
+### Task 11: Restore `submit_grounded_answer`
+
+**Files:**
+
+- Modify: `src/pi/tools.ts`
+- Modify: `src/pi/runtime.ts`
+- Modify: `test/pi/tools.test.ts`
+- Modify: `test/pi/runtime.test.ts`
+
+**Interfaces:**
+
+- Consumes: the Task 10 runtime-owned `PublicationTurn`.
+- Changes: `createArchivistTools(container, searchGate, publicationTurn)`.
+- Produces: active `submit_grounded_answer` using `AnswerSchema` directly as its model-controlled parameters.
+- Runtime active tool count increases from 12 to 13.
+
+- [ ] **Step 1: Write failing tool-flow tests**
+
+Assert that each actual `search_corpus` response is recorded. Submit one answer using evidence from two recorded searches and assert the result is non-terminal and compact:
 
 ```ts
 expect(result.content).toEqual([
@@ -850,11 +1002,21 @@ expect(result.terminate).not.toBe(true);
 expect(turn.pendingRendering()).toContain(`[${mnemonic}]`);
 ```
 
-Assert that the model-facing submit schema has `status`, `sections`, and `limitations`, but no `queryRunId`, `queryRunIds`, or `mnemonic` property. Record one search, call `runtime.newSession()`, and assert `runtime.services.publicationTurn.searches()` is empty.
+Assert the model-facing schema has `status`, `sections`, and `limitations`, but no `queryRunId`, `queryRunIds`, or `mnemonic` property.
 
-- [ ] **Step 5: Restore the tool and record searches**
+- [ ] **Step 2: Run tool tests and confirm RED**
 
-Create one `PublicationTurn` per Archivist runtime, expose it as `runtime.services.publicationTurn`, pass it to `createArchivistTools`, and reset it beside the search gate on session replacement. After every actual search response, call `publicationTurn.recordSearch(searched)` before returning the tool result. Restore `submit_grounded_answer` with `AnswerSchema` parameters:
+Run:
+
+```bash
+npm test -- test/pi/tools.test.ts test/pi/runtime.test.ts
+```
+
+Expected: the historical tool is absent and searches are not recorded in publication state.
+
+- [ ] **Step 3: Record searches and restore the tool**
+
+Pass `runtime.services.publicationTurn` to `createArchivistTools`. After every actual search response, call `publicationTurn.recordSearch(searched)`. Restore `submit_grounded_answer` with `AnswerSchema` parameters:
 
 ```ts
 const published = await container.answers.submit({
@@ -868,31 +1030,29 @@ return result(
 );
 ```
 
-Validation errors return stable redacted tool errors and do not set a pending rendering. Do not mark the successful result terminating.
+Validation errors remain redacted and do not set pending rendering. The successful result is not terminating. Update `search_corpus` and `read_evidence` text/details to include `Citation: [${mnemonic}]` before the evidence ID.
 
-Update `search_corpus` and `read_evidence` text/details to include `Citation: [${mnemonic}]` before the evidence ID.
-
-- [ ] **Step 6: Run focused tool validation**
+- [ ] **Step 4: Run focused tool validation**
 
 Run:
 
 ```bash
-npm test -- test/pi/publication-turn.test.ts test/pi/tools.test.ts test/pi/runtime.test.ts
+npm test -- test/pi/tools.test.ts test/pi/runtime.test.ts
 npm run typecheck
 ```
 
-Expected: all focused tests and typecheck pass.
+Expected: focused tests and typecheck pass.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-git add src/pi/publication-turn.ts test/pi/publication-turn.test.ts src/pi/tools.ts src/pi/runtime.ts test/pi/tools.test.ts test/pi/runtime.test.ts
+git add src/pi/tools.ts src/pi/runtime.ts test/pi/tools.test.ts test/pi/runtime.test.ts
 git commit -m "feat(pi): restore grounded answer submission"
 ```
 
 ---
 
-### Task 9: Implement the publication guard
+### Task 12: Implement the publication guard
 
 **Files:**
 
@@ -901,7 +1061,7 @@ git commit -m "feat(pi): restore grounded answer submission"
 
 **Interfaces:**
 
-- Consumes: the Task 8 `PublicationTurn` shared with tools.
+- Consumes: the Task 10 `PublicationTurn` shared with tools.
 - Produces: `finalizePublicationMessage(turn, message)` as a pure finalized-assistant transformation.
 - Produces: `createPublicationGuard(turn): InlineExtension` using Pi's supported `message_end` replacement hook.
 
@@ -971,48 +1131,35 @@ git commit -m "feat(pi): guard validated answer publication"
 
 ---
 
-### Task 10: Integrate the guard with Pi resources and runtime
+### Task 13: Allow one trusted guard in the isolated resource loader
 
 **Files:**
 
 - Modify: `src/pi/resources.ts`
-- Modify: `src/pi/runtime.ts`
-- Modify: `resources/main-agent/AGENTS.md`
 - Modify: `test/pi/resources.test.ts`
-- Modify: `test/pi/runtime.test.ts`
-- Modify: `test/pi/session-compat.test.ts`
 
 **Interfaces:**
 
-- Consumes: `createPublicationGuard(turn)` from Task 9.
-- Consumes: the Task 8 runtime-owned `PublicationTurn` already shared with tools.
-- Changes: `createArchivistResourceLoader` accepts the trusted inline guard plus isolated cwd, agent directory, and settings manager.
-- Runtime active tool count increases from 12 to 13.
+- Consumes: `createPublicationGuard(turn)` from Task 12.
+- Changes: `createArchivistResourceLoader` accepts `trustedExtensions: readonly InlineExtension[] = []` while all ambient resource categories remain disabled.
 
-- [ ] **Step 1: Write failing resource and runtime tests**
+- [ ] **Step 1: Write the failing resource-isolation test**
 
-Assert the loader contains exactly the hidden bundled guard while ambient resources remain disabled. Assert runtime exposes exactly 13 tools, including `submit_grounded_answer`:
+Create a turn and pass `[createPublicationGuard(turn)]` to the resource loader. Assert that exactly that hidden guard loads while ambient extensions, skills, prompts, themes, and context files remain absent.
 
-```ts
-expect(runtime.session.getActiveToolNames()).toContain("submit_grounded_answer");
-expect(runtime.session.getActiveToolNames()).toHaveLength(13);
-```
-
-Keep the historical-session fixture and assert it still loads an older `submit_grounded_answer` tool call without rewriting stored history.
-
-- [ ] **Step 2: Run focused integration tests and confirm RED**
+- [ ] **Step 2: Run the resource test and confirm RED**
 
 Run:
 
 ```bash
-npm test -- test/pi/resources.test.ts test/pi/runtime.test.ts test/pi/session-compat.test.ts
+npm test -- test/pi/resources.test.ts
 ```
 
-Expected: the resource loader does not load the guard and runtime still exposes 12 tools.
+Expected: the current hand-built loader cannot accept the trusted guard.
 
-- [ ] **Step 3: Load only the bundled guard and policy**
+- [ ] **Step 3: Support explicit trusted inline extensions**
 
-Replace the hand-built empty extension runtime in `createArchivistResourceLoader` with `DefaultResourceLoader` configured as:
+Replace the hand-built empty extension runtime with `DefaultResourceLoader` configured as:
 
 ```ts
 const loader = new DefaultResourceLoader({
@@ -1024,7 +1171,7 @@ const loader = new DefaultResourceLoader({
   noPromptTemplates: true,
   noThemes: true,
   noContextFiles: true,
-  extensionFactories: [createPublicationGuard(turn)],
+  extensionFactories: trustedExtensions,
   agentsFilesOverride: () => ({
     agentsFiles: [{ path: policyPath, content: policy }],
   }),
@@ -1034,17 +1181,74 @@ const loader = new DefaultResourceLoader({
 await loader.reload();
 ```
 
-Keep the existing secure, no-follow bundled-policy file read. Tests must prove ambient extensions, skills, prompts, themes, and context files are still absent.
+Keep the secure, no-follow bundled-policy read. The default empty array preserves current runtime behavior until Task 14 explicitly supplies the guard.
 
-- [ ] **Step 4: Share and reset the turn in runtime composition**
+- [ ] **Step 4: Run focused resource validation**
 
-Pass the Task 8 runtime-owned `PublicationTurn` to `createArchivistResourceLoader` alongside the tools that already use it. Keep its existing reset beside the search-gate reset on session replacement.
+Run:
 
-Update runtime assertions to exactly 13 tools and require `submit_grounded_answer` to be active.
+```bash
+npm test -- test/pi/resources.test.ts
+npm run typecheck
+```
 
-- [ ] **Step 5: Update the bundled operating policy**
+Expected: focused tests and typecheck pass; no ambient resource appears.
 
-List `submit_grounded_answer` as the thirteenth allowed tool and add this concise procedure:
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/pi/resources.ts test/pi/resources.test.ts
+git commit -m "feat(pi): allow trusted bundled extensions"
+```
+
+---
+
+### Task 14: Wire the guard into runtime and policy
+
+**Files:**
+
+- Modify: `src/pi/runtime.ts`
+- Modify: `resources/main-agent/AGENTS.md`
+- Modify: `test/pi/runtime.test.ts`
+- Modify: `test/pi/session-compat.test.ts`
+
+**Interfaces:**
+
+- Consumes: the Task 10 runtime-owned `PublicationTurn`, Task 11 submission tool, Task 12 guard, and Task 13 trusted-extension loader parameter.
+- Produces: one shared turn used by tools and the bundled publication guard.
+
+- [ ] **Step 1: Write failing runtime and policy tests**
+
+Assert runtime loads exactly the hidden bundled guard and exposes exactly 13 tools, including `submit_grounded_answer`:
+
+```ts
+expect(runtime.session.getActiveToolNames()).toContain("submit_grounded_answer");
+expect(runtime.session.getActiveToolNames()).toHaveLength(13);
+const loadedExtensions = runtime.session.resourceLoader.getExtensions().extensions;
+expect(loadedExtensions).toHaveLength(1);
+expect(loadedExtensions[0]?.hidden).toBe(true);
+expect(loadedExtensions[0]?.handlers.get("message_end")).toHaveLength(1);
+```
+
+Keep the historical-session fixture and assert it loads an older submission call without rewriting stored history.
+
+- [ ] **Step 2: Run focused integration tests and confirm RED**
+
+Run:
+
+```bash
+npm test -- test/pi/runtime.test.ts test/pi/session-compat.test.ts
+```
+
+Expected: runtime does not yet pass the bundled guard to the loader and policy does not list the tool.
+
+- [ ] **Step 3: Share the runtime-owned turn with the guard**
+
+Pass the Task 10 local `publicationTurn` to `createPublicationGuard(publicationTurn)`, supply the result through Task 13's `trustedExtensions` argument, and expose that same object as `runtime.services.publicationTurn`. Keep the Task 10 reset beside the search-gate reset on session replacement.
+
+- [ ] **Step 4: Update the bundled operating policy**
+
+List `submit_grounded_answer` as the thirteenth allowed tool and add:
 
 ```md
 For a corpus question, search and read evidence as needed, then call
@@ -1056,27 +1260,27 @@ requests is not valid for the current answer.
 
 Do not restore the old synthetic correction text.
 
-- [ ] **Step 6: Run focused runtime validation**
+- [ ] **Step 5: Run focused runtime validation**
 
 Run:
 
 ```bash
-npm test -- test/pi/resources.test.ts test/pi/runtime.test.ts test/pi/session-compat.test.ts
+npm test -- test/pi/runtime.test.ts test/pi/session-compat.test.ts
 npm run typecheck
 ```
 
-Expected: all focused tests and typecheck pass; no ambient resource appears.
+Expected: focused tests and typecheck pass.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
-git add src/pi/resources.ts src/pi/runtime.ts resources/main-agent/AGENTS.md test/pi/resources.test.ts test/pi/runtime.test.ts test/pi/session-compat.test.ts
-git commit -m "feat(pi): integrate validated answer guard"
+git add src/pi/runtime.ts resources/main-agent/AGENTS.md test/pi/runtime.test.ts test/pi/session-compat.test.ts
+git commit -m "feat(pi): wire validated answer guard"
 ```
 
 ---
 
-### Task 11: Complete end-to-end and public documentation coverage
+### Task 15: Complete end-to-end and public documentation coverage
 
 **Files:**
 
