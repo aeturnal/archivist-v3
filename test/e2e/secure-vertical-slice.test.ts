@@ -47,7 +47,8 @@ it("imports, searches, rereads, and publishes a grounded answer offline", async 
 	});
 
 	expect(published.status).toBe("grounded");
-	expect(published.rendered).toContain("Source: handbook.md, lines 1-2");
+	expect(published.rendered).toContain(`[${result.mnemonic}]`);
+	expect(published.rendered).not.toContain("Source:");
 	const trace = app.traces.get(search.queryRunId);
 	expect(trace?.status).toBeUndefined();
 	expect(trace?.events.map((event) => event.type)).toEqual(["search_completed"]);
