@@ -255,9 +255,11 @@ export function createArchivistTools(
 						chunkCount,
 					}));
 					return result(
-						publicDocuments.map((document) =>
-							`[${document.mnemonic}] ${document.displayName} — ${document.mediaType} — ${document.chunkCount} chunks`,
-						).join("\n"),
+						publicDocuments.length === 0
+							? "No active documents."
+							: publicDocuments.map((document) =>
+								`[${document.mnemonic}] ${document.displayName} — ${document.mediaType} — ${document.chunkCount} chunks`,
+							).join("\n"),
 						{ kind: "documents" as const, documents: publicDocuments },
 					);
 				} catch (cause) {

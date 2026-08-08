@@ -185,6 +185,19 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	expect(JSON.stringify(missing)).not.toContain("run_missing");
 });
 
+it("renders an explicit fallback when no active documents exist", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+
+	const listed = await executeTool(createArchivistTools(app), "list_documents", {});
+
+	expect(listed).toEqual({
+		content: [{ type: "text", text: "No active documents." }],
+		details: { kind: "documents", documents: [] },
+	});
+});
+
 it("returns redacted stable codes for invalid and unknown mnemonics", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
@@ -203,6 +216,47 @@ it("returns redacted stable codes for invalid and unknown mnemonics", async () =
 	expect(JSON.stringify([invalid, unknown])).not.toMatch(
 		/documentId|versionId|activeVersionId|contentHash/,
 	);
+});
+
+it("renders nonterminal redacted removal previews for invalid and unknown mnemonics", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const source = await writeFixture(app.layout.home, "fixture.md", "# Fixture\ntext");
+	await app.imports.import({ paths: [source], confirmReplacement: false });
+	const active = (await app.registry.listActive())[0];
+	if (active === undefined) throw new Error("Expected an active document.");
+	const version = await app.registry.getActive(active.documentId);
+	if (version === undefined) throw new Error("Expected an active version.");
+	const tools = createArchivistTools(app);
+
+	for (const mnemonic of [
+		"not-a-mnemonic",
+		"senso-udell-coarb-0000",
+		"senso-udell-coarb-3389",
+	]) {
+		const preview = await executeTool(tools, "remove_documents", {
+			mnemonics: [mnemonic],
+			confirmed: false,
+		});
+
+		expect(preview).toEqual({
+			content: [{ type: "text", text: "Document removal failed: 0 document(s)." }],
+			details: {
+				kind: "removal",
+				outcome: "failed",
+				documentCount: 0,
+				mnemonics: [],
+				displayNames: [],
+				codes: ["ARCHIVIST_TOOL_FAILED"],
+			},
+		});
+		expect(preview).not.toHaveProperty("terminate");
+		expect(JSON.stringify(preview)).not.toMatch(/documentId|versionId|activeVersionId|contentHash/);
+		expect(JSON.stringify(preview)).not.toContain(active.documentId);
+		expect(JSON.stringify(preview)).not.toContain(active.activeVersionId);
+		expect(JSON.stringify(preview)).not.toContain(version.contentHash);
+	}
 });
 
 it("renders lean status and requires explicit administration confirmation", async () => {
