@@ -1,6 +1,7 @@
 import { SearchRebuildGate } from "../app/search-rebuild-gate.js";
 import {
 	QUERY_LIMITS,
+	DocumentSummarySchema,
 	type CorpusHealthServiceLike,
 	type CorpusRegistry,
 	type DocumentSummary,
@@ -13,6 +14,7 @@ import {
 	type VectorHit,
 	type VectorIndex,
 } from "../domain/contracts.js";
+import { Value } from "typebox/value";
 import {
 	Layer1QueryQualityPolicy,
 	type RunEvidenceStore,
@@ -174,16 +176,7 @@ function assertVectorHits(value: unknown): readonly VectorHit[] {
 }
 
 function isDocumentSummary(value: unknown): value is DocumentSummary {
-	if (!isRecord(value)) return false;
-	return (
-		isNonEmptyString(value.documentId) &&
-		isNonEmptyString(value.mnemonic) &&
-		isNonEmptyString(value.displayName) &&
-		isNonEmptyString(value.normalizedName) &&
-		isNonEmptyString(value.activeVersionId) &&
-		(value.mediaType === "text/markdown" || value.mediaType === "text/plain") &&
-		isSafeIntegerAtLeast(value.chunkCount, 0)
-	);
+	return Value.Check(DocumentSummarySchema, value);
 }
 
 function activeDisplayNames(

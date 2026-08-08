@@ -455,6 +455,12 @@ it("rejects malformed search hits and active summaries before issuing any eviden
 			name: "malformed active summary",
 			overrides: { registry: registryReturning([{ ...activeSummary, displayName: "" }]) },
 		},
+		{
+			name: "malformed active mnemonic",
+			overrides: {
+				registry: registryReturning([{ ...activeSummary, mnemonic: "malformed" }]),
+			},
+		},
 	];
 
 	for (const testCase of cases) {
