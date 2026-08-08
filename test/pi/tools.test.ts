@@ -133,16 +133,26 @@ it("submits a validated answer from two recorded searches without exposing its p
 		throw new Error("Expected evidence from both recorded searches.");
 	}
 
-	expect(first.content[0]?.text).toContain(
-		`Citation: [${firstEvidence.mnemonic}]\nEvidence ID: ${firstEvidence.evidenceId}`,
-	);
+	expect(first).toMatchObject({
+		content: [{
+			type: "text",
+			text: expect.stringContaining(
+				`Citation: [${firstEvidence.mnemonic}]\nEvidence ID: ${firstEvidence.evidenceId}`,
+			),
+		}],
+	});
 	const read = await executeTool(tools, "read_evidence", {
 		queryRunId: (first.details as { queryRunId: string }).queryRunId,
 		evidenceId: firstEvidence.evidenceId,
 	});
-	expect(read.content[0]?.text).toContain(
-		`Citation: [${firstEvidence.mnemonic}]\nEvidence ID: ${firstEvidence.evidenceId}`,
-	);
+	expect(read).toMatchObject({
+		content: [{
+			type: "text",
+			text: expect.stringContaining(
+				`Citation: [${firstEvidence.mnemonic}]\nEvidence ID: ${firstEvidence.evidenceId}`,
+			),
+		}],
+	});
 
 	const submitted = await executeTool(tools, "submit_grounded_answer", {
 		status: "grounded",
@@ -241,7 +251,12 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	expect(ingested.details).toMatchObject({
 		items: [{ normalizedName: "source.md", outcome: "imported", mnemonic: active.mnemonic }],
 	});
-	expect(ingested.content[0]?.text).toContain(`[${active.mnemonic}] source.md`);
+	expect(ingested).toMatchObject({
+		content: [{
+			type: "text",
+			text: expect.stringContaining(`[${active.mnemonic}] source.md`),
+		}],
+	});
 
 	const listed = await executeTool(tools, "list_documents", {});
 	expect(listed.details).toMatchObject({
@@ -249,7 +264,12 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	});
 	expect(JSON.stringify(listed.details)).not.toMatch(/documentId|versionId|activeVersionId|contentHash/);
 	const mnemonic = (listed.details as { documents: Array<{ mnemonic: string }> }).documents[0]!.mnemonic;
-	expect(listed.content[0]?.text).toContain(`[${mnemonic}] source.md`);
+	expect(listed).toMatchObject({
+		content: [{
+			type: "text",
+			text: expect.stringContaining(`[${mnemonic}] source.md`),
+		}],
+	});
 	const inspected = await executeTool(tools, "inspect_document", { mnemonic: `  ${mnemonic}\n` });
 	expect(inspected.details).toMatchObject({
 		kind: "document",
@@ -425,7 +445,12 @@ it("renders lean status and requires explicit administration confirmation", asyn
 			codes: [],
 		},
 	});
-	expect(preview.content[0]?.text).toContain(`[${active.mnemonic}] guide.md`);
+	expect(preview).toMatchObject({
+		content: [{
+			type: "text",
+			text: expect.stringContaining(`[${active.mnemonic}] guide.md`),
+		}],
+	});
 	expect(JSON.stringify(preview)).not.toMatch(/documentId|versionId|activeVersionId|contentHash/);
 	expect(preview).not.toHaveProperty("terminate");
 	expect(await app.registry.getActive(active.documentId)).toBeDefined();
@@ -449,7 +474,12 @@ it("renders lean status and requires explicit administration confirmation", asyn
 		},
 		terminate: true,
 	});
-	expect(removed.content[0]?.text).toContain(`[${active.mnemonic}] guide.md`);
+	expect(removed).toMatchObject({
+		content: [{
+			type: "text",
+			text: expect.stringContaining(`[${active.mnemonic}] guide.md`),
+		}],
+	});
 });
 
 it("renders only the safe legacy incomplete count and warning in a rebuild preview", async () => {
@@ -1259,6 +1289,7 @@ it("rejects pre-aborted calls for all tools without service access", async () =>
 	} satisfies SearchResponse;
 	const trustedIssuedEvidence = {
 		evidenceId: "ev",
+		mnemonic: "senso-udell-coarb-3389",
 		documentId: "doc_fixture",
 		versionId: "ver_fixture",
 		chunkId: "chunk_fixture",
