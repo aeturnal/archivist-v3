@@ -24,6 +24,7 @@ import { LanceChunkIndex } from "../../src/storage/lance-index.js";
 import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
 import {
 	makeLayer2Container,
+	mnemonicIdentity,
 	makeLegacyLayer1Container,
 	makeOfflineContainer,
 	temporaryDirectory,
@@ -121,7 +122,7 @@ it("opens a valid v1 corpus but blocks imports pending a rebuild", async () => {
 	await writeFile(layout.profilePath, `${JSON.stringify(legacy, null, 2)}\n`, {
 		mode: 0o600,
 	});
-	const registry = await SqliteCorpusRegistry.open(layout.registryPath, legacy);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity, legacy);
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
 	registry.close();
 	index.close();
@@ -209,7 +210,7 @@ it("adds interrupted rebuild status to legacy rebuild-required health", async ()
 	const layout = await temporaryLayout();
 	const legacy = createLayer1Fingerprint();
 	await ensureCorpusProfile(layout, legacy);
-	const registry = await SqliteCorpusRegistry.open(layout.registryPath, legacy);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity, legacy);
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
 	const operation = await registry.beginRebuild(createLayer2Fingerprint());
 	await registry.failRebuild(operation.operationId, {
@@ -317,7 +318,7 @@ it.each([
 		const layout = await temporaryLayout();
 		const fingerprint = createLayer2Fingerprint();
 		await ensureCorpusProfile(layout, fingerprint);
-		const registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
+		const registry = await SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity, fingerprint);
 		const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
 		registry.close();
 		index.close();
@@ -345,7 +346,11 @@ it("does not initialize registry metadata when an existing corpus has no profile
 	const registryOpen = vi.spyOn(SqliteCorpusRegistry, "open");
 
 	expect(await startupFailure(layout.home)).toStrictEqual(REGISTRY_ERROR);
-	expect(registryOpen).toHaveBeenCalledWith(layout.registryPath, undefined);
+	expect(registryOpen).toHaveBeenCalledWith(
+		layout.registryPath,
+		expect.anything(),
+		undefined,
+	);
 	registryOpen.mockRestore();
 });
 
@@ -466,7 +471,7 @@ it("marks an interrupted rebuild before classifying a target-index disagreement 
 	const legacy = createLayer1Fingerprint();
 	const target = createLayer2Fingerprint();
 	await ensureCorpusProfile(layout, legacy);
-	const registry = await SqliteCorpusRegistry.open(layout.registryPath, legacy);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity, legacy);
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
 	await registry.beginRebuild(target);
 	await index.resetForConfirmedRebuild(target);
@@ -495,7 +500,7 @@ it("runs pending cleanup when the corpus profile is malformed", async () => {
 	const layout = await temporaryLayout();
 	const fingerprint = createLayer2Fingerprint();
 	await ensureCorpusProfile(layout, fingerprint);
-	const registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity, fingerprint);
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
 	await registry.createPending({
 		documentId: "doc_malformed_cleanup",
@@ -530,7 +535,7 @@ it("runs pending cleanup when profile and Lance fingerprints disagree", async ()
 	const legacy = createLayer1Fingerprint();
 	const target = createLayer2Fingerprint();
 	await ensureCorpusProfile(layout, legacy);
-	const registry = await SqliteCorpusRegistry.open(layout.registryPath, legacy);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity, legacy);
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
 	await registry.createPending({
 		documentId: "doc_disagreement_cleanup",
@@ -568,7 +573,8 @@ it("reports readable counts when malformed profile integrity blocks startup", as
 	const layout = await temporaryLayout();
 	const fingerprint = createLayer2Fingerprint();
 	await ensureCorpusProfile(layout, fingerprint);
-	const registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
+	const mnemonics = await mnemonicIdentity;
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, mnemonics, fingerprint);
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
 	await registry.createPending({
 		documentId: "doc_incomplete_count",
@@ -582,13 +588,14 @@ it("reports readable counts when malformed profile integrity blocks startup", as
 		indexFingerprint: fingerprint.value,
 	});
 	await registry.markState("ver_incomplete_count", "copied");
+	const activeContentHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 	await registry.createPending({
 		documentId: "doc_active_cleanup_count",
 		versionId: "ver_active_cleanup_count",
-		mnemonic: "mnemonic_ver_active_cleanup_count",
+		mnemonic: mnemonics.fromContentHash(activeContentHash),
 		normalizedName: "active-cleanup-count.md",
 		displayName: "active-cleanup-count.md",
-		contentHash: "hash_active_cleanup_count",
+		contentHash: activeContentHash,
 		mediaType: "text/markdown",
 		expectedChunkCount: 1,
 		indexFingerprint: fingerprint.value,
@@ -638,7 +645,7 @@ it("runs one bounded local recovery pass on startup without embedding", async ()
 	const layout = await temporaryLayout();
 	const fingerprint = createLayer2Fingerprint();
 	await ensureCorpusProfile(layout, fingerprint);
-	const registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity, fingerprint);
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
 	await registry.createPending({
 		documentId: "doc_startup_recovery",

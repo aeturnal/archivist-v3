@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { chmod, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -10,8 +11,9 @@ import type {
 } from "../../src/domain/contracts.js";
 import { createLayer2Fingerprint } from "../../src/config/fingerprint.js";
 import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
-import { temporaryDirectory, temporaryLayout } from "../helpers.js";
+import { mnemonicIdentity, temporaryDirectory, temporaryLayout } from "../helpers.js";
 
+const mnemonics = await mnemonicIdentity;
 const openRegistries = new Set<SqliteCorpusRegistry>();
 
 afterEach(() => {
@@ -25,7 +27,7 @@ async function openRegistry(
 	path: string,
 	fingerprint: IndexFingerprint,
 ): Promise<SqliteCorpusRegistry> {
-	const registry = await SqliteCorpusRegistry.open(path, fingerprint);
+	const registry = await SqliteCorpusRegistry.open(path, await mnemonicIdentity, fingerprint);
 	openRegistries.add(registry);
 	return registry;
 }
@@ -35,18 +37,23 @@ function closeRegistry(registry: SqliteCorpusRegistry): void {
 	openRegistries.delete(registry);
 }
 
+function contentHash(value: string): string {
+	return createHash("sha256").update(value).digest("hex");
+}
+
 function versionInput(
 	suffix: string,
 	fingerprint: IndexFingerprint,
 	overrides: Partial<NewDocumentVersion> = {},
 ): NewDocumentVersion {
+	const hash = overrides.contentHash ?? contentHash(suffix);
 	return {
 		documentId: `doc_${suffix}`,
 		versionId: `ver_${suffix}`,
-		mnemonic: `mnemonic_${suffix}`,
+		mnemonic: overrides.mnemonic ?? mnemonics.fromContentHash(hash),
 		normalizedName: `${suffix}.md`,
 		displayName: `${suffix}.md`,
-		contentHash: `hash_${suffix}`,
+		contentHash: hash,
 		mediaType: "text/markdown",
 		expectedChunkCount: 1,
 		indexFingerprint: fingerprint.value,
@@ -107,10 +114,10 @@ it("activates an indexed version and exposes it through active listing", async (
 	await registry.createPending({
 		documentId: "doc_a",
 		versionId: "ver_a",
-		mnemonic: "mnemonic_ver_a",
+		mnemonic: mnemonics.fromContentHash(contentHash("ver_a")),
 		normalizedName: "notes.md",
 		displayName: "Notes.md",
-		contentHash: "secret",
+		contentHash: contentHash("ver_a"),
 		mediaType: "text/markdown",
 		expectedChunkCount: 1,
 		indexFingerprint: layout.fingerprint.value,
@@ -135,6 +142,7 @@ it.skipIf(process.platform === "win32")(
 
 		const outcome = await SqliteCorpusRegistry.open(
 			layout.registryPath,
+			await mnemonicIdentity,
 			layout.fingerprint,
 		).then(
 			(registry) => {
@@ -416,7 +424,7 @@ it("returns records only through ready active joins", async () => {
 
 	const active = versionInput("active", layout.fingerprint, {
 		displayName: "Active.md",
-		contentHash: "active-private-hash",
+		contentHash: contentHash("active-private-hash"),
 	});
 	await registry.createPending(active);
 	await advanceToIndexed(registry, active.versionId, 1);
@@ -424,7 +432,7 @@ it("returns records only through ready active joins", async () => {
 
 	const summary = {
 		documentId: "doc_active",
-		mnemonic: "mnemonic_active",
+		mnemonic: mnemonics.fromContentHash(contentHash("active-private-hash")),
 		displayName: "Active.md",
 		normalizedName: "active.md",
 		activeVersionId: "ver_active",
@@ -464,7 +472,7 @@ it("preserves the sanitized open error when failed-open close throws", async () 
 		});
 	try {
 		const error = await captureRejection(
-			SqliteCorpusRegistry.open(layout.registryPath, layout.fingerprint),
+			SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity, layout.fingerprint),
 		);
 
 		expect(error).toEqual({
@@ -496,18 +504,19 @@ it("rolls back createPending and sanitizes SQLite errors", async () => {
 	const registry = await openRegistry(layout.registryPath, layout.fingerprint);
 	const original = versionInput("transaction", layout.fingerprint, {
 		displayName: "Original.md",
-		contentHash: "original-private-hash",
+		contentHash: contentHash("original-private-hash"),
 	});
 	await registry.createPending(original);
 	await advanceToIndexed(registry, original.versionId, 1);
 	await registry.activateReady(original.versionId);
 
-	const privateHash = "rejected-private-hash";
+	const privateHash = contentHash("rejected-private-hash");
 	const error = await captureRejection(
 		registry.createPending({
 			...original,
 			expectedActiveVersionId: original.versionId,
 			displayName: "Uncommitted.md",
+			mnemonic: mnemonics.fromContentHash(privateHash),
 			contentHash: privateHash,
 		}),
 	);

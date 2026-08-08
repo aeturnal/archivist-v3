@@ -15,6 +15,7 @@ import {
 	type CleanupRecord,
 	type CleanupStep,
 	type CorpusRegistry,
+	type DocumentMnemonic,
 	type DocumentId,
 	type DocumentInspection,
 	type DocumentSummary,
@@ -34,6 +35,7 @@ import {
 	type VersionId,
 	type VersionPatch,
 } from "../domain/contracts.js";
+import type { MnemonicIdentity } from "../identity/mnemonic.js";
 
 const SCHEMA_VERSION = 3;
 const TRANSITIONS: Record<DocumentVersionState, readonly DocumentVersionState[]> = {
@@ -69,6 +71,24 @@ function fingerprintMismatch(): StableError {
 }
 function integrityError(): StableError {
 	return { code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN", message: "The corpus fingerprint could not be verified." };
+}
+function duplicateDocument(): StableError {
+	return {
+		code: "ARCHIVIST_DOCUMENT_DUPLICATE",
+		message: "The document content is already registered.",
+	};
+}
+function mnemonicCollision(): StableError {
+	return {
+		code: "ARCHIVIST_MNEMONIC_COLLISION",
+		message: "The document mnemonic collides with different content.",
+	};
+}
+function mnemonicIntegrityError(): StableError {
+	return {
+		code: "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR",
+		message: "The document mnemonic could not be verified.",
+	};
 }
 function rebuildInProgress(): StableError {
 	return { code: "ARCHIVIST_REBUILD_IN_PROGRESS", message: "A corpus rebuild is in progress." };
@@ -193,9 +213,12 @@ async function secureExistingSidecar(path: string): Promise<void> {
 async function secureSqliteSidecars(path: string): Promise<void> { await secureExistingSidecar(`${path}-wal`); await secureExistingSidecar(`${path}-shm`); }
 
 export class SqliteCorpusRegistry implements CorpusRegistry {
-	private constructor(private readonly database: DatabaseSync) {}
+	private constructor(
+		private readonly database: DatabaseSync,
+		private readonly mnemonics: MnemonicIdentity,
+	) {}
 
-	static async open(path: string, initialFingerprint?: IndexFingerprint): Promise<SqliteCorpusRegistry> {
+	static async open(path: string, mnemonics: MnemonicIdentity, initialFingerprint?: IndexFingerprint): Promise<SqliteCorpusRegistry> {
 		let database: DatabaseSync | undefined;
 		let file: FileHandle | undefined;
 		try {
@@ -257,7 +280,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 				database.exec("COMMIT;");
 			} catch (error) { database.exec("ROLLBACK;"); throw error; }
 			await assertFileIdentity(path, file); await secureSqliteSidecars(path); await file.close(); file = undefined;
-			return new SqliteCorpusRegistry(database);
+			return new SqliteCorpusRegistry(database, mnemonics);
 		} catch (error) {
 			const sanitized = publicError(error);
 			try { database?.close(); } catch { /* preserve opening error */ }
@@ -275,6 +298,12 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 			assertChunkCount(input.expectedChunkCount);
 			this.transaction(() => {
 				this.assertNoRunningRebuild();
+				if (this.database.prepare("SELECT 1 FROM document_versions WHERE content_hash = ? LIMIT 1").get(input.contentHash) !== undefined) {
+					throw duplicateDocument();
+				}
+				if (this.database.prepare("SELECT 1 FROM document_versions WHERE mnemonic = ? AND content_hash <> ? LIMIT 1").get(input.mnemonic, input.contentHash) !== undefined) {
+					throw mnemonicCollision();
+				}
 				const existing = this.database.prepare(`
 					SELECT d.active_version_id, v.state AS active_state
 					FROM documents AS d
@@ -378,17 +407,19 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 				cleanupId = randomUUID();
 				this.database.prepare("INSERT INTO cleanup_records (cleanup_id, kind, document_id, version_id, step, created_at, updated_at) VALUES (?, 'superseded_version', ?, ?, 'pending', ?, ?)").run(cleanupId, documentId, previous.active_version_id, now, now);
 			}
-			const ready = readReadyVersion({ ...row, state: "ready" });
+			const ready = this.readReadyVersion({ ...row, state: "ready" });
 			return cleanupId === undefined ? { ready } : { ready, cleanupId };
 		}); } catch (error) { throw publicError(error); }
 	}
 
-	async getActive(documentId: DocumentId): Promise<ReadyDocumentVersion | undefined> { try { const row = this.activeVersionRow(documentId); return row === undefined ? undefined : readReadyVersion(row); } catch (error) { throw publicError(error); } }
+	async getActive(documentId: DocumentId): Promise<ReadyDocumentVersion | undefined> { try { const row = this.activeVersionRow(documentId); return row === undefined ? undefined : this.readReadyVersion(row); } catch (error) { throw publicError(error); } }
 	async countActiveDocuments(): Promise<number> { try { return requiredNumber(this.database.prepare("SELECT COUNT(*) AS count FROM documents WHERE active_version_id IS NOT NULL").get() as SqlRow, "count"); } catch (error) { throw publicError(error); } }
-	async listActive(): Promise<readonly DocumentSummary[]> { try { return this.activeSummaries().map(readSummary); } catch (error) { throw publicError(error); } }
-	async listActiveVersionIds(): Promise<readonly VersionId[]> { try { return this.activeSummaries().map((row) => requiredString(row, "active_version_id")); } catch (error) { throw publicError(error); } }
-	async findByNormalizedName(normalizedName: string): Promise<DocumentSummary | undefined> { try { const row = this.database.prepare(`${this.activeSummarySql()} WHERE d.normalized_name = ? LIMIT 1`).get(normalizedName) as SqlRow | undefined; return row === undefined ? undefined : readSummary(row); } catch (error) { throw publicError(error); } }
-	async inspect(documentId: DocumentId): Promise<DocumentInspection | undefined> { try { const row = this.database.prepare(`SELECT d.document_id, v.mnemonic, d.display_name, d.normalized_name, d.active_version_id, v.media_type, v.actual_chunk_count AS chunk_count, v.state FROM documents AS d JOIN document_versions AS v ON v.document_id = d.document_id AND v.version_id = d.active_version_id AND v.state = 'ready' WHERE d.document_id = ? LIMIT 1`).get(documentId) as SqlRow | undefined; return row === undefined ? undefined : readInspection(row); } catch (error) { throw publicError(error); } }
+	async listActive(): Promise<readonly DocumentSummary[]> { try { return this.activeSummaries().map((row) => this.readSummary(row)); } catch (error) { throw publicError(error); } }
+	async listActiveVersionIds(): Promise<readonly VersionId[]> { try { return this.activeSummaries().map((row) => this.readSummary(row).activeVersionId); } catch (error) { throw publicError(error); } }
+	async findByNormalizedName(normalizedName: string): Promise<DocumentSummary | undefined> { try { const row = this.database.prepare(`${this.activeSummarySql()} WHERE d.normalized_name = ? LIMIT 1`).get(normalizedName) as SqlRow | undefined; return row === undefined ? undefined : this.readSummary(row); } catch (error) { throw publicError(error); } }
+	async findActiveByContentHash(contentHash: string): Promise<ReadyDocumentVersion | undefined> { try { const row = this.database.prepare(`${this.versionSql()} WHERE d.active_version_id = v.version_id AND v.state = 'ready' AND v.content_hash = ? LIMIT 1`).get(contentHash) as SqlRow | undefined; return row === undefined ? undefined : this.readReadyVersion(row); } catch (error) { throw publicError(error); } }
+	async findActiveByMnemonic(mnemonic: DocumentMnemonic): Promise<ReadyDocumentVersion | undefined> { try { const row = this.database.prepare(`${this.versionSql()} WHERE d.active_version_id = v.version_id AND v.state = 'ready' AND v.mnemonic = ? LIMIT 1`).get(mnemonic) as SqlRow | undefined; return row === undefined ? undefined : this.readReadyVersion(row); } catch (error) { throw publicError(error); } }
+	async inspect(documentId: DocumentId): Promise<DocumentInspection | undefined> { try { const row = this.database.prepare(`SELECT d.document_id, v.mnemonic, v.content_hash, d.display_name, d.normalized_name, d.active_version_id, v.media_type, v.actual_chunk_count AS chunk_count, v.state FROM documents AS d JOIN document_versions AS v ON v.document_id = d.document_id AND v.version_id = d.active_version_id AND v.state = 'ready' WHERE d.document_id = ? LIMIT 1`).get(documentId) as SqlRow | undefined; return row === undefined ? undefined : this.readInspection(row); } catch (error) { throw publicError(error); } }
 
 	async expectedChunks(versionId: VersionId): Promise<readonly ExpectedChunkIdentity[]> { try { return this.expectedFor(versionId); } catch (error) { throw publicError(error); } }
 	async getCleanup(cleanupId: string): Promise<CleanupRecord | undefined> { try { const row = this.database.prepare("SELECT cleanup_id, kind, document_id, version_id, step FROM cleanup_records WHERE cleanup_id = ?").get(cleanupId) as SqlRow | undefined; return row === undefined ? undefined : readCleanup(row); } catch (error) { throw publicError(error); } }
@@ -410,14 +441,14 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		if (versionIds.length > 12 || new Set(versionIds).size !== versionIds.length) throw registryError();
 		if (versionIds.length === 0) return [];
 		const placeholders = versionIds.map(() => "?").join(", ");
-		return this.database.prepare(`${this.activeSummarySql()} WHERE d.active_version_id IN (${placeholders}) ORDER BY d.normalized_name, d.document_id`).all(...versionIds).map((row) => readSummary(row as SqlRow));
+		return this.database.prepare(`${this.activeSummarySql()} WHERE d.active_version_id IN (${placeholders}) ORDER BY d.normalized_name, d.document_id`).all(...versionIds).map((row) => this.readSummary(row as SqlRow));
 	} catch (error) { throw publicError(error); } }
 	async counts(): Promise<RegistryCounts> { try {
 		const incomplete = requiredNumber(this.database.prepare("SELECT COUNT(*) AS count FROM document_versions WHERE state NOT IN ('ready', 'failed')").get() as SqlRow, "count");
 		const cleanup = requiredNumber(this.database.prepare("SELECT COUNT(*) AS count FROM cleanup_records").get() as SqlRow, "count");
 		return { incompleteVersionCount: incomplete, pendingCleanupCount: cleanup };
 	} catch (error) { throw publicError(error); } }
-	async listManagedActiveVersions(): Promise<readonly ReadyDocumentVersion[]> { try { return this.database.prepare(`${this.versionSql()} WHERE d.active_version_id = v.version_id AND v.state = 'ready' ORDER BY d.normalized_name, d.document_id`).all().map((row) => readReadyVersion(row as SqlRow)); } catch (error) { throw publicError(error); } }
+	async listManagedActiveVersions(): Promise<readonly ReadyDocumentVersion[]> { try { return this.database.prepare(`${this.versionSql()} WHERE d.active_version_id = v.version_id AND v.state = 'ready' ORDER BY d.normalized_name, d.document_id`).all().map((row) => this.readReadyVersion(row as SqlRow)); } catch (error) { throw publicError(error); } }
 	async listIncomplete(limit: number): Promise<readonly IncompleteVersion[]> { try {
 		if (!Number.isInteger(limit) || limit < 0) throw registryError();
 		return this.database.prepare(`${this.versionSql()} WHERE v.state NOT IN ('ready', 'failed') ORDER BY v.created_at, v.version_id LIMIT ?`).all(limit).map((row) => {
@@ -550,6 +581,29 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		});
 	} catch (error) { throw publicError(error); } }
 
+	private assertMnemonicIntegrity(row: SqlRow): void {
+		const contentHash = requiredString(row, "content_hash");
+		const mnemonic = requiredString(row, "mnemonic");
+		try {
+			if (this.mnemonics.fromContentHash(contentHash) !== mnemonic) throw mnemonicIntegrityError();
+		} catch (error) {
+			throw isStableError(error) && error.code === "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR"
+				? error
+				: mnemonicIntegrityError();
+		}
+	}
+	private readReadyVersion(row: SqlRow): ReadyDocumentVersion {
+		this.assertMnemonicIntegrity(row);
+		return readReadyVersion(row);
+	}
+	private readSummary(row: SqlRow): DocumentSummary {
+		this.assertMnemonicIntegrity(row);
+		return readSummary(row);
+	}
+	private readInspection(row: SqlRow): DocumentInspection {
+		this.assertMnemonicIntegrity(row);
+		return readInspection(row);
+	}
 	private profileFingerprint(): IndexFingerprint { const row = this.database.prepare("SELECT fingerprint_json FROM profile_fingerprint WHERE id = 1").get() as SqlRow | undefined; if (row === undefined) throw registryError(); return parseFingerprint(row.fingerprint_json as string | null); }
 	private incompleteRows(): SqlRow[] { return this.database.prepare(`
 		SELECT v.version_id, v.document_id, v.index_fingerprint, d.active_version_id
@@ -582,7 +636,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	private transaction<Value>(operation: () => Value): Value { this.database.exec("BEGIN IMMEDIATE;"); try { const value = operation(); this.database.exec("COMMIT;"); return value; } catch (error) { this.database.exec("ROLLBACK;"); throw error; } }
 	private versionSql(): string { return `SELECT v.version_id, v.document_id, v.mnemonic, d.normalized_name, d.display_name, v.content_hash, v.media_type, v.state, v.expected_chunk_count, v.actual_chunk_count, v.index_fingerprint, v.verification_completed_at FROM document_versions AS v JOIN documents AS d ON d.document_id = v.document_id`; }
 	private versionRow(versionId: VersionId): SqlRow | undefined { return this.database.prepare(`${this.versionSql()} WHERE v.version_id = ? LIMIT 1`).get(versionId) as SqlRow | undefined; }
-	private activeSummarySql(): string { return `SELECT d.document_id, v.mnemonic, d.display_name, d.normalized_name, d.active_version_id, v.media_type, v.actual_chunk_count AS chunk_count FROM documents AS d JOIN document_versions AS v ON v.document_id = d.document_id AND v.version_id = d.active_version_id AND v.state = 'ready'`; }
+	private activeSummarySql(): string { return `SELECT d.document_id, v.mnemonic, v.content_hash, d.display_name, d.normalized_name, d.active_version_id, v.media_type, v.actual_chunk_count AS chunk_count FROM documents AS d JOIN document_versions AS v ON v.document_id = d.document_id AND v.version_id = d.active_version_id AND v.state = 'ready'`; }
 	private activeSummaries(): SqlRow[] { return this.database.prepare(`${this.activeSummarySql()} ORDER BY d.normalized_name, d.document_id`).all() as SqlRow[]; }
 	private activeVersionRow(documentId: DocumentId): SqlRow | undefined { return this.database.prepare(`${this.versionSql()} WHERE d.document_id = ? AND d.active_version_id = v.version_id AND v.state = 'ready' LIMIT 1`).get(documentId) as SqlRow | undefined; }
 }

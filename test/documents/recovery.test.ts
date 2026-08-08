@@ -16,6 +16,7 @@ import {
 	expectedIdentity,
 	indexedChunk,
 	makeLayer2Container,
+	mnemonicIdentity,
 	replaceLanceChunk,
 	temporaryLayout,
 	writeFixture,
@@ -87,7 +88,7 @@ async function seedIndexedNeverActive(
 	await app.registry.createPending({
 		documentId,
 		versionId,
-		mnemonic: `mnemonic_${versionId}`,
+		mnemonic: app.mnemonics.fromContentHash(copy.contentHash),
 		normalizedName: name,
 		displayName: name,
 		contentHash: copy.contentHash,
@@ -552,7 +553,7 @@ it("fails an interrupted rebuild without touching index data or calling embeddin
 	const layout = await temporaryLayout();
 	const fingerprint = createLayer1Fingerprint();
 	await ensureCorpusProfile(layout, fingerprint);
-	const registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity, fingerprint);
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
 	const target = indexedChunk(fingerprint, "ver_target", "target", {
 		documentId: "doc_target",

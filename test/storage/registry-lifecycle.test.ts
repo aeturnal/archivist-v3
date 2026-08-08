@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -5,9 +6,11 @@ import {
 	createLayer2Fingerprint,
 } from "../../src/config/fingerprint.js";
 import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
+import { loadMnemonicIdentity } from "../../src/identity/mnemonic.js";
 import {
 	createSchema2RegistryFixture,
 	makeRegistryFixture,
+	mnemonicIdentity,
 	seedIndexedVersion,
 	seedReadyVersion,
 	stable,
@@ -26,7 +29,7 @@ it("rejects an existing schema-2 registry without modifying its schema version",
 	await createSchema2RegistryFixture(layout.registryPath, createLayer1Fingerprint());
 
 	await expect(
-		SqliteCorpusRegistry.open(layout.registryPath, createLayer2Fingerprint()),
+		SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity, createLayer2Fingerprint()),
 	).rejects.toEqual({
 		code: "ARCHIVIST_REGISTRY_SCHEMA_INCOMPATIBLE",
 		message: "The corpus registry schema is incompatible; create a fresh corpus.",
@@ -80,6 +83,75 @@ it("persists a mnemonic through pending, indexed, and ready states", async () =>
 		mnemonic: input.mnemonic,
 		state: "ready",
 	});
+});
+
+it("rejects duplicate content and mnemonic collisions, finds active versions, and rejects corrupt active mnemonics", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const mnemonics = await loadMnemonicIdentity();
+	const firstHash = createHash("sha256").update("first document").digest("hex");
+	const secondHash = createHash("sha256").update("second document").digest("hex");
+	const first = {
+		documentId: "doc_identity_first",
+		versionId: "ver_identity_first",
+		mnemonic: mnemonics.fromContentHash(firstHash),
+		normalizedName: "identity-first.md",
+		displayName: "Identity first.md",
+		contentHash: firstHash,
+		mediaType: "text/markdown" as const,
+		expectedChunkCount: 1,
+		indexFingerprint: app.fingerprint.value,
+	};
+	const second = {
+		documentId: "doc_identity_second",
+		versionId: "ver_identity_second",
+		mnemonic: mnemonics.fromContentHash(secondHash),
+		normalizedName: "identity-second.md",
+		displayName: "Identity second.md",
+		contentHash: secondHash,
+		mediaType: "text/markdown" as const,
+		expectedChunkCount: 1,
+		indexFingerprint: app.fingerprint.value,
+	};
+
+	await app.registry.createPending(first);
+	await expect(app.registry.createPending({ ...second, contentHash: first.contentHash }))
+		.rejects.toMatchObject({ code: "ARCHIVIST_DOCUMENT_DUPLICATE" });
+	await expect(app.registry.createPending({ ...second, mnemonic: first.mnemonic }))
+		.rejects.toMatchObject({ code: "ARCHIVIST_MNEMONIC_COLLISION" });
+	await app.registry.markState(first.versionId, "copied");
+	await app.registry.markState(first.versionId, "chunking");
+	await app.registry.recordExpectedChunks(first.versionId, [{
+		chunkId: "chunk_identity_first",
+		rowId: "ver_identity_first_chunk_identity_first",
+		payloadDigest: "0".repeat(64),
+	}]);
+	await app.registry.markState(first.versionId, "embedding");
+	await app.registry.markState(first.versionId, "indexed");
+	await app.registry.recordVerification(first.versionId, 1);
+	await app.registry.activateReady(first.versionId);
+
+	expect(await app.registry.findActiveByContentHash(first.contentHash))
+		.toMatchObject({ mnemonic: first.mnemonic });
+	expect(await app.registry.findActiveByMnemonic(first.mnemonic))
+		.toMatchObject({ contentHash: first.contentHash });
+
+	const database = new DatabaseSync(app.layout.registryPath);
+	try {
+		database.prepare("UPDATE document_versions SET mnemonic = ? WHERE version_id = ?")
+			.run(second.mnemonic, first.versionId);
+	} finally {
+		database.close();
+	}
+	for (const operation of [
+		() => app.registry.listActive(),
+		() => app.registry.findActiveByMnemonic(second.mnemonic),
+		() => app.registry.findActiveByContentHash(first.contentHash),
+	]) {
+		await expect(operation()).rejects.toMatchObject({
+			code: "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR",
+		});
+	}
 });
 
 it("propagates an expected identity query failure instead of treating it as malformed data", async () => {

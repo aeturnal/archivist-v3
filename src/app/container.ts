@@ -269,7 +269,7 @@ export async function createArchivistContainer(
 	let registry: SqliteCorpusRegistry | undefined;
 	let index: LanceChunkIndex | undefined;
 	try {
-		registry = await SqliteCorpusRegistry.open(layout.registryPath, profileFingerprint);
+		registry = await SqliteCorpusRegistry.open(layout.registryPath, mnemonics, profileFingerprint);
 		index = await openLanceIndex(layout.lanceDbDir, profileFingerprint);
 		const embeddings =
 			options.embeddingProvider ?? new DeferredOpenAiEmbeddingProvider(layout.piAuth);

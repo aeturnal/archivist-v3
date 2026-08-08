@@ -229,6 +229,8 @@ export interface CorpusRegistry {
 	findByNormalizedName(
 		normalizedName: string,
 	): Promise<DocumentSummary | undefined>;
+	findActiveByContentHash(contentHash: string): Promise<ReadyDocumentVersion | undefined>;
+	findActiveByMnemonic(mnemonic: DocumentMnemonic): Promise<ReadyDocumentVersion | undefined>;
 	inspect(documentId: DocumentId): Promise<DocumentInspection | undefined>;
 }
 export interface VectorIndex {

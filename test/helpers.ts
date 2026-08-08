@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -51,6 +52,8 @@ import {
 	loadMnemonicIdentity,
 	type MnemonicIdentity,
 } from "../src/identity/mnemonic.js";
+
+export const mnemonicIdentity = loadMnemonicIdentity();
 
 export async function temporaryDirectory(
 	prefix = "archivist-",
@@ -249,6 +252,7 @@ export async function tableNames(uri: string): Promise<readonly string[]> {
 
 export interface RegistryFixture {
 	readonly layout: ArchivistLayout;
+	readonly mnemonics: MnemonicIdentity;
 	readonly registry: SqliteCorpusRegistry;
 	readonly fingerprint: IndexFingerprint;
 }
@@ -418,7 +422,8 @@ export async function makeRegistryFixture(
 	fingerprint: IndexFingerprint,
 ): Promise<RegistryFixture> {
 	const layout = await temporaryLayout();
-	const registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
+	const mnemonics = await mnemonicIdentity;
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, mnemonics, fingerprint);
 	onTestFinished(() => {
 		try {
 			registry.close();
@@ -426,7 +431,7 @@ export async function makeRegistryFixture(
 			// Tests may close the fixture early to inspect SQLite directly.
 		}
 	});
-	return { layout, registry, fingerprint };
+	return { layout, mnemonics, registry, fingerprint };
 }
 
 function fixtureVersion(
@@ -440,10 +445,12 @@ function fixtureVersion(
 	return {
 		documentId: identity.documentId,
 		versionId: identity.versionId,
-		mnemonic: `mnemonic_${identity.versionId}`,
+		contentHash: createHash("sha256").update(`fixture:${identity.versionId}`).digest("hex"),
+		mnemonic: fixture.mnemonics.fromContentHash(
+			createHash("sha256").update(`fixture:${identity.versionId}`).digest("hex"),
+		),
 		normalizedName: `${identity.documentId}.md`,
 		displayName: `${identity.documentId}.md`,
-		contentHash: `hash_${identity.versionId}`,
 		mediaType: "text/markdown",
 		expectedChunkCount: 1,
 		indexFingerprint: fixture.fingerprint.value,
@@ -509,8 +516,9 @@ export async function makeLegacyLayer1Container(options: {
 }> {
 	const layout = await temporaryLayout();
 	const fingerprint = createLayer1Fingerprint();
+	const mnemonics = await mnemonicIdentity;
 	await ensureCorpusProfile(layout, fingerprint);
-	const registry = await SqliteCorpusRegistry.open(layout.registryPath, fingerprint);
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, mnemonics, fingerprint);
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
 	registry.close();
 	index.close();
@@ -537,7 +545,7 @@ export async function makeLegacyLayer1Container(options: {
 			const pending = await app.registry.createPending({
 				documentId,
 				versionId,
-				mnemonic: `mnemonic_${versionId}`,
+				mnemonic: mnemonics.fromContentHash(copy.contentHash),
 				normalizedName: name,
 				displayName: name,
 				contentHash: copy.contentHash,
@@ -608,8 +616,10 @@ export async function makeOfflineImportService(options: {
 	const base = await temporaryLayout();
 	const layout = Object.assign(base, { fingerprint: createLayer2Fingerprint() });
 	await ensureCorpusProfile(layout, layout.fingerprint);
+	const mnemonics = await mnemonicIdentity;
 	const registry = await SqliteCorpusRegistry.open(
 		layout.registryPath,
+		mnemonics,
 		layout.fingerprint,
 	);
 	const sources = new ManagedSourceStore(layout.sourcesDir);
@@ -617,7 +627,6 @@ export async function makeOfflineImportService(options: {
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
 	const health = new CorpusHealthService({ layout, registry, index });
 	const cleanup = new CleanupService({ registry, index, sources });
-	const mnemonics = await loadMnemonicIdentity();
 	const imports = new ImportService({
 		mnemonics,
 		registry,
@@ -658,13 +667,13 @@ export async function makeLayer2Container(options: {
 	const base = await temporaryLayout();
 	const layout = Object.assign(base, { fingerprint: createLayer2Fingerprint() });
 	await ensureCorpusProfile(layout, layout.fingerprint);
-	const registry = await SqliteCorpusRegistry.open(layout.registryPath, layout.fingerprint);
+	const mnemonics = await mnemonicIdentity;
+	const registry = await SqliteCorpusRegistry.open(layout.registryPath, mnemonics, layout.fingerprint);
 	const sources = new ManagedSourceStore(layout.sourcesDir);
 	const embeddings = options.embeddings ?? new DeterministicFakeEmbeddingProvider();
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
 	const health = new CorpusHealthService({ layout, registry, index });
 	const cleanup = new CleanupService({ registry, index, sources });
-	const mnemonics = await loadMnemonicIdentity();
 	const rebuildGate = new SearchRebuildGate();
 	const corpus = new CorpusAdminService({ layout, registry, index, sources, embeddings, health, cleanup, rebuildGate });
 	const recovery = new RecoveryService({ layout, registry, index, sources, cleanup });
