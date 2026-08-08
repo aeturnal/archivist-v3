@@ -209,6 +209,8 @@ describe("document summary mnemonic", () => {
 		"senso-udell-coarb-338",
 		"senso-udell-coarb-33890",
 		" senso-udell-coarb-3389",
+		"senso-udell-coarb-3389\n",
+		"senso-udell-coarb-3389\r\n",
 	])("rejects malformed public mnemonic %s", (mnemonic) => {
 		expect(
 			Value.Check(DocumentSummarySchema, { ...documentSummary, mnemonic }),

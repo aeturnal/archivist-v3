@@ -280,7 +280,7 @@ export type Result<Value, Error> =
 const DocumentIdSchema = Type.Unsafe<DocumentId>(Type.String({ minLength: 1 }));
 const VersionIdSchema = Type.Unsafe<VersionId>(Type.String({ minLength: 1 }));
 const DocumentMnemonicSchema = Type.Unsafe<DocumentMnemonic>(
-	Type.String({ pattern: "^[a-z]+-[a-z]+-[a-z]+-[0-9]{4}$" }),
+	Type.String({ pattern: "^[a-z]+-[a-z]+-[a-z]+-[0-9]{4}(?![\\s\\S])" }),
 );
 const EvidenceIdSchema = Type.Unsafe<EvidenceId>(Type.String({ minLength: 1 }));
 const QueryRunIdSchema = Type.Unsafe<QueryRunId>(Type.String({ minLength: 1 }));
