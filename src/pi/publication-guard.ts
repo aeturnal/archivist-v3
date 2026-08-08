@@ -29,10 +29,13 @@ function hasEvidenceReadCall(message: FinalizedAssistantMessage): boolean {
 	);
 }
 
-function ordinaryToolCalls(
-	message: FinalizedAssistantMessage,
-): FinalizedAssistantMessage["content"] {
-	return message.content.filter((block) => block.type === "toolCall");
+function hasOnlyPreparatoryToolCalls(message: FinalizedAssistantMessage): boolean {
+	return message.content.every(
+		(block) =>
+			block.type !== "toolCall" ||
+			block.name === "search_corpus" ||
+			block.name === "read_evidence",
+	);
 }
 
 // Pi agent-core skips error and aborted messages, and marks length-stopped tool calls failed.
@@ -86,19 +89,22 @@ export function finalizePublicationMessage(
 		return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
 	}
 
-	if (turn.hasSubmissionAttempt() && hasToolCall(message)) {
-		if (hasUnsafeToolExecutionStopReason(message)) {
-			turn.complete();
-			return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
-		}
-		if (turn.isComplete()) return replaceContentForPublication(message, []);
-		return { ...message, content: ordinaryToolCalls(message) };
+	if (turn.isComplete()) return replaceContentForPublication(message, []);
+
+	if (turn.hasSubmissionAttempt()) {
+		turn.complete();
+		return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
 	}
 
-	if (hasToolCall(message)) return message;
+	if (hasToolCall(message)) {
+		if (!turn.requiresEnforcement() || hasOnlyPreparatoryToolCalls(message)) {
+			return message;
+		}
+		turn.complete();
+		return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
+	}
 
 	if (turn.requiresEnforcement()) {
-		if (turn.isComplete()) return replaceContentForPublication(message, []);
 		turn.complete();
 		return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
 	}

@@ -120,7 +120,10 @@ it("replaces the next assistant response with the pending validated rendering on
 	turn.finalizeSubmission();
 	turn.beginSubmission();
 	turn.accept("Canonical answer. [senso-udell-coarb-3389]");
-	const message = assistant([{ type: "text", text: "Arbitrary assistant text." }]);
+	const message = assistant([
+		{ type: "text", text: "Arbitrary assistant text." },
+		{ type: "toolCall", id: "admin-1", name: "rebuild_corpus", arguments: { confirmed: true } },
+	]);
 
 	expect(finalizePublicationMessage(turn, message)).toEqual({
 		...message,
@@ -247,26 +250,38 @@ it("enforces safe failure after a no-search submission that cannot render", () =
 	expect(turn.isComplete()).toBe(true);
 });
 
-it("keeps post-failed-submission tool calls executable while removing draft prose", () => {
+it.each([
+	{
+		name: "corpus status",
+		call: { type: "toolCall" as const, id: "status-1", name: "corpus_status", arguments: {} },
+	},
+	{
+		name: "evidence read",
+		call: {
+			type: "toolCall" as const,
+			id: "read-1",
+			name: "read_evidence",
+			arguments: { queryRunId: "query-run", evidenceId: "evidence-1" },
+		},
+	},
+])("safe-fails immediately instead of executing $name after a failed submission", ({ call }) => {
 	const turn = new PublicationTurn();
 	turn.finalizeSubmission();
-	const status = {
-		type: "toolCall" as const,
-		id: "status-1",
-		name: "corpus_status",
-		arguments: {},
-	};
 	const message = assistant([
 		{ type: "thinking", thinking: "Unvalidated private reasoning." },
 		{ type: "text", text: "Draft follow-up should not be published." },
-		status,
+		call,
 	], { stopReason: "toolUse" });
 
-	expect(finalizePublicationMessage(turn, message)).toEqual({
+	const result = finalizePublicationMessage(turn, message);
+	expect(result).toEqual({
 		...message,
-		content: [status],
+		stopReason: "stop",
+		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
 	});
-	expect(turn.isComplete()).toBe(false);
+	if (result.role !== "assistant") throw new Error("Expected an assistant message.");
+	expect(result.content.filter((block) => block.type === "toolCall")).toEqual([]);
+	expect(turn.isComplete()).toBe(true);
 });
 
 it.each(["error", "aborted", "length"] as const)(
@@ -322,6 +337,12 @@ it("observes stale and schema-invalid finalized read attempts without removing t
 	expect(finalizePublicationMessage(turn, readAttempt)).toBe(readAttempt);
 	expect(turn.requiresEnforcement()).toBe(true);
 
+	const retry = assistant([
+		{ type: "toolCall", id: "search-retry", name: "search_corpus", arguments: { question: "Retry" } },
+		{ ...staleRead, id: "read-retry" },
+	]);
+	expect(finalizePublicationMessage(turn, retry)).toBe(retry);
+
 	const followUp = assistant([{ type: "text", text: "Uncited follow-up." }]);
 	expect(finalizePublicationMessage(turn, followUp)).toEqual({
 		...followUp,
@@ -332,6 +353,66 @@ it("observes stale and schema-invalid finalized read attempts without removing t
 	expect(turn.requiresEnforcement()).toBe(false);
 	const nextRequest = assistant([{ type: "text", text: "Ordinary answer." }]);
 	expect(finalizePublicationMessage(turn, nextRequest)).toBe(nextRequest);
+});
+
+it.each([
+	{
+		name: "ingest",
+		content: [{
+			type: "toolCall" as const,
+			id: "ingest-1",
+			name: "ingest_documents",
+			arguments: { paths: ["fixture.md"], confirmReplacement: false },
+		}],
+	},
+	{
+		name: "confirmed removal",
+		content: [{
+			type: "toolCall" as const,
+			id: "remove-1",
+			name: "remove_documents",
+			arguments: { mnemonics: ["senso-udell-coarb-3389"], confirmed: true },
+		}],
+	},
+	{
+		name: "mixed preparatory and built-in calls",
+		content: [
+			{ type: "toolCall" as const, id: "search-1", name: "search_corpus", arguments: { question: "Question" } },
+			{ type: "toolCall" as const, id: "bash-1", name: "bash", arguments: { command: "touch side-effect" } },
+		],
+	},
+])("removes every Pi-selectable tool call and safe-fails for post-search $name", ({ content }) => {
+	const turn = new PublicationTurn();
+	recordSearch(turn);
+	const message = assistant(content, { stopReason: "toolUse" });
+
+	const result = finalizePublicationMessage(turn, message);
+	expect(result).toEqual({
+		...message,
+		stopReason: "stop",
+		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+	});
+	if (result.role !== "assistant") throw new Error("Expected an assistant message.");
+	// Pi 0.84.1 selects calls from finalized content after message_end handlers finish.
+	expect(result.content.filter((block) => block.type === "toolCall")).toEqual([]);
+	expect(turn.isComplete()).toBe(true);
+});
+
+it("blocks later tools and output after the request completes", () => {
+	const turn = new PublicationTurn();
+	recordSearch(turn);
+	const failure = assistant([{ type: "text", text: "Unvalidated answer." }]);
+	finalizePublicationMessage(turn, failure);
+	const later = assistant([
+		{ type: "text", text: "Late output." },
+		{ type: "toolCall", id: "rebuild-late", name: "rebuild_corpus", arguments: { confirmed: true } },
+	], { stopReason: "toolUse" });
+
+	expect(finalizePublicationMessage(turn, later)).toEqual({
+		...later,
+		stopReason: "stop",
+		content: [],
+	});
 });
 
 it("passes finalized no-submission assistant output through unchanged", () => {

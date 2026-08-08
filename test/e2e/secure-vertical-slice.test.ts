@@ -83,6 +83,44 @@ it("imports, searches, rereads, and publishes a grounded answer offline", async 
 	expect(trace?.events.map((event) => event.type)).toEqual(["search_completed"]);
 });
 
+it("removes a confirmed terminal rebuild before Pi selection after a corpus search", async () => {
+	const app = await makeOfflineContainer();
+	const publicationTurn = new PublicationTurn();
+	const tools = createArchivistTools(app, new SearchTurnGate(), publicationTurn);
+	await executeTool(tools, "search_corpus", { question: "What does the corpus say?" });
+	let rebuildCalls = 0;
+	app.corpus.rebuild = async () => {
+		rebuildCalls += 1;
+		return {
+			outcome: "rebuilt" as const,
+			documentCount: 0,
+			errors: [],
+			legacyIncompleteCount: 0,
+		};
+	};
+	const requested = assistant([{
+		type: "toolCall",
+		id: "rebuild-1",
+		name: "rebuild_corpus",
+		arguments: { confirmed: true },
+	}]);
+
+	const finalized = finalizePublicationMessage(publicationTurn, requested);
+	if (finalized.role !== "assistant") throw new Error("Expected a finalized assistant message.");
+	const piSelectedCalls = finalized.content.filter((block) => block.type === "toolCall");
+	for (const call of piSelectedCalls) {
+		await executeTool(tools, call.name, call.arguments);
+	}
+
+	expect(finalized).toEqual({
+		...requested,
+		stopReason: "stop",
+		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+	});
+	expect(piSelectedCalls).toEqual([]);
+	expect(rebuildCalls).toBe(0);
+});
+
 it("publishes one validated assistant answer from two current-request searches", async () => {
 	const app = await makeOfflineContainer();
 	const firstPath = await writeFixture(
