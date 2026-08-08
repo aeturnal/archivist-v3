@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { createArchivistContainer } from "../../src/app/container.js";
@@ -87,6 +88,7 @@ it("uses only the safe rebuild preview for an unconfirmed rebuild", async () => 
 	const app = await makeLegacyLayer1Container();
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: new Proxy(app.registry, {
 			get(target, property, receiver) {
 				if (property === "listActive") {
@@ -166,6 +168,7 @@ it("reports committed removal truthfully when external cleanup fails", async () 
 	if (active === undefined) throw new Error("Expected an active document.");
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		index: app.index,
 		sources: app.sources,
@@ -228,6 +231,7 @@ it.each([
 	});
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		index,
 		sources: app.sources,
@@ -249,6 +253,46 @@ it.each([
 		state: "failed",
 		stableErrorCode: "ARCHIVIST_REBUILD_FAILED",
 	});
+});
+
+it("fails rebuild before replacing index rows when service mnemonic verification fails", async () => {
+	const app = await makeLayer2Container();
+	await app.seedActive("guide.md", "# Guide\nsource");
+	const [active] = await app.registry.listManagedActiveVersions();
+	if (active === undefined) throw new Error("Expected an active document version.");
+	const expected = await app.registry.expectedChunks(active.versionId);
+	const originalChunkCount = active.actualChunkCount;
+	const administration = new CorpusAdminService({
+		layout: app.layout,
+		mnemonics: app.mnemonics,
+		registry: new Proxy(app.registry, {
+			get(target, property, receiver) {
+				if (property === "listManagedActiveVersions") {
+					return async () => [{
+						...active,
+						mnemonic: app.mnemonics.fromContentHash(
+							createHash("sha256").update("different content").digest("hex"),
+						),
+					}];
+				}
+				return Reflect.get(target, property, receiver);
+			},
+		}),
+		index: app.index,
+		sources: app.sources,
+		embeddings: app.embeddings,
+		health: app.health,
+		cleanup: app.cleanup,
+	});
+
+	const report = await administration.rebuild({ confirmed: true });
+
+	expect(report).toMatchObject({
+		outcome: "failed",
+		errors: [{ code: "ARCHIVIST_REBUILD_FAILED" }],
+	});
+	expect((await app.index.verify(active.versionId, expected, app.layout.fingerprint)).actualChunkCount)
+		.toBe(originalChunkCount);
 });
 
 it("rebuilds an empty legacy corpus in place", async () => {
@@ -367,6 +411,7 @@ it("does not start rebuild target work or replace an oversized malformed profile
 	const replaceProfile = vi.fn();
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		index: app.index,
 		sources: app.sources,
@@ -406,6 +451,7 @@ it("preserves a missing profile when target verification fails before replacemen
 	});
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		index,
 		sources: app.sources,
@@ -462,6 +508,7 @@ it("keeps a failed rebuild blocked until a fresh confirmation restarts from mana
 	let fail = true;
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		index: (app as unknown as { readonly index: LanceChunkIndex }).index,
 		sources: {
@@ -489,6 +536,7 @@ it("keeps a failed rebuild blocked until a fresh confirmation restarts from mana
 	const operations: string[] = [];
 	const restarted = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: new Proxy(app.registry, {
 			get(target, property, receiver) {
 				const value = Reflect.get(target, property, receiver);
@@ -520,6 +568,7 @@ it("leaves legacy stores unchanged when rebuild operation creation fails", async
 	const legacy = await app.registry.readFingerprint();
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: new Proxy(app.registry, {
 			get(target, property, receiver) {
 				if (property === "beginRebuild") return async () => { throw new Error("private begin failure"); };
@@ -593,6 +642,7 @@ it.each([
 	});
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry,
 		index,
 		sources,
@@ -623,6 +673,7 @@ it("keeps import and removal behind a running confirmed rebuild", async () => {
 	const entered = new Promise<void>((resolve) => { enteredResolve = resolve; });
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		index: (app as unknown as { readonly index: LanceChunkIndex }).index,
 		sources: {
@@ -665,6 +716,7 @@ it("returns a redacted failure when a removal preview cannot read active documen
 	const app = await makeLayer2Container();
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: new Proxy(app.registry, {
 			get(target, property, receiver) {
 				if (property === "listActive") return async () => { throw new Error("private preview failure"); };
@@ -693,6 +745,7 @@ it("returns a redacted failure when a rebuild preview cannot count documents", a
 	const app = await makeLegacyLayer1Container();
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: new Proxy(app.registry, {
 			get(target, property, receiver) {
 				if (property === "rebuildPreview") return async () => { throw new Error("private preview failure"); };
@@ -721,6 +774,7 @@ it("begins a confirmed rebuild before any preview count", async () => {
 	const app = await makeLegacyLayer1Container();
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: new Proxy(app.registry, {
 			get(target, property, receiver) {
 				if (property === "rebuildPreview") return async () => { throw new Error("confirmed rebuild must not preview"); };
@@ -742,6 +796,7 @@ it("keeps the failed rebuild fence when the final fingerprint agreement check fa
 	const active = await app.seedLegacyActive("guide.md", "# Guide\ntext");
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: new Proxy(app.registry, {
 			get(target, property, receiver) {
 				if (property === "readFingerprint") return async () => { throw new Error("private agreement failure"); };
@@ -768,6 +823,7 @@ it("keeps the rebuild fence when a post-completion fingerprint differs despite s
 	const target = createLayer2Fingerprint();
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		index: new Proxy((app as unknown as { readonly index: LanceChunkIndex }).index, {
 			get(source, property, receiver) {
@@ -806,6 +862,7 @@ it("keeps the durable fence when another health integrity blocker remains after 
 	});
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		index: app.index,
 		sources: app.sources,

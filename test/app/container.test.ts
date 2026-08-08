@@ -1015,14 +1015,20 @@ it("closes the registry when a later index startup step fails", async () => {
 	close.mockRestore();
 });
 
-it("exposes the mnemonic identity shared by imports", async () => {
+it("exposes the mnemonic identity shared by imports and rebuilds", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
+	const source = await writeFixture(app.layout.home, "rebuild.md", "# Rebuild\nshared identity");
+	await app.imports.import({ paths: [source], confirmReplacement: false });
 
 	expect(app.mnemonics.fromContentHash(
 		"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
 	)).toBe("senso-udell-coarb-3389");
+	expect(await app.corpus.rebuild({ confirmed: true })).toMatchObject({
+		outcome: "rebuilt",
+		documentCount: 1,
+	});
 	await app.dispose();
 });
 

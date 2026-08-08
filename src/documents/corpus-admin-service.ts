@@ -30,9 +30,11 @@ import { chunkMarkdownAtomicV2, type ChunkDraft } from "./chunker.js";
 import type { ManagedSourceOperations } from "./import-service.js";
 import { normalizeText } from "./text.js";
 import { nonVectorChunkPayloadDigest } from "../storage/chunk-payload.js";
+import type { MnemonicIdentity } from "../identity/mnemonic.js";
 
 export interface CorpusAdminServiceDependencies {
 	readonly layout: ArchivistLayout;
+	readonly mnemonics: MnemonicIdentity;
 	readonly registry: Pick<
 		CorpusRegistry,
 		| "listActive"
@@ -195,6 +197,12 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 					await this.dependencies.sources.readFinal(version.documentId, version.versionId),
 					version.contentHash,
 				);
+				if (this.dependencies.mnemonics.fromContentHash(version.contentHash) !== version.mnemonic) {
+					throw {
+						code: "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR",
+						message: "The document mnemonic could not be verified.",
+					};
+				}
 			}
 			await this.dependencies.index.resetForConfirmedRebuild(target);
 			const verified = [] as {
@@ -205,6 +213,12 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 			for (const version of active) {
 				const bytes = await this.dependencies.sources.readFinal(version.documentId, version.versionId);
 				assertHash(bytes, version.contentHash);
+				if (this.dependencies.mnemonics.fromContentHash(version.contentHash) !== version.mnemonic) {
+					throw {
+						code: "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR",
+						message: "The document mnemonic could not be verified.",
+					};
+				}
 				const chunks = this.chunk(normalizeText(bytes).text, version.versionId);
 				if (chunks.length === 0) throw new Error("Managed source produced no chunks.");
 				const indexed = await this.embedChunks(chunks, version, target.value);

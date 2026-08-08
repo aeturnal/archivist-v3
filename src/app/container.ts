@@ -282,7 +282,17 @@ export async function createArchivistContainer(
 		});
 		const cleanup = new CleanupService({ registry, index, sources });
 		const rebuildGate = new SearchRebuildGate();
-		const corpus = new CorpusAdminService({ layout, registry, index, sources, embeddings, health, cleanup, rebuildGate });
+		const corpus = new CorpusAdminService({
+			layout,
+			mnemonics,
+			registry,
+			index,
+			sources,
+			embeddings,
+			health,
+			cleanup,
+			rebuildGate,
+		});
 		const recovery = new RecoveryService({
 			layout,
 			mnemonics,

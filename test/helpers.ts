@@ -735,7 +735,17 @@ export async function makeLayer2Container(options: {
 	const health = new CorpusHealthService({ layout, registry, index });
 	const cleanup = new CleanupService({ registry, index, sources });
 	const rebuildGate = new SearchRebuildGate();
-	const corpus = new CorpusAdminService({ layout, registry, index, sources, embeddings, health, cleanup, rebuildGate });
+	const corpus = new CorpusAdminService({
+		layout,
+		mnemonics,
+		registry,
+		index,
+		sources,
+		embeddings,
+		health,
+		cleanup,
+		rebuildGate,
+	});
 	const recovery = new RecoveryService({ layout, mnemonics, registry, index, sources, cleanup });
 	const makeImportService = (
 		overrides: Partial<ConstructorParameters<typeof ImportService>[0]> = {},
