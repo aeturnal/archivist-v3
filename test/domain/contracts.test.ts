@@ -194,6 +194,10 @@ describe("answer claim semantics", () => {
 		"run_0947c0bc-2661-4c69-8261-a7f0393faa0b",
 		"doc_internal_document",
 		"ver_internal_version",
+		"xev_abc",
+		"prefixrun_abc",
+		"xdoc_abc",
+		"xver_abc",
 	])("rejects a reserved internal identity in claim text: %s", (identity) => {
 		const answer = {
 			...groundedAnswer,
