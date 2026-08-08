@@ -12,7 +12,8 @@ import type {
 	VersionId,
 } from "../../src/domain/contracts.js";
 import type { MnemonicIdentity } from "../../src/identity/mnemonic.js";
-import { makeLayer2Container, writeFixture } from "../helpers.js";
+import { LanceChunkIndex } from "../../src/storage/lance-index.js";
+import { makeLayer2Container, replaceLanceChunk, writeFixture } from "../helpers.js";
 
 function failOnce<Target extends object>(target: Target, method: PropertyKey): Target {
 	let failed = false;
@@ -180,6 +181,176 @@ it("durably retries staged-source deletion before failing an active duplicate im
 	await expect(app.cleanup.run(records[0]!.cleanupId)).resolves.toBeUndefined();
 	await expectOldEvidenceToRemain(app, active, contents);
 });
+
+it("fails a cross-name duplicate when the winning managed source is corrupted and retains cleanup ownership", async () => {
+	const app = await makeLayer2Container();
+	const contents = "# Shared\ncorrupted winning source";
+	const first = await writeFixture(app.layout.home, "one/first.md", contents);
+	const duplicate = await writeFixture(app.layout.home, "two/duplicate.md", contents);
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	const active = (await app.registry.listActive())[0];
+	if (active === undefined) throw new Error("Expected an active document.");
+	const documentDir = join(app.layout.sourcesDir, active.documentId);
+	const [winningSourceName] = await readdir(documentDir);
+	if (winningSourceName === undefined) throw new Error("Expected a winning managed source.");
+	const corrupted = "corrupted winning managed source";
+	await writeFile(join(documentDir, winningSourceName), corrupted);
+
+	const report = await app.imports.import({
+		paths: [duplicate],
+		confirmReplacement: false,
+	});
+
+	expect(report).toEqual({
+		items: [{
+			normalizedName: "duplicate.md",
+			outcome: "failed",
+			error: {
+				code: "ARCHIVIST_IMPORT_FAILED",
+				message: "The document import could not be completed.",
+			},
+		}],
+	});
+	const [cleanupRecord] = await app.registry.listPendingCleanup(25);
+	if (cleanupRecord === undefined) throw new Error("Expected durable staged cleanup.");
+	expect(cleanupRecord).toMatchObject({ kind: "staged_source", step: "pending" });
+	expect(cleanupRecord.versionId).not.toBe(active.activeVersionId);
+	expect(await app.registry.getActiveByVersionIds([cleanupRecord.versionId])).toEqual([]);
+	expect(Buffer.from(await app.sources.readStaged(
+		cleanupRecord.documentId,
+		cleanupRecord.versionId,
+	)).toString()).toBe(contents);
+	expect(await app.registry.listActive()).toMatchObject([{
+		documentId: active.documentId,
+		activeVersionId: active.activeVersionId,
+	}]);
+	expect(Buffer.from(await app.sources.readFinal(
+		active.documentId,
+		active.activeVersionId,
+	)).toString()).toBe(corrupted);
+	await expect(app.index.verify(
+		active.activeVersionId,
+		expectedChunkIdentities(app, active.documentId, active.activeVersionId, contents),
+		app.layout.fingerprint,
+	)).resolves.toBeDefined();
+
+	await app.recovery.recover();
+
+	expect(await app.registry.listPendingCleanup(25)).toEqual([]);
+	await expect(app.sources.readStaged(
+		cleanupRecord.documentId,
+		cleanupRecord.versionId,
+	)).rejects.toThrow("Managed source does not exist.");
+	expect(await app.registry.listActive()).toMatchObject([{
+		documentId: active.documentId,
+		activeVersionId: active.activeVersionId,
+	}]);
+	expect(Buffer.from(await app.sources.readFinal(
+		active.documentId,
+		active.activeVersionId,
+	)).toString()).toBe(corrupted);
+	await expect(app.index.verify(
+		active.activeVersionId,
+		expectedChunkIdentities(app, active.documentId, active.activeVersionId, contents),
+		app.layout.fingerprint,
+	)).resolves.toBeDefined();
+});
+
+it.each(["missing", "corrupt"] as const)(
+	"fails a cross-name duplicate when the winning active index is %s and cleans only the staged copy",
+	async (damage) => {
+		const app = await makeLayer2Container();
+		const contents = `# Shared\n${damage} winning index`;
+		const first = await writeFixture(app.layout.home, "one/first.md", contents);
+		const duplicate = await writeFixture(app.layout.home, "two/duplicate.md", contents);
+		await app.imports.import({ paths: [first], confirmReplacement: false });
+		const active = (await app.registry.listActive())[0];
+		if (active === undefined) throw new Error("Expected an active document.");
+
+		if (damage === "missing") {
+			await app.index.deleteVersion(active.activeVersionId);
+		} else {
+			const [queryVector] = await app.embeddings.embed([contents]);
+			if (queryVector === undefined) throw new Error("Expected a deterministic vector.");
+			const [hit] = await app.index.search(queryVector, 12);
+			if (hit === undefined) throw new Error("Expected a winning index row.");
+			await replaceLanceChunk(
+				app.layout.lanceDbDir,
+				{ ...hit, vector: queryVector },
+				{ text: "corrupted winning index text" },
+			);
+		}
+		const index = damage === "corrupt"
+			? new Proxy(app.index, {
+					get(target, property, receiver) {
+						const value = Reflect.get(target, property, receiver);
+						if (property !== "verify" || typeof value !== "function") return value;
+						return async (...argumentsList: Parameters<typeof target.verify>) => {
+							const reopened = await LanceChunkIndex.open(app.layout.lanceDbDir);
+							try {
+								return await reopened.verify(...argumentsList);
+							} finally {
+								reopened.close();
+							}
+						};
+					},
+				})
+			: app.index;
+		const cleanup = new CleanupService({ registry: app.registry, index, sources: app.sources });
+		const report = await app.makeImportService({ index, cleanup }).import({
+			paths: [duplicate],
+			confirmReplacement: false,
+		});
+
+		expect(report).toEqual({
+			items: [{
+				normalizedName: "duplicate.md",
+				outcome: "failed",
+				error: {
+					code: "ARCHIVIST_INDEX_VERIFY_MISMATCH",
+					message: "The stored chunk IDs do not match the expected version.",
+				},
+			}],
+		});
+		const [cleanupRecord] = await app.registry.listPendingCleanup(25);
+		if (cleanupRecord === undefined) throw new Error("Expected durable staged cleanup.");
+		expect(cleanupRecord).toMatchObject({ kind: "staged_source", step: "pending" });
+		expect(cleanupRecord.versionId).not.toBe(active.activeVersionId);
+		expect(Buffer.from(await app.sources.readStaged(
+			cleanupRecord.documentId,
+			cleanupRecord.versionId,
+		)).toString()).toBe(contents);
+		expect(Buffer.from(await app.sources.readFinal(
+			active.documentId,
+			active.activeVersionId,
+		)).toString()).toBe(contents);
+		expect(await app.registry.listActive()).toMatchObject([{
+			documentId: active.documentId,
+			activeVersionId: active.activeVersionId,
+		}]);
+
+		await cleanup.run(cleanupRecord.cleanupId);
+
+		expect(await app.registry.listPendingCleanup(25)).toEqual([]);
+		await expect(app.sources.readStaged(
+			cleanupRecord.documentId,
+			cleanupRecord.versionId,
+		)).rejects.toThrow("Managed source does not exist.");
+		expect(Buffer.from(await app.sources.readFinal(
+			active.documentId,
+			active.activeVersionId,
+		)).toString()).toBe(contents);
+		expect(await app.registry.listActive()).toMatchObject([{
+			documentId: active.documentId,
+			activeVersionId: active.activeVersionId,
+		}]);
+		await expect(index.verify(
+			active.activeVersionId,
+			expectedChunkIdentities(app, active.documentId, active.activeVersionId, contents),
+			app.layout.fingerprint,
+		)).rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
+	},
+);
 
 it("fails closed with the stable public error when duplicate cleanup scheduling fails", async () => {
 	const app = await makeLayer2Container();

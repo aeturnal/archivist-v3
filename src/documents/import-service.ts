@@ -289,6 +289,7 @@ export class ImportService {
 					identity.versionId,
 				);
 				staged = false;
+				await this.verifyActive(duplicate);
 				await this.dependencies.cleanup.run(cleanupId);
 				return {
 					normalizedName: file.normalizedName,
