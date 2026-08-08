@@ -23,6 +23,12 @@ function hasToolCall(message: FinalizedAssistantMessage): boolean {
 	return message.content.some((block) => block.type === "toolCall");
 }
 
+function ordinaryToolCalls(
+	message: FinalizedAssistantMessage,
+): FinalizedAssistantMessage["content"] {
+	return message.content.filter((block) => block.type === "toolCall");
+}
+
 export function finalizePublicationMessage(
 	turn: PublicationTurn,
 	message: FinalizedMessage,
@@ -50,6 +56,14 @@ export function finalizePublicationMessage(
 		return {
 			...message,
 			content: [{ type: "text", text: SAFE_FAILURE }],
+		};
+	}
+
+	if (turn.hasSubmissionAttempt() && hasToolCall(message)) {
+		if (turn.isComplete()) return { ...message, content: [] };
+		return {
+			...message,
+			content: ordinaryToolCalls(message),
 		};
 	}
 

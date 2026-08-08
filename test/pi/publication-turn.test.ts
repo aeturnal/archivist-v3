@@ -44,10 +44,13 @@ it("permits one finalized submission and keeps completion closed until reset", (
 	const turn = new PublicationTurn();
 
 	expect(turn.requiresEnforcement()).toBe(false);
+	expect(turn.hasSubmissionAttempt()).toBe(false);
 	expect(turn.finalizeSubmission()).toBe(true);
+	expect(turn.hasSubmissionAttempt()).toBe(true);
 	expect(turn.requiresEnforcement()).toBe(true);
 	expect(turn.finalizeSubmission()).toBe(false);
 	expect(turn.beginSubmission()).toBe(true);
+	expect(turn.hasSubmissionAttempt()).toBe(true);
 	expect(turn.beginSubmission()).toBe(false);
 
 	turn.accept("Validated answer. [senso-udell-coarb-3389]");
@@ -64,6 +67,7 @@ it("permits one finalized submission and keeps completion closed until reset", (
 	turn.reset();
 	turn.reset();
 	expect(turn.pendingRendering()).toBeUndefined();
+	expect(turn.hasSubmissionAttempt()).toBe(false);
 	expect(turn.requiresEnforcement()).toBe(false);
 	expect(turn.isComplete()).toBe(false);
 	expect(turn.finalizeSubmission()).toBe(true);

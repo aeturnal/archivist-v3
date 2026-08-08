@@ -27,6 +27,10 @@ export class PublicationTurn {
 		return this.#searches.length > 0;
 	}
 
+	hasSubmissionAttempt(): boolean {
+		return this.#submissionFinalized;
+	}
+
 	finalizeSubmission(): boolean {
 		if (this.#submissionFinalized || this.#completed) return false;
 		this.#submissionFinalized = true;
@@ -41,7 +45,7 @@ export class PublicationTurn {
 	}
 
 	requiresEnforcement(): boolean {
-		return this.hasSearches() || this.#submissionFinalized;
+		return this.hasSearches() || this.hasSubmissionAttempt();
 	}
 
 	isComplete(): boolean {

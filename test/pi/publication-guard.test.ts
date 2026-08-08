@@ -150,6 +150,41 @@ it("enforces safe failure after a no-search submission that cannot render", () =
 	expect(turn.isComplete()).toBe(true);
 });
 
+it("strips text and thinking from ordinary tool-call messages after failed submission", () => {
+	const turn = new PublicationTurn();
+	turn.finalizeSubmission();
+	const status = {
+		type: "toolCall" as const,
+		id: "status-1",
+		name: "corpus_status",
+		arguments: {},
+	};
+	const message = assistant([
+		{ type: "thinking", thinking: "Unvalidated private reasoning." },
+		{ type: "text", text: "Draft follow-up should not be published." },
+		status,
+	]);
+
+	expect(finalizePublicationMessage(turn, message)).toEqual({
+		...message,
+		content: [status],
+	});
+	expect(turn.isComplete()).toBe(false);
+
+	const failedFollowUp = assistant([{ type: "text", text: "Tool-free model follow-up." }]);
+	expect(finalizePublicationMessage(turn, failedFollowUp)).toEqual({
+		...failedFollowUp,
+		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+	});
+	expect(turn.isComplete()).toBe(true);
+
+	const afterCompletion = assistant([{ type: "text", text: "Another assistant response after completion." }]);
+	expect(finalizePublicationMessage(turn, afterCompletion)).toEqual({
+		...afterCompletion,
+		content: [],
+	});
+});
+
 it("leaves ordinary no-search assistant prose unchanged", () => {
 	const turn = new PublicationTurn();
 	const message = assistant([{ type: "text", text: "Ordinary answer." }]);
@@ -162,8 +197,9 @@ it("leaves ordinary no-search assistant prose unchanged", () => {
 	})).toBe("Ordinary draft.");
 });
 
-it("leaves assistant messages with ordinary tool calls unchanged", () => {
+it("keeps assistant ordinary tool-call messages unchanged before submission attempt", () => {
 	const turn = new PublicationTurn();
+	recordSearch(turn);
 	const message = assistant([
 		{ type: "text", text: "Searching now." },
 		{ type: "toolCall", id: "search-1", name: "search_corpus", arguments: { question: "Question" } },
