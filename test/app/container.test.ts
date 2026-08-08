@@ -177,8 +177,12 @@ it("uses the rebuilt Layer 2 state without restarting a legacy container", async
 		kind: "success",
 		results: [expect.objectContaining({ text: "# Legacy\nRebuilt evidence remains searchable." })],
 	});
-	expect(imported).toEqual({
-		items: [{ normalizedName: "new.md", outcome: "imported" }],
+	expect(imported).toMatchObject({
+		items: [{
+			normalizedName: "new.md",
+			mnemonic: expect.any(String),
+			outcome: "imported",
+		}],
 	});
 	expect(health).toMatchObject({
 		index: "ready",
@@ -259,6 +263,7 @@ it("combines recovery and cleanup counts into lean recovering health", async () 
 	await app.registry.createPending({
 		documentId: "doc_incomplete_health",
 		versionId: "ver_incomplete_health",
+		mnemonic: "mnemonic_ver_incomplete_health",
 		normalizedName: "incomplete-health.md",
 		displayName: "incomplete-health.md",
 		contentHash: "private-incomplete-hash",
@@ -269,6 +274,7 @@ it("combines recovery and cleanup counts into lean recovering health", async () 
 	const cleanup = await app.registry.createPending({
 		documentId: "doc_cleanup_health",
 		versionId: "ver_cleanup_health",
+		mnemonic: "mnemonic_ver_cleanup_health",
 		normalizedName: "cleanup-health.md",
 		displayName: "cleanup-health.md",
 		contentHash: "private-cleanup-hash",
@@ -494,6 +500,7 @@ it("runs pending cleanup when the corpus profile is malformed", async () => {
 	await registry.createPending({
 		documentId: "doc_malformed_cleanup",
 		versionId: "ver_malformed_cleanup",
+		mnemonic: "mnemonic_ver_malformed_cleanup",
 		normalizedName: "malformed-cleanup.md",
 		displayName: "malformed-cleanup.md",
 		contentHash: "hash",
@@ -528,6 +535,7 @@ it("runs pending cleanup when profile and Lance fingerprints disagree", async ()
 	await registry.createPending({
 		documentId: "doc_disagreement_cleanup",
 		versionId: "ver_disagreement_cleanup",
+		mnemonic: "mnemonic_ver_disagreement_cleanup",
 		normalizedName: "disagreement-cleanup.md",
 		displayName: "disagreement-cleanup.md",
 		contentHash: "hash",
@@ -565,6 +573,7 @@ it("reports readable counts when malformed profile integrity blocks startup", as
 	await registry.createPending({
 		documentId: "doc_incomplete_count",
 		versionId: "ver_incomplete_count",
+		mnemonic: "mnemonic_ver_incomplete_count",
 		normalizedName: "incomplete-count.md",
 		displayName: "incomplete-count.md",
 		contentHash: "hash",
@@ -576,9 +585,10 @@ it("reports readable counts when malformed profile integrity blocks startup", as
 	await registry.createPending({
 		documentId: "doc_active_cleanup_count",
 		versionId: "ver_active_cleanup_count",
+		mnemonic: "mnemonic_ver_active_cleanup_count",
 		normalizedName: "active-cleanup-count.md",
 		displayName: "active-cleanup-count.md",
-		contentHash: "hash",
+		contentHash: "hash_active_cleanup_count",
 		mediaType: "text/markdown",
 		expectedChunkCount: 1,
 		indexFingerprint: fingerprint.value,
@@ -633,6 +643,7 @@ it("runs one bounded local recovery pass on startup without embedding", async ()
 	await registry.createPending({
 		documentId: "doc_startup_recovery",
 		versionId: "ver_startup_recovery",
+		mnemonic: "mnemonic_ver_startup_recovery",
 		normalizedName: "startup-recovery.md",
 		displayName: "startup-recovery.md",
 		contentHash: "hash",
@@ -979,6 +990,17 @@ it("closes the registry when a later index startup step fails", async () => {
 	expect(close).toHaveBeenCalledTimes(1);
 	open.mockRestore();
 	close.mockRestore();
+});
+
+it("exposes the mnemonic identity shared by imports", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+
+	expect(app.mnemonics.fromContentHash(
+		"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+	)).toBe("senso-udell-coarb-3389");
+	await app.dispose();
 });
 
 it("wires offline import, search, and publication services", async () => {

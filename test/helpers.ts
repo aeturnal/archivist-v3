@@ -47,6 +47,10 @@ import { nonVectorChunkPayloadDigest } from "../src/storage/chunk-payload.js";
 import { connect } from "@lancedb/lancedb";
 import { SqliteCorpusRegistry } from "../src/storage/registry.js";
 import { ProcessTraceStore } from "../src/trace/trace.js";
+import {
+	loadMnemonicIdentity,
+	type MnemonicIdentity,
+} from "../src/identity/mnemonic.js";
 
 export async function temporaryDirectory(
 	prefix = "archivist-",
@@ -301,6 +305,45 @@ export async function createSchema1RegistryFixture(
 	}
 }
 
+export async function createSchema2RegistryFixture(
+	path: string,
+	fingerprint: IndexFingerprintV1,
+): Promise<void> {
+	await createSchema1RegistryFixture(path, fingerprint);
+	const database = new DatabaseSync(path, { enableForeignKeyConstraints: true });
+	try {
+		database.exec(`
+			ALTER TABLE profile_fingerprint ADD COLUMN fingerprint_json TEXT;
+			ALTER TABLE document_versions ADD COLUMN verification_completed_at INTEGER;
+			CREATE TABLE expected_chunk_identities (
+				version_id TEXT NOT NULL REFERENCES document_versions(version_id) ON DELETE CASCADE,
+				ordinal INTEGER NOT NULL CHECK (ordinal >= 0), chunk_id TEXT NOT NULL, row_id TEXT NOT NULL,
+				payload_digest TEXT NOT NULL,
+				PRIMARY KEY (version_id, ordinal), UNIQUE (version_id, chunk_id), UNIQUE (version_id, row_id)
+			) STRICT;
+			CREATE TABLE cleanup_records (
+				cleanup_id TEXT PRIMARY KEY,
+				kind TEXT NOT NULL CHECK (kind IN ('superseded_version','removed_document','failed_version')),
+				document_id TEXT NOT NULL, version_id TEXT NOT NULL,
+				step TEXT NOT NULL CHECK (step IN ('pending','vectors_deleted','source_deleted')),
+				created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE (kind, version_id)
+			) STRICT;
+			CREATE INDEX cleanup_pending_idx ON cleanup_records(created_at, cleanup_id);
+			CREATE TABLE rebuild_operation (
+				id INTEGER PRIMARY KEY CHECK (id = 1), operation_id TEXT NOT NULL UNIQUE,
+				state TEXT NOT NULL CHECK (state IN ('running','failed')), target_fingerprint_json TEXT NOT NULL,
+				stable_error_code TEXT, updated_at INTEGER NOT NULL
+			) STRICT;
+		`);
+		database
+			.prepare("UPDATE profile_fingerprint SET fingerprint_json = ? WHERE id = 1")
+			.run(JSON.stringify(fingerprint));
+		database.prepare("UPDATE schema_meta SET version = 2 WHERE id = 1").run();
+	} finally {
+		database.close();
+	}
+}
+
 export async function createSchema1InterruptedRegistryFixture(
 	path: string,
 	fingerprint: IndexFingerprintV1,
@@ -397,6 +440,7 @@ function fixtureVersion(
 	return {
 		documentId: identity.documentId,
 		versionId: identity.versionId,
+		mnemonic: `mnemonic_${identity.versionId}`,
 		normalizedName: `${identity.documentId}.md`,
 		displayName: `${identity.documentId}.md`,
 		contentHash: `hash_${identity.versionId}`,
@@ -493,6 +537,7 @@ export async function makeLegacyLayer1Container(options: {
 			const pending = await app.registry.createPending({
 				documentId,
 				versionId,
+				mnemonic: `mnemonic_${versionId}`,
 				normalizedName: name,
 				displayName: name,
 				contentHash: copy.contentHash,
@@ -546,6 +591,7 @@ export async function makeOfflineContainer(options: {
 }
 
 export interface OfflineImportService {
+	readonly mnemonics: MnemonicIdentity;
 	readonly layout: ArchivistLayout & { readonly fingerprint: IndexFingerprint };
 	readonly registry: SqliteCorpusRegistry;
 	readonly sources: ManagedSourceStore;
@@ -571,7 +617,9 @@ export async function makeOfflineImportService(options: {
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
 	const health = new CorpusHealthService({ layout, registry, index });
 	const cleanup = new CleanupService({ registry, index, sources });
+	const mnemonics = await loadMnemonicIdentity();
 	const imports = new ImportService({
+		mnemonics,
 		registry,
 		sources,
 		embeddings,
@@ -584,10 +632,11 @@ export async function makeOfflineImportService(options: {
 		index.close();
 		registry.close();
 	});
-	return { layout, registry, sources, embeddings, index, health, cleanup, imports };
+	return { mnemonics, layout, registry, sources, embeddings, index, health, cleanup, imports };
 }
 
 export interface Layer2ImportService {
+	readonly mnemonics: MnemonicIdentity;
 	readonly layout: ArchivistLayout & { readonly fingerprint: IndexFingerprint };
 	readonly registry: SqliteCorpusRegistry;
 	readonly sources: ManagedSourceStore;
@@ -615,12 +664,14 @@ export async function makeLayer2Container(options: {
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
 	const health = new CorpusHealthService({ layout, registry, index });
 	const cleanup = new CleanupService({ registry, index, sources });
+	const mnemonics = await loadMnemonicIdentity();
 	const rebuildGate = new SearchRebuildGate();
 	const corpus = new CorpusAdminService({ layout, registry, index, sources, embeddings, health, cleanup, rebuildGate });
 	const recovery = new RecoveryService({ layout, registry, index, sources, cleanup });
 	const makeImportService = (
 		overrides: Partial<ConstructorParameters<typeof ImportService>[0]> = {},
 	): ImportService => new ImportService({
+		mnemonics,
 		registry,
 		sources,
 		embeddings,
@@ -648,6 +699,7 @@ export async function makeLayer2Container(options: {
 		registry.close();
 	});
 	return {
+		mnemonics,
 		layout,
 		registry,
 		sources,

@@ -240,6 +240,7 @@ function importsWithFailure(
 	}
 	cleanup = new CleanupService({ registry, index, sources });
 	return new ImportService({
+		mnemonics: app.mnemonics,
 		registry,
 		sources,
 		embeddings,
@@ -288,6 +289,7 @@ function importsWithCleanupFailure(
 			break;
 	}
 	return new ImportService({
+		mnemonics: app.mnemonics,
 		registry,
 		sources,
 		embeddings: app.embeddings,
@@ -330,6 +332,17 @@ it("imports a new version, skips identical content, and preserves changed active
 	).toBe("replacement_confirmation_required");
 });
 
+it("returns the deterministic mnemonic for an imported document", async () => {
+	const app = await makeOfflineImportService();
+	const firstPath = await writeFixture(app.layout.home, "mnemonic.md", "abc");
+
+	expect(
+		await app.imports.import({ paths: [firstPath], confirmReplacement: false }),
+	).toMatchObject({
+		items: [{ outcome: "imported", mnemonic: "senso-udell-coarb-3389" }],
+	});
+});
+
 it("imports a selected uppercase extension through managed staging", async () => {
 	const app = await makeOfflineImportService();
 	const original = await writeFixture(
@@ -340,8 +353,12 @@ it("imports a selected uppercase extension through managed staging", async () =>
 
 	expect(
 		await app.imports.import({ paths: [original], confirmReplacement: false }),
-	).toEqual({
-		items: [{ normalizedName: "guide.md", outcome: "imported" }],
+	).toMatchObject({
+		items: [{
+			normalizedName: "guide.md",
+			mnemonic: expect.any(String),
+			outcome: "imported",
+		}],
 	});
 });
 
@@ -355,7 +372,11 @@ it("activates the staged managed copy with exact chunk IDs, count, and fingerpri
 		confirmReplacement: false,
 	});
 	const summary = await app.registry.findByNormalizedName("guide.md");
-	expect(report.items).toEqual([{ normalizedName: "guide.md", outcome: "imported" }]);
+	expect(report.items).toMatchObject([{
+		normalizedName: "guide.md",
+		mnemonic: expect.any(String),
+		outcome: "imported",
+	}]);
 	expect(summary).toBeDefined();
 	const active = await app.registry.getActive(summary?.documentId ?? "");
 	expect(active).toMatchObject({
@@ -456,9 +477,11 @@ it("replaces confirmed changed content under the existing document identity", as
 		confirmReplacement: true,
 	});
 
-	expect(report.items).toEqual([
-		{ normalizedName: "guide.md", outcome: "imported" },
-	]);
+	expect(report.items).toMatchObject([{
+		normalizedName: "guide.md",
+		mnemonic: expect.any(String),
+		outcome: "imported",
+	}]);
 	const replaced = await app.registry.findByNormalizedName("guide.md");
 	expect(replaced).toMatchObject({ documentId: active?.documentId });
 	expect(replaced?.activeVersionId).not.toBe(active?.activeVersionId);
@@ -495,6 +518,7 @@ it("fails activation with a redacted result when raw Lance text differs from the
 	const app = await makeOfflineImportService();
 	const original = await writeFixture(app.layout.home, "corrupt.md", "# Corrupt\noriginal text");
 	const imports = new ImportService({
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		sources: app.sources,
 		embeddings: app.embeddings,
@@ -581,7 +605,11 @@ it.each([
 					message: "The document import could not be completed.",
 				},
 			},
-			{ normalizedName: "beta.md", outcome: "imported" },
+			{
+				normalizedName: "beta.md",
+				mnemonic: expect.any(String),
+				outcome: "imported",
+			},
 		]);
 		expect(await app.registry.findByNormalizedName("alpha.md")).toBeUndefined();
 		expect((await app.registry.findByNormalizedName("sibling.md"))?.activeVersionId).toBe(
@@ -733,6 +761,7 @@ it.each([
 	const app = await makeOfflineImportService();
 	const original = await writeFixture(app.layout.home, "guide.md", "# Guide\nText");
 	const imports = new ImportService({
+		mnemonics: app.mnemonics,
 		registry: app.registry,
 		sources: app.sources,
 		embeddings: {

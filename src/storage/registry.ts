@@ -35,7 +35,7 @@ import {
 	type VersionPatch,
 } from "../domain/contracts.js";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const TRANSITIONS: Record<DocumentVersionState, readonly DocumentVersionState[]> = {
 	pending: ["copied", "failed"],
 	copied: ["chunking", "failed"],
@@ -51,6 +51,12 @@ class MalformedExpectedIdentityError extends Error {}
 
 function registryError(): StableError {
 	return { code: "ARCHIVIST_REGISTRY_ERROR", message: "The corpus registry operation failed." };
+}
+function incompatibleSchema(): StableError {
+	return {
+		code: "ARCHIVIST_REGISTRY_SCHEMA_INCOMPATIBLE",
+		message: "The corpus registry schema is incompatible; create a fresh corpus.",
+	};
 }
 function invalidState(): StableError {
 	return { code: "ARCHIVIST_INVALID_DOCUMENT_STATE", message: "The document version state does not permit this operation." };
@@ -99,7 +105,7 @@ function readMediaType(row: SqlRow): "text/markdown" | "text/plain" {
 	throw registryError();
 }
 function readPendingVersion(row: SqlRow): PendingDocumentVersion {
-	return { documentId: requiredString(row, "document_id"), versionId: requiredString(row, "version_id"), normalizedName: requiredString(row, "normalized_name"), displayName: requiredString(row, "display_name"), contentHash: requiredString(row, "content_hash"), mediaType: readMediaType(row), expectedChunkCount: requiredNumber(row, "expected_chunk_count"), indexFingerprint: requiredString(row, "index_fingerprint"), state: readState(row) };
+	return { documentId: requiredString(row, "document_id"), versionId: requiredString(row, "version_id"), mnemonic: requiredString(row, "mnemonic"), normalizedName: requiredString(row, "normalized_name"), displayName: requiredString(row, "display_name"), contentHash: requiredString(row, "content_hash"), mediaType: readMediaType(row), expectedChunkCount: requiredNumber(row, "expected_chunk_count"), indexFingerprint: requiredString(row, "index_fingerprint"), state: readState(row) };
 }
 function readReadyVersion(row: SqlRow): ReadyDocumentVersion {
 	const version = readPendingVersion(row);
@@ -107,7 +113,7 @@ function readReadyVersion(row: SqlRow): ReadyDocumentVersion {
 	return { ...version, state: "ready", actualChunkCount: requiredNumber(row, "actual_chunk_count") };
 }
 function readSummary(row: SqlRow): DocumentSummary {
-	return { documentId: requiredString(row, "document_id"), displayName: requiredString(row, "display_name"), normalizedName: requiredString(row, "normalized_name"), activeVersionId: requiredString(row, "active_version_id"), mediaType: readMediaType(row), chunkCount: requiredNumber(row, "chunk_count") };
+	return { documentId: requiredString(row, "document_id"), mnemonic: requiredString(row, "mnemonic"), displayName: requiredString(row, "display_name"), normalizedName: requiredString(row, "normalized_name"), activeVersionId: requiredString(row, "active_version_id"), mediaType: readMediaType(row), chunkCount: requiredNumber(row, "chunk_count") };
 }
 function readInspection(row: SqlRow): DocumentInspection { return { ...readSummary(row), state: readState(row) }; }
 function assertChunkCount(count: number): void { if (!Number.isInteger(count) || count < 0) throw invalidChunkCount(); }
@@ -200,32 +206,54 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 			database.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
 			database.exec("BEGIN IMMEDIATE;");
 			try {
+				database.exec("CREATE TABLE IF NOT EXISTS schema_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL) STRICT;");
+				const schema = database.prepare("SELECT version FROM schema_meta WHERE id = 1").get() as SqlRow | undefined;
+				if (schema !== undefined && requiredNumber(schema, "version") !== SCHEMA_VERSION) {
+					throw incompatibleSchema();
+				}
+				if (schema === undefined && initialFingerprint === undefined) throw registryError();
 				database.exec(`
-					CREATE TABLE IF NOT EXISTS schema_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL) STRICT;
-					CREATE TABLE IF NOT EXISTS profile_fingerprint (id INTEGER PRIMARY KEY CHECK (id = 1), value TEXT NOT NULL) STRICT;
+					CREATE TABLE IF NOT EXISTS profile_fingerprint (
+						id INTEGER PRIMARY KEY CHECK (id = 1), value TEXT NOT NULL, fingerprint_json TEXT
+					) STRICT;
 					CREATE TABLE IF NOT EXISTS documents (
 						document_id TEXT PRIMARY KEY, normalized_name TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL,
 						active_version_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
 						FOREIGN KEY (document_id, active_version_id) REFERENCES document_versions(document_id, version_id)
 					) STRICT;
 					CREATE TABLE IF NOT EXISTS document_versions (
-						version_id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(document_id), content_hash TEXT NOT NULL,
+						version_id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(document_id),
+						mnemonic TEXT NOT NULL UNIQUE, content_hash TEXT NOT NULL UNIQUE,
 						media_type TEXT NOT NULL CHECK (media_type IN ('text/markdown', 'text/plain')),
 						state TEXT NOT NULL CHECK (state IN ('pending', 'copied', 'chunking', 'embedding', 'indexed', 'ready', 'failed')),
 						expected_chunk_count INTEGER NOT NULL CHECK (expected_chunk_count >= 0), actual_chunk_count INTEGER CHECK (actual_chunk_count >= 0),
 						index_fingerprint TEXT NOT NULL, stable_error_code TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-						UNIQUE (document_id, version_id)
+						verification_completed_at INTEGER, UNIQUE (document_id, version_id)
+					) STRICT;
+					CREATE TABLE IF NOT EXISTS expected_chunk_identities (
+						version_id TEXT NOT NULL REFERENCES document_versions(version_id) ON DELETE CASCADE,
+						ordinal INTEGER NOT NULL CHECK (ordinal >= 0), chunk_id TEXT NOT NULL, row_id TEXT NOT NULL,
+						payload_digest TEXT NOT NULL,
+						PRIMARY KEY (version_id, ordinal), UNIQUE (version_id, chunk_id), UNIQUE (version_id, row_id)
+					) STRICT;
+					CREATE TABLE IF NOT EXISTS cleanup_records (
+						cleanup_id TEXT PRIMARY KEY,
+						kind TEXT NOT NULL CHECK (kind IN ('superseded_version','removed_document','failed_version')),
+						document_id TEXT NOT NULL, version_id TEXT NOT NULL,
+						step TEXT NOT NULL CHECK (step IN ('pending','vectors_deleted','source_deleted')),
+						created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE (kind, version_id)
+					) STRICT;
+					CREATE INDEX IF NOT EXISTS cleanup_pending_idx ON cleanup_records(created_at, cleanup_id);
+					CREATE TABLE IF NOT EXISTS rebuild_operation (
+						id INTEGER PRIMARY KEY CHECK (id = 1), operation_id TEXT NOT NULL UNIQUE,
+						state TEXT NOT NULL CHECK (state IN ('running','failed')), target_fingerprint_json TEXT NOT NULL,
+						stable_error_code TEXT, updated_at INTEGER NOT NULL
 					) STRICT;
 				`);
-				const schema = database.prepare("SELECT version FROM schema_meta WHERE id = 1").get() as SqlRow | undefined;
 				if (schema === undefined) {
-					if (initialFingerprint === undefined) throw registryError();
-					database.prepare("INSERT INTO schema_meta (id, version) VALUES (1, 1)").run();
-					database.prepare("INSERT INTO profile_fingerprint (id, value) VALUES (1, ?)").run(initialFingerprint.value);
+					database.prepare("INSERT INTO schema_meta (id, version) VALUES (1, ?)").run(SCHEMA_VERSION);
+					database.prepare("INSERT INTO profile_fingerprint (id, value, fingerprint_json) VALUES (1, ?, ?)").run(initialFingerprint!.value, JSON.stringify(initialFingerprint));
 				}
-				const version = requiredNumber((database.prepare("SELECT version FROM schema_meta WHERE id = 1").get() as SqlRow), "version");
-				if (version === 1) SqliteCorpusRegistry.migrateV1(database);
-				else if (version !== SCHEMA_VERSION) throw registryError();
 				database.exec("COMMIT;");
 			} catch (error) { database.exec("ROLLBACK;"); throw error; }
 			await assertFileIdentity(path, file); await secureSqliteSidecars(path); await file.close(); file = undefined;
@@ -238,36 +266,6 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		}
 	}
 
-	private static migrateV1(database: DatabaseSync): void {
-		database.exec(`
-			ALTER TABLE profile_fingerprint ADD COLUMN fingerprint_json TEXT;
-			ALTER TABLE document_versions ADD COLUMN verification_completed_at INTEGER;
-			CREATE TABLE expected_chunk_identities (
-				version_id TEXT NOT NULL REFERENCES document_versions(version_id) ON DELETE CASCADE,
-				ordinal INTEGER NOT NULL CHECK (ordinal >= 0), chunk_id TEXT NOT NULL, row_id TEXT NOT NULL,
-				payload_digest TEXT NOT NULL,
-				PRIMARY KEY (version_id, ordinal), UNIQUE (version_id, chunk_id), UNIQUE (version_id, row_id)
-			) STRICT;
-			CREATE TABLE cleanup_records (
-				cleanup_id TEXT PRIMARY KEY,
-				kind TEXT NOT NULL CHECK (kind IN ('superseded_version','removed_document','failed_version')),
-				document_id TEXT NOT NULL, version_id TEXT NOT NULL,
-				step TEXT NOT NULL CHECK (step IN ('pending','vectors_deleted','source_deleted')),
-				created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE (kind, version_id)
-			) STRICT;
-			CREATE INDEX cleanup_pending_idx ON cleanup_records(created_at, cleanup_id);
-			CREATE TABLE rebuild_operation (
-				id INTEGER PRIMARY KEY CHECK (id = 1), operation_id TEXT NOT NULL UNIQUE,
-				state TEXT NOT NULL CHECK (state IN ('running','failed')), target_fingerprint_json TEXT NOT NULL,
-				stable_error_code TEXT, updated_at INTEGER NOT NULL
-			) STRICT;
-		`);
-		const profile = database.prepare("SELECT value FROM profile_fingerprint WHERE id = 1").get() as SqlRow | undefined;
-		if (profile === undefined) throw registryError();
-		const fingerprint = fingerprintForValue(requiredString(profile, "value"));
-		if (fingerprint !== undefined) database.prepare("UPDATE profile_fingerprint SET fingerprint_json = ? WHERE id = 1").run(JSON.stringify(fingerprint));
-		database.prepare("UPDATE schema_meta SET version = 2 WHERE id = 1").run();
-	}
 
 	close(): void { try { this.database.close(); } catch (error) { throw publicError(error); } }
 	async readFingerprint(): Promise<IndexFingerprint> { try { return this.profileFingerprint(); } catch (error) { throw publicError(error); } }
@@ -297,9 +295,9 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 				this.database.prepare(`INSERT INTO documents (document_id, normalized_name, display_name, active_version_id, created_at, updated_at)
 					VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(document_id) DO UPDATE SET normalized_name = excluded.normalized_name, display_name = excluded.display_name, updated_at = excluded.updated_at`)
 					.run(input.documentId, input.normalizedName, input.displayName, now, now);
-				this.database.prepare(`INSERT INTO document_versions (version_id, document_id, content_hash, media_type, state, expected_chunk_count, actual_chunk_count, index_fingerprint, stable_error_code, created_at, updated_at, verification_completed_at)
-					VALUES (?, ?, ?, ?, 'pending', ?, NULL, ?, NULL, ?, ?, NULL)`)
-					.run(input.versionId, input.documentId, input.contentHash, input.mediaType, input.expectedChunkCount, input.indexFingerprint, now, now);
+				this.database.prepare(`INSERT INTO document_versions (version_id, document_id, mnemonic, content_hash, media_type, state, expected_chunk_count, actual_chunk_count, index_fingerprint, stable_error_code, created_at, updated_at, verification_completed_at)
+					VALUES (?, ?, ?, ?, ?, 'pending', ?, NULL, ?, NULL, ?, ?, NULL)`)
+					.run(input.versionId, input.documentId, input.mnemonic, input.contentHash, input.mediaType, input.expectedChunkCount, input.indexFingerprint, now, now);
 			});
 			return { ...input, state: "pending" };
 		} catch (error) { throw publicError(error); }
@@ -390,7 +388,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	async listActive(): Promise<readonly DocumentSummary[]> { try { return this.activeSummaries().map(readSummary); } catch (error) { throw publicError(error); } }
 	async listActiveVersionIds(): Promise<readonly VersionId[]> { try { return this.activeSummaries().map((row) => requiredString(row, "active_version_id")); } catch (error) { throw publicError(error); } }
 	async findByNormalizedName(normalizedName: string): Promise<DocumentSummary | undefined> { try { const row = this.database.prepare(`${this.activeSummarySql()} WHERE d.normalized_name = ? LIMIT 1`).get(normalizedName) as SqlRow | undefined; return row === undefined ? undefined : readSummary(row); } catch (error) { throw publicError(error); } }
-	async inspect(documentId: DocumentId): Promise<DocumentInspection | undefined> { try { const row = this.database.prepare(`SELECT d.document_id, d.display_name, d.normalized_name, d.active_version_id, v.media_type, v.actual_chunk_count AS chunk_count, v.state FROM documents AS d JOIN document_versions AS v ON v.document_id = d.document_id AND v.version_id = d.active_version_id AND v.state = 'ready' WHERE d.document_id = ? LIMIT 1`).get(documentId) as SqlRow | undefined; return row === undefined ? undefined : readInspection(row); } catch (error) { throw publicError(error); } }
+	async inspect(documentId: DocumentId): Promise<DocumentInspection | undefined> { try { const row = this.database.prepare(`SELECT d.document_id, v.mnemonic, d.display_name, d.normalized_name, d.active_version_id, v.media_type, v.actual_chunk_count AS chunk_count, v.state FROM documents AS d JOIN document_versions AS v ON v.document_id = d.document_id AND v.version_id = d.active_version_id AND v.state = 'ready' WHERE d.document_id = ? LIMIT 1`).get(documentId) as SqlRow | undefined; return row === undefined ? undefined : readInspection(row); } catch (error) { throw publicError(error); } }
 
 	async expectedChunks(versionId: VersionId): Promise<readonly ExpectedChunkIdentity[]> { try { return this.expectedFor(versionId); } catch (error) { throw publicError(error); } }
 	async getCleanup(cleanupId: string): Promise<CleanupRecord | undefined> { try { const row = this.database.prepare("SELECT cleanup_id, kind, document_id, version_id, step FROM cleanup_records WHERE cleanup_id = ?").get(cleanupId) as SqlRow | undefined; return row === undefined ? undefined : readCleanup(row); } catch (error) { throw publicError(error); } }
@@ -425,7 +423,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		return this.database.prepare(`${this.versionSql()} WHERE v.state NOT IN ('ready', 'failed') ORDER BY v.created_at, v.version_id LIMIT ?`).all(limit).map((row) => {
 			const version = readPendingVersion(row as SqlRow); const fingerprint = fingerprintForValue(version.indexFingerprint);
 			const raw = row as SqlRow; const actual = raw.actual_chunk_count; const verified = raw.verification_completed_at;
-			const base = { documentId: version.documentId, versionId: version.versionId, state: version.state as IncompleteVersion["state"], contentHash: version.contentHash, verificationCompleted: typeof verified === "number" };
+			const base = { documentId: version.documentId, versionId: version.versionId, mnemonic: version.mnemonic, state: version.state as IncompleteVersion["state"], contentHash: version.contentHash, verificationCompleted: typeof verified === "number" };
 			let expected: readonly ExpectedChunkIdentity[] | undefined;
 			try {
 				expected = this.expectedFor(version.versionId);
@@ -582,9 +580,9 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	}
 	private deleteEmptyDocument(documentId: string): void { this.database.prepare("DELETE FROM documents WHERE document_id = ? AND active_version_id IS NULL AND NOT EXISTS (SELECT 1 FROM document_versions WHERE document_id = ?)").run(documentId, documentId); }
 	private transaction<Value>(operation: () => Value): Value { this.database.exec("BEGIN IMMEDIATE;"); try { const value = operation(); this.database.exec("COMMIT;"); return value; } catch (error) { this.database.exec("ROLLBACK;"); throw error; } }
-	private versionSql(): string { return `SELECT v.version_id, v.document_id, d.normalized_name, d.display_name, v.content_hash, v.media_type, v.state, v.expected_chunk_count, v.actual_chunk_count, v.index_fingerprint, v.verification_completed_at FROM document_versions AS v JOIN documents AS d ON d.document_id = v.document_id`; }
+	private versionSql(): string { return `SELECT v.version_id, v.document_id, v.mnemonic, d.normalized_name, d.display_name, v.content_hash, v.media_type, v.state, v.expected_chunk_count, v.actual_chunk_count, v.index_fingerprint, v.verification_completed_at FROM document_versions AS v JOIN documents AS d ON d.document_id = v.document_id`; }
 	private versionRow(versionId: VersionId): SqlRow | undefined { return this.database.prepare(`${this.versionSql()} WHERE v.version_id = ? LIMIT 1`).get(versionId) as SqlRow | undefined; }
-	private activeSummarySql(): string { return `SELECT d.document_id, d.display_name, d.normalized_name, d.active_version_id, v.media_type, v.actual_chunk_count AS chunk_count FROM documents AS d JOIN document_versions AS v ON v.document_id = d.document_id AND v.version_id = d.active_version_id AND v.state = 'ready'`; }
+	private activeSummarySql(): string { return `SELECT d.document_id, v.mnemonic, d.display_name, d.normalized_name, d.active_version_id, v.media_type, v.actual_chunk_count AS chunk_count FROM documents AS d JOIN document_versions AS v ON v.document_id = d.document_id AND v.version_id = d.active_version_id AND v.state = 'ready'`; }
 	private activeSummaries(): SqlRow[] { return this.database.prepare(`${this.activeSummarySql()} ORDER BY d.normalized_name, d.document_id`).all() as SqlRow[]; }
 	private activeVersionRow(documentId: DocumentId): SqlRow | undefined { return this.database.prepare(`${this.versionSql()} WHERE d.document_id = ? AND d.active_version_id = v.version_id AND v.state = 'ready' LIMIT 1`).get(documentId) as SqlRow | undefined; }
 }

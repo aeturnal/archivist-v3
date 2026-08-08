@@ -31,6 +31,10 @@ import { SqliteCorpusRegistry } from "../storage/registry.js";
 import { IsolatedCredentialStore } from "../pi/credential-store.js";
 import { readIsolatedPiSettingsSelection } from "../pi/isolated-config.js";
 import { ProcessTraceStore } from "../trace/trace.js";
+import {
+	loadMnemonicIdentity,
+	type MnemonicIdentity,
+} from "../identity/mnemonic.js";
 
 export interface ContainerOptions {
 	readonly home?: string;
@@ -57,6 +61,7 @@ export interface HealthReport {
 
 export interface ArchivistContainer {
 	readonly layout: ArchivistLayout;
+	readonly mnemonics: MnemonicIdentity;
 	readonly registry: CorpusRegistry;
 	readonly health: CorpusHealthService;
 	readonly cleanup: CleanupService;
@@ -138,6 +143,7 @@ class ComposedArchivistContainer implements ArchivistContainer {
 
 	constructor(
 		readonly layout: ArchivistLayout,
+		readonly mnemonics: MnemonicIdentity,
 		readonly registry: SqliteCorpusRegistry,
 		private readonly index: LanceChunkIndex,
 		readonly health: CorpusHealthService,
@@ -243,6 +249,7 @@ export async function createArchivistContainer(
 	const layout = await createLayout(home);
 	await loadArchivistConfig(layout);
 	const currentFingerprint = createLayer2Fingerprint();
+	const mnemonics = await loadMnemonicIdentity();
 	let profileFingerprint: IndexFingerprint | undefined;
 	let initialIntegrityError: StableError | undefined;
 	try {
@@ -285,6 +292,7 @@ export async function createArchivistContainer(
 		});
 		await recovery.recover();
 		const imports = new ImportService({
+			mnemonics,
 			registry,
 			sources,
 			embeddings,
@@ -308,6 +316,7 @@ export async function createArchivistContainer(
 		const answers = new AnswerPublicationService({ evidence, traces });
 		return new ComposedArchivistContainer(
 			layout,
+			mnemonics,
 			registry,
 			index,
 			health,

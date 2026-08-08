@@ -43,6 +43,7 @@ function versionInput(
 	return {
 		documentId: `doc_${suffix}`,
 		versionId: `ver_${suffix}`,
+		mnemonic: `mnemonic_${suffix}`,
 		normalizedName: `${suffix}.md`,
 		displayName: `${suffix}.md`,
 		contentHash: `hash_${suffix}`,
@@ -106,6 +107,7 @@ it("activates an indexed version and exposes it through active listing", async (
 	await registry.createPending({
 		documentId: "doc_a",
 		versionId: "ver_a",
+		mnemonic: "mnemonic_ver_a",
 		normalizedName: "notes.md",
 		displayName: "Notes.md",
 		contentHash: "secret",
@@ -177,7 +179,7 @@ it.skipIf(process.platform === "win32")(
 	},
 );
 
-it("persists schema version 2 and WAL with configured foreign keys", async () => {
+it("persists schema version 3, unique identities, and WAL with configured foreign keys", async () => {
 	const layout = await temporaryLayout();
 	await openRegistry(layout.registryPath, layout.fingerprint);
 	const database = new DatabaseSync(layout.registryPath);
@@ -185,7 +187,14 @@ it("persists schema version 2 and WAL with configured foreign keys", async () =>
 	try {
 		expect(
 			database.prepare("SELECT version FROM schema_meta WHERE id = 1").get(),
-		).toEqual({ version: 2 });
+		).toEqual({ version: 3 });
+		expect(
+			database
+				.prepare("PRAGMA index_list('document_versions')")
+				.all()
+				.filter((index) => index.unique === 1)
+				.map((index) => database.prepare(`PRAGMA index_info('${index.name}')`).all()[0]?.name),
+		).toEqual(expect.arrayContaining(["mnemonic", "content_hash"]));
 		expect(database.prepare("PRAGMA journal_mode").get()).toEqual({
 			journal_mode: "wal",
 		});
@@ -415,6 +424,7 @@ it("returns records only through ready active joins", async () => {
 
 	const summary = {
 		documentId: "doc_active",
+		mnemonic: "mnemonic_active",
 		displayName: "Active.md",
 		normalizedName: "active.md",
 		activeVersionId: "ver_active",
@@ -527,6 +537,7 @@ it("discards only a failed never-active version and then its empty inactive docu
 			...failed,
 			documentId: "doc_discarded_retry",
 			versionId: "ver_discarded_retry",
+			mnemonic: "mnemonic_ver_discarded_retry",
 		}),
 	).resolves.toMatchObject({ state: "pending" });
 });

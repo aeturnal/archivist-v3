@@ -28,6 +28,7 @@ const groundedAnswer = {
 } as const;
 const documentSummary = {
 	documentId: "document-1",
+	mnemonic: "senso-udell-coarb-3389",
 	displayName: "Document",
 	normalizedName: "document.md",
 	activeVersionId: "version-1",

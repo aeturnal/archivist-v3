@@ -251,54 +251,6 @@ it("renders only the safe legacy incomplete count and warning in a rebuild previ
 	expect(JSON.stringify(preview)).not.toMatch(/cleanupId|versionId|documentId|private/i);
 });
 
-it.each([
-	["active pointer", (database: DatabaseSync, versionId: string) =>
-		database.prepare("UPDATE documents SET active_version_id = ? WHERE document_id = ?")
-			.run(versionId, "doc_interrupted")],
-	["malformed fingerprint", (database: DatabaseSync, versionId: string) =>
-		database.prepare("UPDATE document_versions SET index_fingerprint = ? WHERE version_id = ?")
-			.run("private-malformed-fingerprint", versionId)],
-] as const)("renders a redacted failed preview for a schema-1 incomplete version with an ineligible %s", async (_kind, corrupt) => {
-	const layout = await temporaryLayout();
-	const fixture = await createSchema1InterruptedCorpusFixture(layout, createLayer1Fingerprint());
-	const database = new DatabaseSync(layout.registryPath, { enableForeignKeyConstraints: true });
-	try {
-		corrupt(database, fixture.versionId);
-	} finally {
-		database.close();
-	}
-	const embeddings = new CountingFakeEmbeddingProvider();
-	const app = await createArchivistContainer({
-		home: layout.home,
-		embeddingProvider: embeddings,
-	});
-	try {
-		const preview = await executeTool(createArchivistTools(app), "rebuild_corpus", { confirmed: false });
-
-		expect(preview).toEqual({
-			content: [{ type: "text", text: "Corpus rebuild failed: 0 document(s)." }],
-			details: {
-				kind: "rebuild",
-				outcome: "failed",
-				documentCount: 0,
-				legacyIncompleteCount: 0,
-				codes: ["ARCHIVIST_TOOL_FAILED"],
-			},
-		});
-		expect(preview).not.toHaveProperty("terminate");
-		expect(embeddings.calls).toBe(0);
-		expect(await app.registry.counts()).toEqual({
-			incompleteVersionCount: 1,
-			pendingCleanupCount: 0,
-		});
-		expect(JSON.stringify(preview)).not.toContain(fixture.documentId);
-		expect(JSON.stringify(preview)).not.toContain(fixture.versionId);
-		expect(JSON.stringify(preview)).not.toContain("private-malformed-fingerprint");
-	} finally {
-		await app.dispose();
-	}
-});
-
 it("renders redacted administration reports and makes confirmed failures terminal", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),

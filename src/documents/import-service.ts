@@ -12,10 +12,12 @@ import type {
 } from "./managed-source.js";
 import { normalizeText } from "./text.js";
 import { nonVectorChunkPayloadDigest } from "../storage/chunk-payload.js";
+import type { MnemonicIdentity } from "../identity/mnemonic.js";
 import type {
 	CorpusHealthServiceLike,
 	CorpusRegistry,
 	DocumentId,
+	DocumentMnemonic,
 	EmbeddingProvider,
 	ImportRequest,
 	IndexFingerprint,
@@ -30,12 +32,18 @@ const EMBEDDING_BATCH_SIZE = 32;
 export type ImportItem =
 	| {
 			readonly normalizedName: string;
+			readonly mnemonic: DocumentMnemonic;
 			readonly outcome: "imported";
 			readonly cleanupPending?: true;
 	  }
 	| {
 			readonly normalizedName: string;
-			readonly outcome: "skipped" | "replacement_confirmation_required";
+			readonly mnemonic: DocumentMnemonic;
+			readonly outcome: "skipped";
+	  }
+	| {
+			readonly normalizedName: string;
+			readonly outcome: "replacement_confirmation_required";
 	  }
 	| {
 			readonly normalizedName: string;
@@ -57,6 +65,7 @@ export interface ManagedSourceOperations {
 }
 
 export interface ImportServiceDependencies {
+	readonly mnemonics: MnemonicIdentity;
 	readonly registry: CorpusRegistry;
 	readonly sources: ManagedSourceOperations;
 	readonly embeddings: EmbeddingProvider;
@@ -203,7 +212,7 @@ export class ImportService {
 	): Promise<ImportItem> {
 		let identity: OpaqueIdentity | undefined;
 		let staged = false;
-		let pending: OpaqueIdentity | undefined;
+		let pending: (OpaqueIdentity & { readonly mnemonic: DocumentMnemonic }) | undefined;
 		let activated = false;
 
 		try {
@@ -224,7 +233,11 @@ export class ImportService {
 			if (decision.outcome === "skip") {
 				if (active === undefined) throw new ImportServiceError(importFailure());
 				await this.verifyActive(active);
-				return { normalizedName: file.normalizedName, outcome: "skipped" };
+				return {
+					normalizedName: file.normalizedName,
+					mnemonic: active.mnemonic,
+					outcome: "skipped",
+				};
 			}
 
 			identity = opaqueIdentity(summary?.documentId);
@@ -235,8 +248,10 @@ export class ImportService {
 				mediaType: file.mediaType,
 			});
 			staged = true;
+			const mnemonic = this.dependencies.mnemonics.fromContentHash(copy.contentHash);
 			const created = await this.dependencies.registry.createPending({
 				...identity,
+				mnemonic,
 				normalizedName: summary?.normalizedName ?? file.normalizedName,
 				displayName: summary?.displayName ?? file.displayName,
 				contentHash: copy.contentHash,
@@ -295,16 +310,26 @@ export class ImportService {
 				} catch {
 					return {
 						normalizedName: file.normalizedName,
+						mnemonic: created.mnemonic,
 						outcome: "imported",
 						cleanupPending: true,
 					};
 				}
 			}
-			return { normalizedName: file.normalizedName, outcome: "imported" };
+			return {
+				normalizedName: file.normalizedName,
+				mnemonic: created.mnemonic,
+				outcome: "imported",
+			};
 		} catch (error) {
 			const failure = publicFailure(error);
-			if (activated) {
-				return { normalizedName: file.normalizedName, outcome: "imported", cleanupPending: true };
+			if (activated && pending !== undefined) {
+				return {
+					normalizedName: file.normalizedName,
+					mnemonic: pending.mnemonic,
+					outcome: "imported",
+					cleanupPending: true,
+				};
 			}
 			if (pending !== undefined) {
 				await this.failAndClean(pending, failure);

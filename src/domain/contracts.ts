@@ -44,6 +44,7 @@ export type DocumentVersionState =
 export interface NewDocumentVersion {
 	documentId: DocumentId;
 	versionId: VersionId;
+	mnemonic: DocumentMnemonic;
 	normalizedName: string;
 	displayName: string;
 	contentHash: string;
@@ -86,6 +87,7 @@ export interface CleanupRecord {
 export interface IncompleteVersion {
 	readonly documentId: DocumentId;
 	readonly versionId: VersionId;
+	readonly mnemonic: DocumentMnemonic;
 	readonly state: Exclude<DocumentVersionState, "ready" | "failed">;
 	readonly contentHash: string;
 	readonly fingerprint?: IndexFingerprint;
@@ -277,6 +279,9 @@ export type Result<Value, Error> =
 
 const DocumentIdSchema = Type.Unsafe<DocumentId>(Type.String({ minLength: 1 }));
 const VersionIdSchema = Type.Unsafe<VersionId>(Type.String({ minLength: 1 }));
+const DocumentMnemonicSchema = Type.Unsafe<DocumentMnemonic>(
+	Type.String({ minLength: 1 }),
+);
 const EvidenceIdSchema = Type.Unsafe<EvidenceId>(Type.String({ minLength: 1 }));
 const QueryRunIdSchema = Type.Unsafe<QueryRunId>(Type.String({ minLength: 1 }));
 
@@ -389,6 +394,7 @@ export type ImportRequest = Static<typeof ImportRequestSchema>;
 export const DocumentSummarySchema = Type.Object(
 	{
 		documentId: DocumentIdSchema,
+		mnemonic: DocumentMnemonicSchema,
 		displayName: Type.String({ minLength: 1 }),
 		normalizedName: Type.String({ minLength: 1 }),
 		activeVersionId: VersionIdSchema,

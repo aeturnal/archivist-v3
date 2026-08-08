@@ -34,6 +34,7 @@ async function seedLegacyNeverActive(
 	await app.registry.createPending({
 		documentId: copy.documentId,
 		versionId: copy.versionId,
+		mnemonic: `mnemonic_${copy.versionId}`,
 		normalizedName: "interrupted.md",
 		displayName: "interrupted.md",
 		contentHash: copy.contentHash,
@@ -109,92 +110,7 @@ it("uses only the safe rebuild preview for an unconfirmed rebuild", async () => 
 	});
 });
 
-it("discloses and consumes a never-active legacy attempt before resetting the index", async () => {
-	const app = await makeLegacyLayer1Container();
-	const legacy = await seedLegacyNeverActive(app);
-	const resetForConfirmedRebuild = app.index.resetForConfirmedRebuild.bind(app.index);
-	const reset = vi.spyOn(app.index, "resetForConfirmedRebuild").mockImplementation(async (fingerprint) => {
-		expect(await app.sources.exists(legacy.documentId, legacy.versionId)).toBe(false);
-		return resetForConfirmedRebuild(fingerprint);
-	});
 
-	const preview = await app.corpus.rebuild({ confirmed: false });
-	expect(preview).toEqual({
-		outcome: "confirmation_required",
-		documentCount: 0,
-		errors: [],
-		legacyIncompleteCount: 1,
-		legacyIncompleteWarning: true,
-	});
-	expect(JSON.stringify(preview)).not.toMatch(new RegExp(`${legacy.documentId}|${legacy.versionId}|interrupted\\.md`));
-
-	expect(await app.corpus.rebuild({ confirmed: true })).toEqual({
-		outcome: "rebuilt",
-		documentCount: 0,
-		errors: [],
-		legacyIncompleteCount: 1,
-	});
-	expect(reset).toHaveBeenCalledTimes(1);
-	expect(await app.sources.exists(legacy.documentId, legacy.versionId)).toBe(false);
-	expect(await app.registry.counts()).toEqual({
-		incompleteVersionCount: 0,
-		pendingCleanupCount: 0,
-	});
-	reset.mockRestore();
-});
-
-it("fails before index reset, retains legacy cleanup, and retries it at restart", async () => {
-	const app = await makeLegacyLayer1Container();
-	await seedLegacyNeverActive(app);
-	const reset = vi.spyOn(app.index, "resetForConfirmedRebuild");
-	const corpus = new CorpusAdminService({
-		layout: app.layout,
-		registry: app.registry,
-		index: app.index,
-		sources: app.sources,
-		embeddings: new DeterministicFakeEmbeddingProvider(),
-		health: app.health,
-		cleanup: {
-			async run() { throw new Error("injected cleanup failure"); },
-			async runPending(limit) { return app.cleanup.runPending(limit); },
-		},
-	});
-
-	expect(await corpus.rebuild({ confirmed: true })).toEqual({
-		outcome: "failed",
-		documentCount: 0,
-		errors: [{
-			code: "ARCHIVIST_REBUILD_FAILED",
-			message: "The corpus rebuild failed.",
-		}],
-		legacyIncompleteCount: 1,
-	});
-	expect(reset).not.toHaveBeenCalled();
-	expect(await app.registry.readRebuildOperation()).toMatchObject({
-		state: "failed",
-		stableErrorCode: "ARCHIVIST_REBUILD_FAILED",
-	});
-	expect((await app.registry.counts()).pendingCleanupCount).toBe(1);
-	reset.mockRestore();
-	const home = app.layout.home;
-	await app.dispose();
-	const restarted = await createArchivistContainer({
-		home,
-		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
-	});
-	try {
-		expect(await restarted.registry.readRebuildOperation()).toMatchObject({
-			state: "failed",
-			stableErrorCode: "ARCHIVIST_REBUILD_FAILED",
-		});
-		expect(await restarted.registry.counts()).toEqual({
-			incompleteVersionCount: 0,
-			pendingCleanupCount: 0,
-		});
-	} finally {
-		await restarted.dispose();
-	}
-});
 
 it("inactivates removal before idempotent source and vector cleanup", async () => {
 	const app = await makeLayer2Container();
@@ -221,6 +137,7 @@ it("returns a redacted failure when a pending replacement races confirmed remova
 	await app.registry.createPending({
 		documentId: active.documentId,
 		versionId: "ver_admin_race_pending",
+		mnemonic: "mnemonic_ver_admin_race_pending",
 		normalizedName: active.normalizedName,
 		displayName: active.displayName,
 		contentHash: "hash_admin_race_pending",

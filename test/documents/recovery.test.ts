@@ -87,6 +87,7 @@ async function seedIndexedNeverActive(
 	await app.registry.createPending({
 		documentId,
 		versionId,
+		mnemonic: `mnemonic_${versionId}`,
 		normalizedName: name,
 		displayName: name,
 		contentHash: copy.contentHash,
@@ -134,9 +135,10 @@ it("processes at most 25 incomplete versions and makes no embedding call", async
 		await app.registry.createPending({
 			documentId: `doc_incomplete_${index}`,
 			versionId,
+			mnemonic: `mnemonic_${versionId}`,
 			normalizedName: `incomplete-${index}.md`,
 			displayName: `incomplete-${index}.md`,
-			contentHash: "hash",
+			contentHash: `hash_${versionId}`,
 			mediaType: "text/markdown",
 			expectedChunkCount: 0,
 			indexFingerprint: app.layout.fingerprint.value,
@@ -158,9 +160,10 @@ it("fails a malformed incomplete fingerprint and continues later records", async
 		await app.registry.createPending({
 			documentId: `doc_${versionId}`,
 			versionId,
+			mnemonic: `mnemonic_${versionId}`,
 			normalizedName: `${versionId}.md`,
 			displayName: `${versionId}.md`,
-			contentHash: "hash",
+			contentHash: `hash_${versionId}`,
 			mediaType: "text/markdown",
 			expectedChunkCount: 0,
 			indexFingerprint: app.layout.fingerprint.value,
@@ -442,9 +445,10 @@ it("processes no more than 25 cleanup records independently", async () => {
 		await app.registry.createPending({
 			documentId: `doc_cleanup_${index}`,
 			versionId,
+			mnemonic: `mnemonic_${versionId}`,
 			normalizedName: `cleanup-${index}.md`,
 			displayName: `cleanup-${index}.md`,
-			contentHash: "hash",
+			contentHash: `hash_${versionId}`,
 			mediaType: "text/markdown",
 			expectedChunkCount: 0,
 			indexFingerprint: app.layout.fingerprint.value,
@@ -499,9 +503,10 @@ it("persists each cleanup boundary and resumes after a source failure", async ()
 	await app.registry.createPending({
 		documentId: "doc_cleanup_resume",
 		versionId,
+		mnemonic: `mnemonic_${versionId}`,
 		normalizedName: "cleanup-resume.md",
 		displayName: "cleanup-resume.md",
-		contentHash: "hash",
+		contentHash: `hash_${versionId}`,
 		mediaType: "text/markdown",
 		expectedChunkCount: 0,
 		indexFingerprint: app.layout.fingerprint.value,
@@ -541,97 +546,7 @@ it("persists each cleanup boundary and resumes after a source failure", async ()
 	expect(await app.registry.getCleanup(cleanupId)).toBeUndefined();
 });
 
-it("keeps a real schema-1 incomplete attempt blocked without scheduling cleanup at startup", async () => {
-	const layout = await temporaryLayout();
-	const legacy = createLayer1Fingerprint();
-	const fixture = await createSchema1InterruptedCorpusFixture(layout, legacy);
-	const app = await createArchivistContainer({
-		home: layout.home,
-		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
-	});
-	try {
-		expect(await app.health.status()).toEqual({
-			health: "blocked",
-			incompleteVersionCount: 1,
-			pendingCleanupCount: 0,
-			codes: ["ARCHIVIST_REBUILD_REQUIRED"],
-		});
-		expect(Buffer.from(await new ManagedSourceStore(layout.sourcesDir).readStaged(
-			fixture.documentId,
-			fixture.versionId,
-		)).toString()).toBe(fixture.contents);
-	} finally {
-		await app.dispose();
-	}
-	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
-	const expected = expectedIdentity(indexedChunk(legacy, fixture.versionId, "interrupted", {
-		documentId: fixture.documentId,
-		text: fixture.contents,
-		contentHash: createHash("sha256").update(fixture.contents).digest("hex"),
-	}));
-	try {
-		await expect(index.verify(fixture.versionId, [expected], legacy)).resolves.toMatchObject({
-			actualChunkCount: 1,
-		});
-	} finally {
-		index.close();
-	}
-});
 
-it("on restart finishes only cleanup authorized by an interrupted legacy rebuild", async () => {
-	const layout = await temporaryLayout();
-	const legacy = createLayer1Fingerprint();
-	const fixture = await createSchema1InterruptedCorpusFixture(layout, legacy);
-	const registry = await SqliteCorpusRegistry.open(layout.registryPath, legacy);
-	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
-	const operation = await registry.beginRebuild(createLayer2Fingerprint());
-	expect(operation.cleanupIds).toHaveLength(1);
-	registry.close();
-	index.close();
-
-	const app = await createArchivistContainer({
-		home: layout.home,
-		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
-	});
-	try {
-		expect(await app.registry.readRebuildOperation()).toMatchObject({
-			operationId: operation.operationId,
-			state: "failed",
-			stableErrorCode: "ARCHIVIST_REBUILD_INTERRUPTED",
-		});
-		expect(await app.registry.counts()).toEqual({
-			incompleteVersionCount: 0,
-			pendingCleanupCount: 0,
-		});
-		expect(await app.health.status()).toEqual({
-			health: "blocked",
-			incompleteVersionCount: 0,
-			pendingCleanupCount: 0,
-			codes: ["ARCHIVIST_REBUILD_REQUIRED", "ARCHIVIST_REBUILD_INTERRUPTED"],
-		});
-		expect((await app.search.search("interrupted residue")).kind).toBe("retrieval_error");
-		expect(await app.corpus.rebuild({ confirmed: false })).toMatchObject({
-			outcome: "confirmation_required",
-			legacyIncompleteCount: 0,
-		});
-	} finally {
-		await app.dispose();
-	}
-	const sources = new ManagedSourceStore(layout.sourcesDir);
-	expect(await sources.exists(fixture.documentId, fixture.versionId)).toBe(false);
-	const restartedIndex = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
-	const restartedExpected = expectedIdentity(indexedChunk(legacy, fixture.versionId, "interrupted", {
-		documentId: fixture.documentId,
-		text: fixture.contents,
-		contentHash: createHash("sha256").update(fixture.contents).digest("hex"),
-	}));
-	try {
-		expect(await restartedIndex.readFingerprint()).toEqual(legacy);
-		await expect(restartedIndex.verify(fixture.versionId, [restartedExpected], legacy)).rejects.toBeDefined();
-	} finally {
-		restartedIndex.close();
-	}
-});
 
 it("fails an interrupted rebuild without touching index data or calling embeddings", async () => {
 	const layout = await temporaryLayout();
