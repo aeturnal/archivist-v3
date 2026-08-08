@@ -188,25 +188,32 @@ it("strips displayable error metadata from a safe-failure replacement", () => {
 	expect(result).not.toHaveProperty("errorMessage");
 });
 
-it("replaces a failed late submission with safe failure instead of an executable call", () => {
-	const turn = new PublicationTurn();
-	turn.finalizeSubmission();
-	turn.complete();
-	const message = assistant(
-		[{ type: "toolCall", id: "submit-late", name: "submit_grounded_answer", arguments: {} }],
-		{ stopReason: "aborted", errorMessage: "Provider aborted while saving tool call." },
-	);
+it.each(["error", "aborted", "length"] as const)(
+	"normalizes repeated submissions on completed turns as empty output (%s)",
+	(stopReason) => {
+		const turn = new PublicationTurn();
+		turn.finalizeSubmission();
+		turn.complete();
+		const message = assistant(
+			[{ type: "toolCall", id: "submit-late", name: "submit_grounded_answer", arguments: {} }],
+			{ stopReason, errorMessage: "Provider aborted while saving tool call." },
+		);
 
-	const result = finalizePublicationMessage(turn, message);
-	const { errorMessage: _errorMessage, ...messageWithoutError } = message;
-	expect(result).toEqual({
-		...messageWithoutError,
-		stopReason: "stop",
-		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
-	});
-	expect(result).not.toHaveProperty("errorMessage");
-	expect(turn.isComplete()).toBe(true);
-});
+		const result = finalizePublicationMessage(turn, message);
+		const { errorMessage: _errorMessage, ...messageWithoutError } = message;
+		expect(result).toEqual({
+			...messageWithoutError,
+			stopReason: "stop",
+			content: [],
+		});
+		expect(result).not.toHaveProperty("errorMessage");
+		if (result.role !== "assistant") {
+			throw new Error("Expected an assistant message.");
+		}
+		expect(result.content).toHaveLength(0);
+		expect(turn.isComplete()).toBe(true);
+	},
+);
 
 it("replaces unsubmitted prose after a search with the safe failure", () => {
 	const turn = new PublicationTurn();
