@@ -1055,7 +1055,7 @@ it("wires offline import, search, and publication services", async () => {
 	const result = search.results[0];
 	if (result === undefined) throw new Error("Expected imported evidence.");
 	const answer = await app.answers.submit({
-		queryRunId: search.queryRunId,
+		searches: [search],
 		answer: {
 			status: "grounded",
 			sections: [

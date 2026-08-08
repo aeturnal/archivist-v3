@@ -1,13 +1,15 @@
-import type { Citation } from "../domain/contracts.js";
+import type { Citation, DocumentMnemonic } from "../domain/contracts.js";
 import type { ValidatedAnswer } from "./citations.js";
 
 export interface CitationEvidence {
+	readonly mnemonic: DocumentMnemonic;
 	readonly text: string;
 	readonly displayName: string;
 	readonly lineStart: number;
 }
 
 export interface ResolvedCitation {
+	readonly mnemonic: DocumentMnemonic;
 	readonly displayName: string;
 	readonly lineStart: number;
 	readonly lineEnd: number;
@@ -49,6 +51,7 @@ export function resolveCitation(
 
 	const lineStarts = findLineStarts(evidence.text);
 	return {
+		mnemonic: evidence.mnemonic,
 		displayName: evidence.displayName,
 		lineStart: evidence.lineStart + lineNumberAt(lineStarts, match.offset) - 1,
 		lineEnd:

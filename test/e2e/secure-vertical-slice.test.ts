@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { makeOfflineContainer, writeFixture } from "../helpers.js";
 
-it("imports, searches, rereads, publishes, and traces a grounded answer offline", async () => {
+it("imports, searches, rereads, and publishes a grounded answer offline", async () => {
 	const app = await makeOfflineContainer();
 	const source = await writeFixture(
 		app.layout.home,
@@ -29,7 +29,7 @@ it("imports, searches, rereads, publishes, and traces a grounded answer offline"
 	expect(evidence.text).toContain("Archivist requires exact evidence.");
 
 	const published = await app.answers.submit({
-		queryRunId: search.queryRunId,
+		searches: [search],
 		answer: {
 			status: "grounded",
 			limitations: [],
@@ -49,11 +49,6 @@ it("imports, searches, rereads, publishes, and traces a grounded answer offline"
 	expect(published.status).toBe("grounded");
 	expect(published.rendered).toContain("Source: handbook.md, lines 1-2");
 	const trace = app.traces.get(search.queryRunId);
-	expect(trace?.status).toBe("grounded");
-	expect(trace?.events.map((event) => event.type)).toEqual(expect.arrayContaining([
-		"search_completed",
-		"answer_submitted",
-		"answer_validated",
-		"final_status",
-	]));
+	expect(trace?.status).toBeUndefined();
+	expect(trace?.events.map((event) => event.type)).toEqual(["search_completed"]);
 });

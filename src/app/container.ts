@@ -324,7 +324,7 @@ export async function createArchivistContainer(
 			fingerprint: currentFingerprint,
 			rebuildGate,
 		});
-		const answers = new AnswerPublicationService({ evidence, traces });
+		const answers = new AnswerPublicationService({ evidence });
 		return new ComposedArchivistContainer(
 			layout,
 			mnemonics,

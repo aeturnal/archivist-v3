@@ -34,7 +34,7 @@ export interface SearchServiceDependencies {
 
 export interface SearchResult {
 	readonly evidenceId: EvidenceId;
-	readonly mnemonic?: DocumentSummary["mnemonic"];
+	readonly mnemonic: DocumentSummary["mnemonic"];
 	readonly text: string;
 	readonly displayName: string;
 	readonly heading: string;

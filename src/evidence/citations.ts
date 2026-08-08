@@ -19,7 +19,7 @@ import {
 export type { CitationEvidence, ResolvedCitation } from "./render.js";
 
 export interface CitationValidationRun {
-	readonly search: SearchResponse;
+	readonly searches: readonly SearchResponse[];
 	readonly evidence: ReadonlyMap<EvidenceId, CitationEvidence>;
 }
 
@@ -47,27 +47,26 @@ function hasEvidenceFromSuccessfulSearch(
 	citation: Citation,
 	run: CitationValidationRun,
 ): CitationEvidence | undefined {
-	if (run.search.kind !== "success") return undefined;
-	const searched = run.search.results.find(
-		(result) => result.evidenceId === citation.evidenceId,
-	);
 	const evidence = run.evidence.get(citation.evidenceId);
-	if (
-		searched === undefined ||
-		evidence === undefined ||
-		searched.text !== evidence.text ||
-		searched.displayName !== evidence.displayName
-	) {
-		return undefined;
-	}
-	return evidence;
+	if (evidence === undefined) return undefined;
+	const searched = run.searches
+		.filter((search) => search.kind === "success")
+		.flatMap((search) => search.results)
+		.find((result) =>
+			result.evidenceId === citation.evidenceId &&
+			result.text === evidence.text &&
+			result.displayName === evidence.displayName &&
+			result.mnemonic === evidence.mnemonic
+		);
+	return searched === undefined ? undefined : evidence;
 }
 
 function validateSearchState(
 	answer: GroundedAnswer,
 	run: CitationValidationRun,
 ): Result<undefined, StableError> {
-	if (run.search.kind === "retrieval_error") {
+	const successes = run.searches.filter((search) => search.kind === "success");
+	if (successes.length === 0) {
 		if (answer.status === "retrieval_error") return { ok: true, value: undefined };
 		return invalid(
 			answer.status === "no_evidence"
@@ -83,7 +82,10 @@ function validateSearchState(
 			"A retrieval-error answer requires a failed search.",
 		);
 	}
-	if (answer.status === "no_evidence" && run.search.results.length > 0) {
+	if (
+		answer.status === "no_evidence" &&
+		successes.some((search) => search.results.length > 0)
+	) {
 		return invalid(
 			"ARCHIVIST_CITATION_NO_EVIDENCE_EMPTY_REQUIRED",
 			"A no-evidence answer requires an empty successful search.",
