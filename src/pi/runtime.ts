@@ -461,7 +461,10 @@ class ArchivistCoordinator {
 		this.session = session;
 		installPromptGuard(session, this.credentials, this.settingsManager);
 		this.unsubscribe = session.subscribe((event) => {
-			if (isUserMessage(event)) this.searchGate.reset();
+			if (isUserMessage(event)) {
+				this.searchGate.reset();
+				this.publicationTurn.reset();
+			}
 		});
 	}
 

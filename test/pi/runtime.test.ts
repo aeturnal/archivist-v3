@@ -20,6 +20,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ArchivistContainer } from "../../src/app/container.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import { IsolatedCredentialStore } from "../../src/pi/credential-store.js";
+import { PublicationTurn } from "../../src/pi/publication-turn.js";
 import {
 	createArchivistRuntime,
 	runArchivistSession,
@@ -1485,7 +1486,7 @@ it("accepts searched assistant prose without a synthetic follow-up", async () =>
 	expect(fixture.session.followUps).toEqual([]);
 });
 
-it("resets the shared three-search gate for new questions and replacement sessions", async () => {
+it("resets search and publication state for consecutive questions and replacement sessions", async () => {
 	const app = await appWithCredential();
 	const fixture = fakeRuntimeFixture();
 	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;
@@ -1498,9 +1499,13 @@ it("resets the shared three-search gate for new questions and replacement sessio
 
 	const replacement = new FakeSession();
 	let productionTools: ToolDefinition[] | undefined;
+	let publicationTurn: PublicationTurn | undefined;
 	const sessions = [fixture.session, replacement];
 	vi.mocked(createAgentSessionFromServices).mockImplementation(async (options) => {
 		productionTools = options.customTools;
+		publicationTurn = (options.services as AgentSessionServices & {
+			publicationTurn: PublicationTurn;
+		}).publicationTurn;
 		const session = sessions.shift();
 		if (session === undefined) throw new Error("Unexpected session creation.");
 		return { session: session as unknown as AgentSession, extensionsResult: {} as never };
@@ -1533,8 +1538,15 @@ it("resets the shared three-search gate for new questions and replacement sessio
 		code: "ARCHIVIST_SEARCH_LIMIT",
 	});
 	expect(search).toHaveBeenCalledTimes(3);
+	if (publicationTurn === undefined) throw new Error("Expected runtime publication turn.");
+	expect(publicationTurn.searches()).toHaveLength(3);
+	publicationTurn.accept("First request pending rendering.");
+	expect(publicationTurn.pendingRendering()).toBe("First request pending rendering.");
 
 	fixture.session.emit(userMessageEvent("next question"));
+
+	expect(publicationTurn.searches()).toEqual([]);
+	expect(publicationTurn.pendingRendering()).toBeUndefined();
 	const nextQuestion = await executeTool(productionTools, "search_corpus", {
 		question: "next question search",
 	});
