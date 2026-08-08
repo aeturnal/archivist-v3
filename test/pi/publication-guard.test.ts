@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
 import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionAPI,
+	MarkdownTransformContext,
+	MarkdownTransformer,
+} from "@earendil-works/pi-coding-agent";
 import type { SearchResponse } from "../../src/retrieval/search-service.js";
 import {
 	createPublicationGuard,
@@ -105,6 +109,38 @@ it("leaves assistant messages with ordinary tool calls unchanged", () => {
 	expect(finalizePublicationMessage(turn, message)).toBe(message);
 });
 
+it("suppresses post-search streaming assistant markdown at the renderer boundary", () => {
+	const turn = new PublicationTurn();
+	const handlers = new Map<string, Array<(event: never, context: never) => unknown>>();
+	let markdownTransformer: MarkdownTransformer | undefined;
+	const guard = createPublicationGuard(turn);
+	const pi = {
+		on(event: string, handler: (event: never, context: never) => unknown) {
+			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+		},
+		registerMarkdownTransformer(transformer: MarkdownTransformer) {
+			markdownTransformer = transformer;
+		},
+	} as unknown as ExtensionAPI;
+	guard.factory(pi);
+
+	const renderMarkdown = (markdown: string, context: MarkdownTransformContext): string =>
+		markdownTransformer?.(markdown, context) ?? markdown;
+	const streamingAssistant = {
+		messageType: "assistant" as const,
+		isStreaming: true,
+		availableWidth: 80,
+	};
+
+	expect(renderMarkdown("Ordinary draft.", streamingAssistant)).toBe("Ordinary draft.");
+
+	recordSearch(turn);
+	expect(renderMarkdown("Corpus draft.", streamingAssistant)).toBe("");
+	expect(renderMarkdown("Corpus reasoning.", { ...streamingAssistant, messageType: "assistant-thinking" })).toBe("");
+	expect(renderMarkdown("Validated answer.", { ...streamingAssistant, isStreaming: false })).toBe("Validated answer.");
+	expect(renderMarkdown("Question", { ...streamingAssistant, messageType: "user" })).toBe("Question");
+});
+
 it("resets publication state for session starts and user messages through the inline guard", async () => {
 	const turn = new PublicationTurn();
 	const handlers = new Map<string, Array<(event: never, context: never) => unknown>>();
@@ -113,6 +149,7 @@ it("resets publication state for session starts and user messages through the in
 		on(event: string, handler: (event: never, context: never) => unknown) {
 			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
 		},
+		registerMarkdownTransformer() {},
 	} as unknown as ExtensionAPI;
 	guard.factory(pi);
 	const sessionStart = handlers.get("session_start")?.[0];

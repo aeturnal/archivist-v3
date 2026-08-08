@@ -1,4 +1,8 @@
-import type { InlineExtension, MessageEndEvent } from "@earendil-works/pi-coding-agent";
+import type {
+	InlineExtension,
+	MarkdownTransformContext,
+	MessageEndEvent,
+} from "@earendil-works/pi-coding-agent";
 import { PublicationTurn } from "./publication-turn.js";
 
 const SAFE_FAILURE = "Archivist could not publish a validated answer.";
@@ -53,11 +57,30 @@ export function finalizePublicationMessage(
 	return message;
 }
 
+export function transformPublicationMarkdown(
+	turn: PublicationTurn,
+	markdown: string,
+	context: MarkdownTransformContext,
+): string {
+	if (
+		turn.hasSearches() &&
+		context.isStreaming &&
+		(context.messageType === "assistant" || context.messageType === "assistant-thinking")
+	) {
+		return "";
+	}
+
+	return markdown;
+}
+
 export function createPublicationGuard(turn: PublicationTurn): InlineExtension {
 	return {
 		name: "archivist-publication-guard",
 		hidden: true,
 		factory(pi) {
+			pi.registerMarkdownTransformer((markdown, context) =>
+				transformPublicationMarkdown(turn, markdown, context),
+			);
 			pi.on("session_start", () => {
 				turn.reset();
 			});
