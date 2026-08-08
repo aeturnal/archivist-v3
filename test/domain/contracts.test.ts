@@ -199,6 +199,23 @@ describe("answer claim semantics", () => {
 	);
 });
 
+describe("document summary mnemonic", () => {
+	it.each([
+		"mn1:senso-udell-coarb-3389",
+		"arbitrary text",
+		"Senso-udell-coarb-3389",
+		"senso-udell-3389",
+		"senso-udell-coarb-delta-3389",
+		"senso-udell-coarb-338",
+		"senso-udell-coarb-33890",
+		" senso-udell-coarb-3389",
+	])("rejects malformed public mnemonic %s", (mnemonic) => {
+		expect(
+			Value.Check(DocumentSummarySchema, { ...documentSummary, mnemonic }),
+		).toBe(false);
+	});
+});
+
 describe("import bounds", () => {
 	it.each([
 		[0, false],
