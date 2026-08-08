@@ -17,7 +17,7 @@ The first command is the Layer 2 lifecycle demo. `npm run e2e` intentionally rem
 ## Durable corpus rules
 
 - New content uses `markdown-atomic-v2`: target chunks are 1,800 characters with overlap 0. Headings are retained, fenced code and tables are atomic, oversized atomic blocks remain whole, and normalization, identifiers, and coordinates are deterministic.
-- The SQLite registry remains schema2. Each expected `{chunkId, rowId, payloadDigest}` identity also persists an exact lowercase SHA-256 digest of the canonical non-vector indexed chunk payload; for example, `payloadDigest: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"`. The covered fields are row/document/version/chunk IDs, content hash, chunking version, index fingerprint, heading path, complete text, and character/line start/end coordinates.
+- The SQLite registry uses schema3. A schema-v2 corpus is incompatible and requires manual deletion and fresh ingestion. Each expected `{chunkId, rowId, payloadDigest}` identity also persists an exact lowercase SHA-256 digest of the canonical non-vector indexed chunk payload; for example, `payloadDigest: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"`. The covered fields are row/document/version/chunk IDs, content hash, chunking version, index fingerprint, heading path, complete text, and character/line start/end coordinates.
 - Vectors, scores, and distances are excluded from that digest; no vector digest exists. The digest is internal and is recomputed before activation, recovery activation, rebuild completion, and candidate evidence issuance.
 - Corrupted payload fails closed: candidate search issues zero evidence and returns `kind: "retrieval_error"`, `results: []`, and stable `ARCHIVIST_RETRIEVAL_FAILED`.
 - Corpus health is `ready`, `blocked`, or `recovering`. Stable blocked codes include `ARCHIVIST_REBUILD_REQUIRED`, `ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN`, `ARCHIVIST_REBUILD_IN_PROGRESS`, `ARCHIVIST_REBUILD_INTERRUPTED`, and `ARCHIVIST_REBUILD_FAILED`; recovery and cleanup are reported with stable pending codes.
@@ -27,7 +27,7 @@ The first command is the Layer 2 lifecycle demo. `npm run e2e` intentionally rem
 
 ## Tools and boundaries
 
-Archivist exposes twelve tools: four standard tools (`read`, `bash`, `edit`, `write`) and eight corpus tools. `remove_documents` and `rebuild_corpus` first return a nonterminal confirmation preview. Confirmed removal or rebuild ends the turn with its real report, including a handled failure, even when cancellation arrives after work starts.
+Archivist exposes thirteen tools: four standard tools (`read`, `bash`, `edit`, `write`) and nine corpus tools. `remove_documents` and `rebuild_corpus` first return a nonterminal confirmation preview. Confirmed removal or rebuild ends the turn with its real report, including a handled failure, even when cancellation arrives after work starts.
 
 The standard-tool host access is available in the launch directory. Corpus answers remain closed-world: only issued evidence is usable. Tool contracts use redaction and never expose storage paths, hashes, vectors, scores, distances, or private failures.
 

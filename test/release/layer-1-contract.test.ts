@@ -117,8 +117,12 @@ it("documents the Layer 1 install, isolated runtime, and retrieval boundary", as
 	expect(readme).toContain("private managed copies");
 	expect(readme).toContain("bounded corpus evidence");
 	expect(readme).toContain("No general-knowledge fallback");
-	expect(readme).toContain("twelve active tools total: four standard tools and eight corpus tools");
-	for (const document of [readme, layerOne]) expect(document).not.toContain("submit_grounded_answer");
+	expect(readme).toContain("thirteen active tools total: four standard tools and nine corpus tools");
+	expect(readme).toContain("three-word/four-digit mnemonic references");
+	expect(readme).toContain("submit_grounded_answer");
+	expect(readme).toContain("once as a normal assistant response");
+	expect(readme).toContain("schema-v2 corpus");
+	expect(readme).toContain("manual deletion and fresh ingestion");
 	expect(readme).toContain("docs/layer-1.md");
 	expect(readme).toContain("docs/layer-2.md");
 	expect(readme).toContain("valid v1");
@@ -145,10 +149,15 @@ it("documents exact Layer 1 limits, operations, recovery, and omissions", async 
 		"120-second query deadline excluding user interaction",
 		"no aggregate evidence-character limit",
 		"~1,800-char chunks/~14,400 automatic exposure",
-		"run-scoped evidence",
+		"current user request",
 		"query-run and evidence IDs",
 		"normal assistant response",
-		"six corpus tools",
+		"nine corpus tools",
+		"three-word/four-digit mnemonic references",
+		"accept and display mnemonics instead of internal IDs",
+		"Search results provide mnemonic citation labels",
+		"submit_grounded_answer",
+		"appears once as a normal assistant response",
 		"retrieval_complete",
 		"retrieval_error",
 		"retrieval_cancelled",
@@ -200,7 +209,9 @@ it("documents the offline Layer 2 lifecycle and bounded administration contract"
 		"immediate cleanup",
 		"durable cleanup",
 		"interrupted rebuild",
-		"twelve tools",
+		"thirteen tools",
+		"schema-v2 corpus",
+		"manual deletion and fresh ingestion",
 		"standard-tool host access",
 		"redaction",
 		"out of scope",
