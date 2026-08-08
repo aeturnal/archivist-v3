@@ -172,6 +172,18 @@ const publicImportFailures: Readonly<Record<string, StableError>> = {
 		code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
 		message: "The corpus integrity could not be verified.",
 	},
+	ARCHIVIST_DOCUMENT_DUPLICATE: {
+		code: "ARCHIVIST_DOCUMENT_DUPLICATE",
+		message: "The document content is already registered.",
+	},
+	ARCHIVIST_MNEMONIC_COLLISION: {
+		code: "ARCHIVIST_MNEMONIC_COLLISION",
+		message: "The document mnemonic collides with different content.",
+	},
+	ARCHIVIST_MNEMONIC_INTEGRITY_ERROR: {
+		code: "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR",
+		message: "The document mnemonic could not be verified.",
+	},
 };
 
 function publicFailure(error: unknown): StableError {
@@ -248,6 +260,18 @@ export class ImportService {
 				mediaType: file.mediaType,
 			});
 			staged = true;
+			const duplicate = await this.dependencies.registry.findActiveByContentHash(
+				copy.contentHash,
+			);
+			if (duplicate !== undefined) {
+				await this.discardStaged(identity);
+				staged = false;
+				return {
+					normalizedName: file.normalizedName,
+					mnemonic: duplicate.mnemonic,
+					outcome: "skipped",
+				};
+			}
 			const mnemonic = this.dependencies.mnemonics.fromContentHash(copy.contentHash);
 			const created = await this.dependencies.registry.createPending({
 				...identity,
@@ -298,6 +322,15 @@ export class ImportService {
 				),
 				created.contentHash,
 			);
+			if (
+				this.dependencies.mnemonics.fromContentHash(created.contentHash) !==
+				created.mnemonic
+			) {
+				throw new ImportServiceError({
+					code: "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR",
+					message: "The document mnemonic could not be verified.",
+				});
+			}
 			await this.dependencies.registry.recordVerification(
 				created.versionId,
 				chunks.length,

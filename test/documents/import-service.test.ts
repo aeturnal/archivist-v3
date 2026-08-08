@@ -332,15 +332,23 @@ it("imports a new version, skips identical content, and preserves changed active
 	).toBe("replacement_confirmation_required");
 });
 
-it("returns the deterministic mnemonic for an imported document", async () => {
+it("returns the registered mnemonic when different names contain identical content", async () => {
 	const app = await makeOfflineImportService();
-	const firstPath = await writeFixture(app.layout.home, "mnemonic.md", "abc");
+	const firstPath = await writeFixture(app.layout.home, "one/first.md", "abc");
+	const secondPath = await writeFixture(app.layout.home, "two/second.md", "abc");
 
 	expect(
 		await app.imports.import({ paths: [firstPath], confirmReplacement: false }),
 	).toMatchObject({
 		items: [{ outcome: "imported", mnemonic: "senso-udell-coarb-3389" }],
 	});
+	expect(
+		await app.imports.import({ paths: [secondPath], confirmReplacement: false }),
+	).toMatchObject({
+		items: [{ outcome: "skipped", mnemonic: "senso-udell-coarb-3389" }],
+	});
+	expect(await app.registry.listActive()).toHaveLength(1);
+	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
 });
 
 it("imports a selected uppercase extension through managed staging", async () => {

@@ -6,7 +6,12 @@ import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
 import { ImportService } from "../../src/documents/import-service.js";
 import { nonVectorChunkPayloadDigest } from "../../src/storage/chunk-payload.js";
-import type { DocumentId, VersionId } from "../../src/domain/contracts.js";
+import type {
+	DocumentId,
+	DocumentMnemonic,
+	VersionId,
+} from "../../src/domain/contracts.js";
+import type { MnemonicIdentity } from "../../src/identity/mnemonic.js";
 import { makeLayer2Container, writeFixture } from "../helpers.js";
 
 function failOnce<Target extends object>(target: Target, method: PropertyKey): Target {
@@ -98,6 +103,95 @@ function failStateOnce<Target extends object>(target: Target, state: string): {
 		reached: () => reached,
 	};
 }
+
+it("cleans staged artifacts after a mnemonic collision", async () => {
+	const collidingIdentity: MnemonicIdentity = {
+		fromContentHash: () => "senso-udell-coarb-3389" as DocumentMnemonic,
+		normalize: (value) => value.trim() as DocumentMnemonic,
+	};
+	const app = await makeLayer2Container({ mnemonics: collidingIdentity });
+	const first = await writeFixture(app.layout.home, "one/first.md", "# First\nfirst evidence");
+	const second = await writeFixture(app.layout.home, "two/second.md", "# Second\nsecond evidence");
+
+	expect(
+		await app.imports.import({ paths: [first], confirmReplacement: false }),
+	).toMatchObject({ items: [{ outcome: "imported", mnemonic: "senso-udell-coarb-3389" }] });
+	expect(
+		await app.imports.import({ paths: [second], confirmReplacement: false }),
+	).toEqual({
+		items: [{
+			normalizedName: "second.md",
+			outcome: "failed",
+			error: {
+				code: "ARCHIVIST_MNEMONIC_COLLISION",
+				message: "The document mnemonic collides with different content.",
+			},
+		}],
+	});
+
+	expect(await app.registry.listActive()).toMatchObject([{ normalizedName: "first.md" }]);
+	const [secondVector] = await app.embeddings.embed(["# Second\nsecond evidence"]);
+	if (secondVector === undefined) throw new Error("Expected a deterministic embedding.");
+	expect(
+		(await app.index.search(secondVector, 12)).some(
+			(hit) => hit.text === "# Second\nsecond evidence",
+		),
+	).toBe(false);
+	const sourceEntries = await readdir(app.layout.sourcesDir, {
+		recursive: true,
+		withFileTypes: true,
+	});
+	expect(sourceEntries.filter((entry) => entry.isFile())).toHaveLength(1);
+});
+
+it("cleans finalized artifacts when persistence returns a mismatched mnemonic", async () => {
+	const app = await makeLayer2Container();
+	const original = await writeFixture(
+		app.layout.home,
+		"integrity.md",
+		"# Integrity\nfinalized evidence",
+	);
+	const registry = new Proxy(app.registry, {
+		get(source, property, receiver) {
+			const value = Reflect.get(source, property, receiver);
+			if (property !== "createPending" || typeof value !== "function") return value;
+			return async (...arguments_: unknown[]) => ({
+				...await Reflect.apply(value, source, arguments_),
+				mnemonic: "corrupted-mnemonic" as DocumentMnemonic,
+			});
+		},
+	});
+
+	expect(
+		await app.makeImportService({ registry }).import({
+			paths: [original],
+			confirmReplacement: false,
+		}),
+	).toEqual({
+		items: [{
+			normalizedName: "integrity.md",
+			outcome: "failed",
+			error: {
+				code: "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR",
+				message: "The document mnemonic could not be verified.",
+			},
+		}],
+	});
+
+	expect(await app.registry.listActive()).toEqual([]);
+	const [vector] = await app.embeddings.embed(["# Integrity\nfinalized evidence"]);
+	if (vector === undefined) throw new Error("Expected a deterministic embedding.");
+	expect(
+		(await app.index.search(vector, 12)).some(
+			(hit) => hit.text === "# Integrity\nfinalized evidence",
+		),
+	).toBe(false);
+	const sourceEntries = await readdir(app.layout.sourcesDir, {
+		recursive: true,
+		withFileTypes: true,
+	});
+	expect(sourceEntries.filter((entry) => entry.isFile())).toHaveLength(0);
+});
 
 it("keeps old active evidence until the replacement verifies and activates", async () => {
 	const app = await makeLayer2Container();

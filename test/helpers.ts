@@ -612,11 +612,12 @@ export interface OfflineImportService {
 
 export async function makeOfflineImportService(options: {
 	readonly embeddings?: EmbeddingProvider;
+	readonly mnemonics?: MnemonicIdentity;
 } = {}): Promise<OfflineImportService> {
 	const base = await temporaryLayout();
 	const layout = Object.assign(base, { fingerprint: createLayer2Fingerprint() });
 	await ensureCorpusProfile(layout, layout.fingerprint);
-	const mnemonics = await mnemonicIdentity;
+	const mnemonics = options.mnemonics ?? await mnemonicIdentity;
 	const registry = await SqliteCorpusRegistry.open(
 		layout.registryPath,
 		mnemonics,
@@ -663,11 +664,12 @@ export interface Layer2ImportService {
 
 export async function makeLayer2Container(options: {
 	readonly embeddings?: EmbeddingProvider;
+	readonly mnemonics?: MnemonicIdentity;
 } = {}): Promise<Layer2ImportService> {
 	const base = await temporaryLayout();
 	const layout = Object.assign(base, { fingerprint: createLayer2Fingerprint() });
 	await ensureCorpusProfile(layout, layout.fingerprint);
-	const mnemonics = await mnemonicIdentity;
+	const mnemonics = options.mnemonics ?? await mnemonicIdentity;
 	const registry = await SqliteCorpusRegistry.open(layout.registryPath, mnemonics, layout.fingerprint);
 	const sources = new ManagedSourceStore(layout.sourcesDir);
 	const embeddings = options.embeddings ?? new DeterministicFakeEmbeddingProvider();
