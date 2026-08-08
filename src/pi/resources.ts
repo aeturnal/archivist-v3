@@ -57,6 +57,8 @@ export async function createArchivistResourceLoader(
 		agentsFilesOverride: () => ({
 			agentsFiles: [{ path: policyPath, content: policy }],
 		}),
+		systemPrompt: "",
+		appendSystemPrompt: [],
 		systemPromptOverride: () => undefined,
 		appendSystemPromptOverride: () => [],
 	});
@@ -85,10 +87,10 @@ export async function createArchivistResourceLoader(
 		getAgentsFiles: () => ({
 			agentsFiles: loader.getAgentsFiles().agentsFiles.map((file) => ({ ...file })),
 		}),
-		getSystemPrompt: () => loader.getSystemPrompt(),
-		getSystemPromptSource: () => loader.getSystemPromptSource(),
-		getAppendSystemPrompt: () => [...loader.getAppendSystemPrompt()],
-		getAppendSystemPromptSources: () => [...loader.getAppendSystemPromptSources()],
+		getSystemPrompt: () => undefined,
+		getSystemPromptSource: () => undefined,
+		getAppendSystemPrompt: () => [],
+		getAppendSystemPromptSources: () => [],
 		extendResources: () => {},
 		reload: async () => loader.reload(),
 	};

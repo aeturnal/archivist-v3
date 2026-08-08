@@ -68,6 +68,42 @@ it("loads only the bundled Archivist policy", async () => {
 	expect(loader).toSatisfy((value): value is ResourceLoader => value satisfies ResourceLoader);
 });
 
+it("does not discover ambient system prompt files", async () => {
+	const agentDir = await mkdtemp(join(tmpdir(), "archivist-agent-prompts-"));
+	const systemPath = join(agentDir, "SYSTEM.md");
+	const appendPath = join(agentDir, "APPEND_SYSTEM.md");
+	const systemMarker = "ambient system prompt marker";
+	const appendMarker = "ambient appended prompt marker";
+	await Promise.all([
+		writeFile(systemPath, systemMarker),
+		writeFile(appendPath, appendMarker),
+	]);
+
+	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	try {
+		const loader = await createArchivistResourceLoader(policyPath);
+		const output = JSON.stringify({
+			systemPrompt: loader.getSystemPrompt(),
+			systemPromptSource: loader.getSystemPromptSource(),
+			appendSystemPrompt: loader.getAppendSystemPrompt(),
+			appendSystemPromptSources: loader.getAppendSystemPromptSources(),
+		});
+
+		expect(loader.getSystemPrompt()).toBeUndefined();
+		expect(loader.getSystemPromptSource()).toBeUndefined();
+		expect(loader.getAppendSystemPrompt()).toEqual([]);
+		expect(loader.getAppendSystemPromptSources()).toEqual([]);
+		expect(output).not.toContain(systemMarker);
+		expect(output).not.toContain(appendMarker);
+		expect(output).not.toContain(systemPath);
+		expect(output).not.toContain(appendPath);
+	} finally {
+		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+	}
+});
+
 it("loads only the explicitly trusted hidden guard", async () => {
 	const loader = await createArchivistResourceLoader(
 		policyPath,
