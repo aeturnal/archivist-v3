@@ -136,8 +136,8 @@ it("enforces safe failure after a no-search submission that cannot render", () =
 		isStreaming: true,
 		availableWidth: 80,
 	};
-	expect(transformPublicationMarkdown(turn, "Uncited draft.", streamingAssistant)).toBe("");
-	expect(transformPublicationMarkdown(turn, "Private reasoning.", {
+	expect(transformPublicationMarkdown("Uncited draft.", streamingAssistant)).toBe("");
+	expect(transformPublicationMarkdown("Private reasoning.", {
 		...streamingAssistant,
 		messageType: "assistant-thinking",
 	})).toBe("");
@@ -185,16 +185,37 @@ it("strips text and thinking from ordinary tool-call messages after failed submi
 	});
 });
 
-it("leaves ordinary no-search assistant prose unchanged", () => {
+it("passes finalized no-submission assistant output through unchanged", () => {
 	const turn = new PublicationTurn();
 	const message = assistant([{ type: "text", text: "Ordinary answer." }]);
 
 	expect(finalizePublicationMessage(turn, message)).toBe(message);
-	expect(transformPublicationMarkdown(turn, "Ordinary draft.", {
+	expect(transformPublicationMarkdown("Ordinary draft.", {
+		messageType: "assistant",
+		isStreaming: false,
+		availableWidth: 80,
+	})).toBe("Ordinary draft.");
+});
+
+it("hides streamed assistant markdown before enforcement is known", () => {
+	const turn = new PublicationTurn();
+	turn.reset();
+
+	expect(transformPublicationMarkdown("Prose draft before submission appears", {
 		messageType: "assistant",
 		isStreaming: true,
 		availableWidth: 80,
-	})).toBe("Ordinary draft.");
+	})).toBe("");
+	expect(transformPublicationMarkdown("Thinking prose before submission appears", {
+		messageType: "assistant-thinking",
+		isStreaming: true,
+		availableWidth: 80,
+	})).toBe("");
+	expect(transformPublicationMarkdown("User prompt", {
+		messageType: "user",
+		isStreaming: true,
+		availableWidth: 80,
+	})).toBe("User prompt");
 });
 
 it("keeps assistant ordinary tool-call messages unchanged before submission attempt", () => {
@@ -232,7 +253,11 @@ it("suppresses post-search streaming assistant markdown at the renderer boundary
 		availableWidth: 80,
 	};
 
-	expect(renderMarkdown("Ordinary draft.", streamingAssistant)).toBe("Ordinary draft.");
+	expect(renderMarkdown("Ordinary draft.", streamingAssistant)).toBe("");
+	expect(renderMarkdown("Ordinary reasoning.", {
+		...streamingAssistant,
+		messageType: "assistant-thinking",
+	})).toBe("");
 
 	recordSearch(turn);
 	expect(renderMarkdown("Corpus draft.", streamingAssistant)).toBe("");

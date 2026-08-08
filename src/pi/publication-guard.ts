@@ -82,12 +82,10 @@ export function finalizePublicationMessage(
 }
 
 export function transformPublicationMarkdown(
-	turn: PublicationTurn,
 	markdown: string,
 	context: MarkdownTransformContext,
 ): string {
 	if (
-		turn.requiresEnforcement() &&
 		context.isStreaming &&
 		(context.messageType === "assistant" || context.messageType === "assistant-thinking")
 	) {
@@ -103,7 +101,7 @@ export function createPublicationGuard(turn: PublicationTurn): InlineExtension {
 		hidden: true,
 		factory(pi) {
 			pi.registerMarkdownTransformer((markdown, context) =>
-				transformPublicationMarkdown(turn, markdown, context),
+				transformPublicationMarkdown(markdown, context),
 			);
 			pi.on("session_start", () => {
 				turn.reset();
