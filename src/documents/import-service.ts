@@ -43,6 +43,7 @@ export type ImportItem =
 	  }
 	| {
 			readonly normalizedName: string;
+			readonly mnemonic: DocumentMnemonic;
 			readonly outcome: "replacement_confirmation_required";
 	  }
 	| {
@@ -240,7 +241,13 @@ export class ImportService {
 			}
 			const decision = decideImport(active, file, confirmed);
 			if (decision.outcome === "replacement_confirmation_required") {
-				return { normalizedName: file.normalizedName, outcome: decision.outcome };
+				if (active === undefined) throw new ImportServiceError(importFailure());
+				await this.verifyActive(active);
+				return {
+					normalizedName: file.normalizedName,
+					mnemonic: active.mnemonic,
+					outcome: decision.outcome,
+				};
 			}
 			if (decision.outcome === "skip") {
 				if (active === undefined) throw new ImportServiceError(importFailure());

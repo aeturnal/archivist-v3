@@ -174,6 +174,22 @@ describe("answer claim semantics", () => {
 	});
 
 	it.each([
+		"Fact [senso-udell-coarb-3389]",
+		"Fact\n[senso-udell-coarb-3389]\nMore fact",
+	])("rejects a model-controlled mnemonic-looking citation label", (text) => {
+		const answer = {
+			...groundedAnswer,
+			sections: [{ ...section, claims: [{ ...claim, text }] }],
+		};
+
+		expect(Value.Check(AnswerSchema, answer)).toBe(true);
+		expect(validateGroundedAnswer(answer)).toMatchObject({
+			ok: false,
+			error: { code: "ARCHIVIST_ANSWER_INVALID" },
+		});
+	});
+
+	it.each([
 		["grounded", [], "ARCHIVIST_ANSWER_CITATION_REQUIRED"],
 		["no_evidence", [citation], "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN"],
 		["retrieval_error", [citation], "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN"],

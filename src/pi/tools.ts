@@ -89,7 +89,7 @@ function renderEvidence(evidence: {
 	readonly heading: string;
 	readonly text: string;
 }): string {
-	return `Citation: [${evidence.mnemonic}]\nEvidence ID: ${evidence.evidenceId}\n${evidence.displayName}\n${evidence.heading}\n${evidence.text}`;
+	return `Citation: [${evidence.mnemonic}]\nEvidence ID: ${evidence.evidenceId}\nDocument: ${evidence.displayName}\nHeading: ${evidence.heading}\n${evidence.text}`;
 }
 
 function searchHeader(used: number, limit: number, queryRunId: string): string {
@@ -119,18 +119,34 @@ function summarizeImportReport(items: ReadonlyArray<{
 	const imported = items.filter((item) => item.outcome === "imported").length;
 	const skipped = items.filter((item) => item.outcome === "skipped").length;
 	const failed = items.filter((item) => item.outcome === "failed").length;
+	const replacementConfirmationRequired = items.filter(
+		(item) => item.outcome === "replacement_confirmation_required",
+	).length;
 	const uniqueFailedCodes = [...failedCodes];
 	const codeSummary = uniqueFailedCodes.length === 0
 		? ""
 		: ` (${uniqueFailedCodes.join(", ")})`;
+	const replacementSummary = replacementConfirmationRequired === 0
+		? ""
+		: `; ${replacementConfirmationRequired} replacement confirmation required`;
 	const cleanupSummary = pendingCleanupCount === 0
 		? ""
 		: `; ${pendingCleanupCount} pending cleanup`;
 	const itemSummary = items
-		.filter((item) => item.outcome === "imported" || item.outcome === "skipped")
-		.map((item) => `[${item.mnemonic}] ${item.normalizedName} — ${item.outcome}`)
+		.filter((item) =>
+			item.outcome === "imported" ||
+			item.outcome === "skipped" ||
+			item.outcome === "replacement_confirmation_required",
+		)
+		.map((item) =>
+			`[${item.mnemonic}] ${item.normalizedName} — ${
+				item.outcome === "replacement_confirmation_required"
+					? "replacement confirmation required"
+					: item.outcome
+			}`,
+		)
 		.join("\n");
-	const headline = `Document ingestion completed: ${imported} imported, ${skipped} skipped, ${failed} failed${codeSummary}${cleanupSummary}.`;
+	const headline = `Document ingestion completed: ${imported} imported, ${skipped} skipped, ${failed} failed${codeSummary}${replacementSummary}${cleanupSummary}.`;
 	return itemSummary === "" ? headline : `${headline}\n${itemSummary}`;
 }
 
@@ -214,7 +230,11 @@ export function createArchivistTools(
 							};
 						}
 						if (item.outcome === "replacement_confirmation_required") {
-							return { normalizedName: item.normalizedName, outcome: item.outcome };
+							return {
+								normalizedName: item.normalizedName,
+								mnemonic: item.mnemonic,
+								outcome: item.outcome,
+							};
 						}
 						return {
 							normalizedName: item.normalizedName,

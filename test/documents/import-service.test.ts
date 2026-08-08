@@ -462,7 +462,11 @@ it("does not stage a pending replacement without confirmation and preserves the 
 	});
 
 	expect(report.items).toEqual([
-		{ normalizedName: "guide.md", outcome: "replacement_confirmation_required" },
+		{
+			normalizedName: "guide.md",
+			mnemonic: active?.mnemonic,
+			outcome: "replacement_confirmation_required",
+		},
 	]);
 	expect((await app.registry.findByNormalizedName("guide.md"))?.activeVersionId).toBe(
 		active?.activeVersionId,
@@ -471,6 +475,28 @@ it("does not stage a pending replacement without confirmation and preserves the 
 		active?.activeVersionId,
 	]);
 	expect(await managedFileNames(app.layout.sourcesDir)).toEqual(sourceFilesBefore);
+});
+
+it("fails closed instead of exposing a replacement confirmation for an unverifiable active version", async () => {
+	const app = await makeOfflineImportService();
+	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nOld");
+	const changed = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nNew");
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	const active = await app.registry.findByNormalizedName("guide.md");
+	await app.index.deleteVersion(active?.activeVersionId ?? "");
+
+	expect(
+		await app.imports.import({ paths: [changed], confirmReplacement: false }),
+	).toEqual({
+		items: [{
+			normalizedName: "guide.md",
+			outcome: "failed",
+			error: {
+				code: "ARCHIVIST_INDEX_VERIFY_MISMATCH",
+				message: "The stored chunk IDs do not match the expected version.",
+			},
+		}],
+	});
 });
 
 it("replaces confirmed changed content under the existing document identity", async () => {

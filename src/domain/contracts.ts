@@ -577,10 +577,26 @@ export interface CorpusAdminServiceLike {
 	rebuild(request: RebuildRequest): Promise<RebuildReport>;
 }
 
+const mnemonicCitationLabel = /\[[a-z]+-[a-z]+-[a-z]+-[0-9]{4}\]/;
+
 export function validateGroundedAnswer(
 	input: unknown,
 ): Result<GroundedAnswer, StableError> {
 	if (!Value.Check(AnswerSchema, input)) {
+		return {
+			ok: false,
+			error: {
+				code: "ARCHIVIST_ANSWER_INVALID",
+				message: "The submitted answer does not match the required shape.",
+			},
+		};
+	}
+
+	if (
+		input.sections.some((section) =>
+			section.claims.some((claim) => mnemonicCitationLabel.test(claim.text)),
+		)
+	) {
 		return {
 			ok: false,
 			error: {

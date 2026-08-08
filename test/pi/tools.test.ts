@@ -285,7 +285,7 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 		type: "text",
 		text: expect.stringMatching(
 			new RegExp(
-				`^Search 1 of 3\\nQuery Run ID: ${search.queryRunId}\\n\\nCitation: \\[${active.mnemonic}\\]\\nEvidence ID: ${search.evidence[0]!.evidenceId}`,
+				`^Search 1 of 3\\nQuery Run ID: ${search.queryRunId}\\n\\nCitation: \\[${active.mnemonic}\\]\\nEvidence ID: ${search.evidence[0]!.evidenceId}\\nDocument: source.md\\nHeading: Heading`,
 			),
 		),
 	}]);
@@ -297,7 +297,9 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	});
 	expect(read.content).toEqual([{
 		type: "text",
-		text: expect.stringContaining(`Evidence ID: ${search.evidence[0]!.evidenceId}`),
+		text: expect.stringContaining(
+			`Citation: [${active.mnemonic}]\nEvidence ID: ${search.evidence[0]!.evidenceId}\nDocument: source.md\nHeading: Heading`,
+		),
 	}]);
 	expect(read.details).toMatchObject({ kind: "evidence", evidence: search.evidence[0] });
 
@@ -762,6 +764,42 @@ it("redacts mixed ingest results and terminates with counts and public failure c
 		terminate: true,
 	});
 	expect(JSON.stringify(report)).not.toMatch(/private failure|private\.md/);
+});
+
+it("reports replacement confirmations with active public mnemonics", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const tools = createArchivistTools(app);
+	app.imports.import = async () => ({
+		items: [{
+			normalizedName: "guide.md",
+			mnemonic: "senso-udell-coarb-3389" as const,
+			outcome: "replacement_confirmation_required" as const,
+		}],
+	});
+
+	const report = await executeTool(tools, "ingest_documents", {
+		paths: ["private.md"],
+		confirmReplacement: false,
+	});
+
+	expect(report).toMatchObject({
+		content: [{
+			type: "text",
+			text: "Document ingestion completed: 0 imported, 0 skipped, 0 failed; 1 replacement confirmation required.\n[senso-udell-coarb-3389] guide.md — replacement confirmation required",
+		}],
+		details: {
+			kind: "ingest",
+			items: [{
+				normalizedName: "guide.md",
+				mnemonic: "senso-udell-coarb-3389",
+				outcome: "replacement_confirmation_required",
+			}],
+		},
+		terminate: true,
+	});
+	expect(JSON.stringify(report)).not.toMatch(/documentId|versionId|activeVersionId|contentHash|private\.md/);
 });
 
 it("reports only a safe pending-cleanup count for committed imports", async () => {
