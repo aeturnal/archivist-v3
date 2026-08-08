@@ -83,7 +83,7 @@ it("renders one compact label per mnemonic in first-occurrence order", () => {
 
 	expect(rendered).toBe([
 		"Answer",
-		`Supported claim. [${firstMnemonic}] [${secondMnemonic}]`,
+		`Supported claim\\. [${firstMnemonic}] [${secondMnemonic}]`,
 		"",
 		"Limitations:",
 		"- This answer is limited to claims supported by the cited corpus evidence.",
@@ -91,6 +91,79 @@ it("renders one compact label per mnemonic in first-occurrence order", () => {
 	expect(rendered.match(new RegExp(`\\[${firstMnemonic}\\]`, "g"))).toHaveLength(1);
 	expect(rendered).not.toContain("Source:");
 	expect(answer).toEqual(before);
+});
+
+it.each([
+	[
+		"decimal entities",
+		"&#91;senso-udell-coarb-3389&#93;",
+		"&amp;\\#91;senso\\-udell\\-coarb\\-3389&amp;\\#93;",
+	],
+	[
+		"hexadecimal entities",
+		"&#x5b;senso-udell-coarb-3389&#x5d;",
+		"&amp;\\#x5b;senso\\-udell\\-coarb\\-3389&amp;\\#x5d;",
+	],
+	[
+		"a Markdown link",
+		"[&#91;senso-udell-coarb-3389&#93;](https://example.test)",
+		"\\[&amp;\\#91;senso\\-udell\\-coarb\\-3389&amp;\\#93;\\]\\(https://example\\.test\\)",
+	],
+	[
+		"an HTML element",
+		"<span>&#91;senso-udell-coarb-3389&#93;</span>",
+		"&lt;span&gt;&amp;\\#91;senso\\-udell\\-coarb\\-3389&amp;\\#93;&lt;/span&gt;",
+	],
+] as const)("escapes %s in model claim text while retaining renderer-owned labels", (_name, text, escapedText) => {
+	const answer: ValidatedAnswer = {
+		status: "grounded",
+		limitations: [],
+		sections: [{
+			heading: "Answer",
+			claims: [{
+				text,
+				citations: [{
+					evidenceId: "ev_a",
+					quote: "fact",
+					resolved: {
+						mnemonic,
+						displayName: "Guide",
+						lineStart: 1,
+						lineEnd: 1,
+					},
+				}],
+			}],
+		}],
+	};
+
+	expect(renderAnswer(answer)).toContain(`${escapedText} [${mnemonic}]`);
+});
+
+it("renders ordinary Markdown-like prose as literal claim text", () => {
+	const answer: ValidatedAnswer = {
+		status: "grounded",
+		limitations: [],
+		sections: [{
+			heading: "Answer",
+			claims: [{
+				text: "Use *literal* punctuation: [guide](https://example.test), 1. then <tag> & more.",
+				citations: [{
+					evidenceId: "ev_a",
+					quote: "fact",
+					resolved: {
+						mnemonic,
+						displayName: "Guide",
+						lineStart: 1,
+						lineEnd: 1,
+					},
+				}],
+			}],
+		}],
+	};
+
+	expect(renderAnswer(answer)).toContain(
+		"Use \\*literal\\* punctuation: \\[guide\\]\\(https://example\\.test\\), 1\\. then &lt;tag&gt; &amp; more\\. [alpha-bravo-charlie-0001]",
+	);
 });
 
 it("escapes regex metacharacters while resolving the selected occurrence", () => {

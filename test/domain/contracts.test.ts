@@ -190,6 +190,39 @@ describe("answer claim semantics", () => {
 	});
 
 	it.each([
+		"ev_6c094ae5-359a-4eb5-a5e9-a17351726d8a",
+		"run_0947c0bc-2661-4c69-8261-a7f0393faa0b",
+		"doc_internal_document",
+		"ver_internal_version",
+	])("rejects a reserved internal identity in claim text: %s", (identity) => {
+		const answer = {
+			...groundedAnswer,
+			sections: [{ ...section, claims: [{ ...claim, text: `Fact (${identity}).` }] }],
+		};
+
+		expect(Value.Check(AnswerSchema, answer)).toBe(true);
+		expect(validateGroundedAnswer(answer)).toMatchObject({
+			ok: false,
+			error: { code: "ARCHIVIST_ANSWER_INVALID" },
+		});
+	});
+
+	it("accepts ordinary punctuation and Markdown-like prose in claim text", () => {
+		const answer = {
+			...groundedAnswer,
+			sections: [{
+				...section,
+				claims: [{
+					...claim,
+					text: "Use *literal* punctuation: [guide](https://example.test), 1. then <tag> & more.",
+				}],
+			}],
+		};
+
+		expect(validateGroundedAnswer(answer)).toMatchObject({ ok: true });
+	});
+
+	it.each([
 		["grounded", [], "ARCHIVIST_ANSWER_CITATION_REQUIRED"],
 		["no_evidence", [citation], "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN"],
 		["retrieval_error", [citation], "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN"],

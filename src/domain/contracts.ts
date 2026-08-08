@@ -578,6 +578,7 @@ export interface CorpusAdminServiceLike {
 }
 
 const mnemonicCitationLabel = /\[[a-z]+-[a-z]+-[a-z]+-[0-9]{4}\]/;
+const reservedIdentity = /(?:^|[^a-zA-Z0-9_])(?:ev|run|doc|ver)_[a-zA-Z0-9][a-zA-Z0-9_-]*/;
 
 export function validateGroundedAnswer(
 	input: unknown,
@@ -594,7 +595,10 @@ export function validateGroundedAnswer(
 
 	if (
 		input.sections.some((section) =>
-			section.claims.some((claim) => mnemonicCitationLabel.test(claim.text)),
+			section.claims.some(
+				(claim) =>
+					mnemonicCitationLabel.test(claim.text) || reservedIdentity.test(claim.text),
+			),
 		)
 	) {
 		return {

@@ -80,6 +80,15 @@ function lineNumberAt(lineStarts: readonly number[], offset: number): number {
 	return low + 1;
 }
 
+function escapeClaimText(text: string): string {
+	return text.replace(/[&<>\\`*_{}\[\]()#+\-.!|=~]/g, (character) => {
+		if (character === "&") return "&amp;";
+		if (character === "<") return "&lt;";
+		if (character === ">") return "&gt;";
+		return `\\${character}`;
+	});
+}
+
 function fixedLimitation(status: ValidatedAnswer["status"]): string | undefined {
 	if (status === "grounded") {
 		return "This answer is limited to claims supported by the cited corpus evidence.";
@@ -110,7 +119,7 @@ export function renderAnswer(answer: ValidatedAnswer): string {
 			const labels = [...new Set(
 				claim.citations.map((citation) => `[${citation.resolved.mnemonic}]`),
 			)];
-			lines.push([claim.text, ...labels].join(" "));
+			lines.push([escapeClaimText(claim.text), ...labels].join(" "));
 		}
 	}
 	const limitation = fixedLimitation(answer.status);
