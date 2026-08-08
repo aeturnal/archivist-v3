@@ -97,7 +97,20 @@ export function finalizePublicationMessage(
 	}
 
 	if (hasToolCall(message)) {
-		if (!turn.requiresEnforcement() || hasOnlyPreparatoryToolCalls(message)) {
+		const requiresEnforcement = turn.requiresEnforcement();
+		const hasOnlyPreparatoryTools = hasOnlyPreparatoryToolCalls(message);
+		if (
+			requiresEnforcement &&
+			hasOnlyPreparatoryTools &&
+			hasUnsafeToolExecutionStopReason(message)
+		) {
+			turn.complete();
+			return replaceContentForPublication(message, [{
+				type: "text",
+				text: SAFE_FAILURE,
+			}]);
+		}
+		if (!requiresEnforcement || hasOnlyPreparatoryTools) {
 			return message;
 		}
 		turn.complete();

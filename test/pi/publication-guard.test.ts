@@ -448,19 +448,75 @@ it("hides streamed assistant markdown before enforcement is known", () => {
 	})).toBe("User prompt");
 });
 
-it("keeps assistant ordinary tool-call messages unchanged before submission attempt", () => {
+it.each(["error", "aborted", "length"] as const)(
+	"safe-fails a stopped all-preparatory message while enforcement is active (%s)",
+	(stopReason) => {
+		const turn = new PublicationTurn();
+		recordSearch(turn);
+		const message = assistant(
+			[
+				{ type: "toolCall", id: "search-1", name: "search_corpus", arguments: { question: "Question" } },
+				{
+					type: "toolCall",
+					id: "read-1",
+					name: "read_evidence",
+					arguments: { queryRunId: "query-run", evidenceId: "evidence-1" },
+				},
+			],
+			{
+				stopReason,
+				errorMessage: "Provider warning: toolUse in progress",
+			},
+		);
+
+		const result = finalizePublicationMessage(turn, message);
+		const { errorMessage: _errorMessage, ...messageWithoutError } = message;
+		expect(result).toEqual({
+			...messageWithoutError,
+			stopReason: "stop",
+			content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+		});
+		expect(result).not.toHaveProperty("errorMessage");
+		if (result.role !== "assistant") {
+			throw new Error("Expected an assistant message.");
+		}
+		expect(result.content.filter((block) => block.type === "toolCall")).toEqual([]);
+		expect(turn.isComplete()).toBe(true);
+	},
+);
+
+it("keeps preparatory calls unchanged for safe stop reasons while enforcement is active", () => {
 	const turn = new PublicationTurn();
 	recordSearch(turn);
-	const message = assistant(
-		[
-			{ type: "text", text: "Searching now." },
-			{ type: "toolCall", id: "search-1", name: "search_corpus", arguments: { question: "Question" } },
-		],
-		{ stopReason: "error", errorMessage: "Provider warning: toolUse in progress" },
-	);
+	const message = assistant([
+		{ type: "toolCall", id: "search-1", name: "search_corpus", arguments: { question: "Question" } },
+		{
+			type: "toolCall",
+			id: "read-1",
+			name: "read_evidence",
+			arguments: { queryRunId: "query-run", evidenceId: "evidence-1" },
+		},
+	], { stopReason: "toolUse" });
 
 	expect(finalizePublicationMessage(turn, message)).toBe(message);
+	expect(turn.isComplete()).toBe(false);
 });
+
+it.each(["error", "aborted", "length"] as const)(
+	"leaves ordinary unenforced tool calls unchanged on unsafe stop reasons (%s)",
+	(stopReason) => {
+		const turn = new PublicationTurn();
+		const message = assistant([
+			{ type: "toolCall", id: "search-1", name: "search_corpus", arguments: { question: "Question" } },
+		], {
+			stopReason,
+			errorMessage: "Provider warning: toolUse in progress",
+		});
+
+		expect(finalizePublicationMessage(turn, message)).toBe(message);
+		expect(turn.isComplete()).toBe(false);
+	},
+);
 
 it("suppresses post-search streaming assistant markdown at the renderer boundary", () => {
 	const turn = new PublicationTurn();
