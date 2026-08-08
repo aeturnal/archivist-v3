@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import { createIsolatedPiSettingsManager } from "../../src/pi/isolated-config.js";
+import { createPublicationGuard } from "../../src/pi/publication-guard.js";
+import { PublicationTurn } from "../../src/pi/publication-turn.js";
 import { createArchivistResourceLoader } from "../../src/pi/resources.js";
 import { temporaryLayout } from "../helpers.js";
 
@@ -64,6 +66,27 @@ it("loads only the bundled Archivist policy", async () => {
 	expect(loader.getAppendSystemPrompt()).toEqual([]);
 	expect(loader.getAppendSystemPromptSources()).toEqual([]);
 	expect(loader).toSatisfy((value): value is ResourceLoader => value satisfies ResourceLoader);
+});
+
+it("loads only the explicitly trusted hidden guard", async () => {
+	const loader = await createArchivistResourceLoader(
+		policyPath,
+		[createPublicationGuard(new PublicationTurn())],
+	);
+	const extensions = loader.getExtensions().extensions;
+
+	expect(extensions).toHaveLength(1);
+	expect(extensions[0]).toMatchObject({
+		path: "<inline:archivist-publication-guard>",
+		hidden: true,
+	});
+	expect(extensions[0]?.handlers.get("message_end")).toHaveLength(1);
+	expect(loader.getSkills()).toEqual({ skills: [], diagnostics: [] });
+	expect(loader.getPrompts()).toEqual({ prompts: [], diagnostics: [] });
+	expect(loader.getThemes()).toEqual({ themes: [], diagnostics: [] });
+	expect(loader.getAgentsFiles().agentsFiles.map((file) => file.path)).toEqual([
+		policyPath,
+	]);
 });
 
 it("does not load resources configured in isolated global settings", async () => {
