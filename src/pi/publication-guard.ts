@@ -29,6 +29,27 @@ function ordinaryToolCalls(
 	return message.content.filter((block) => block.type === "toolCall");
 }
 
+// Pi agent-core skips error and aborted messages, and marks length-stopped tool calls failed.
+function hasUnsafeToolExecutionStopReason(message: FinalizedAssistantMessage): boolean {
+	return (
+		message.stopReason === "error" ||
+		message.stopReason === "aborted" ||
+		message.stopReason === "length"
+	);
+}
+
+function replaceContentForPublication(
+	message: FinalizedAssistantMessage,
+	content: FinalizedAssistantMessage["content"],
+): FinalizedAssistantMessage {
+	const { errorMessage: _errorMessage, ...messageWithoutError } = message;
+	return {
+		...messageWithoutError,
+		stopReason: "stop",
+		content,
+	};
+}
+
 export function finalizePublicationMessage(
 	turn: PublicationTurn,
 	message: FinalizedMessage,
@@ -38,44 +59,40 @@ export function finalizePublicationMessage(
 	const pendingRendering = turn.pendingRendering();
 	if (pendingRendering !== undefined) {
 		turn.complete();
-		return {
-			...message,
-			content: [{ type: "text", text: pendingRendering }],
-		};
+		return replaceContentForPublication(message, [{ type: "text", text: pendingRendering }]);
 	}
 
 	const submission = groundedAnswerSubmission(message);
 	if (submission !== undefined) {
+		if (hasUnsafeToolExecutionStopReason(message)) {
+			turn.complete();
+			return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
+		}
 		if (turn.isComplete()) {
-			return { ...message, content: [] };
+			return replaceContentForPublication(message, []);
 		}
 		if (turn.finalizeSubmission()) {
 			return { ...message, content: [submission] };
 		}
 		turn.complete();
-		return {
-			...message,
-			content: [{ type: "text", text: SAFE_FAILURE }],
-		};
+		return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
 	}
 
 	if (turn.hasSubmissionAttempt() && hasToolCall(message)) {
-		if (turn.isComplete()) return { ...message, content: [] };
-		return {
-			...message,
-			content: ordinaryToolCalls(message),
-		};
+		if (hasUnsafeToolExecutionStopReason(message)) {
+			turn.complete();
+			return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
+		}
+		if (turn.isComplete()) return replaceContentForPublication(message, []);
+		return { ...message, content: ordinaryToolCalls(message) };
 	}
 
 	if (hasToolCall(message)) return message;
 
 	if (turn.requiresEnforcement()) {
-		if (turn.isComplete()) return { ...message, content: [] };
+		if (turn.isComplete()) return replaceContentForPublication(message, []);
 		turn.complete();
-		return {
-			...message,
-			content: [{ type: "text", text: SAFE_FAILURE }],
-		};
+		return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
 	}
 
 	return message;

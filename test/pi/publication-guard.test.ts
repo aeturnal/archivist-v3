@@ -26,7 +26,10 @@ const usage = {
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-function assistant(content: AssistantMessage["content"]): AssistantMessage {
+function assistant(
+	content: AssistantMessage["content"],
+	overrides: Partial<Pick<AssistantMessage, "stopReason" | "errorMessage">> = {},
+): AssistantMessage {
 	return {
 		role: "assistant",
 		content,
@@ -36,6 +39,7 @@ function assistant(content: AssistantMessage["content"]): AssistantMessage {
 		usage,
 		stopReason: "stop",
 		timestamp: 0,
+		...overrides,
 	};
 }
 
@@ -58,13 +62,42 @@ it("removes draft prose from a grounded-answer submission but keeps its tool cal
 		{ type: "thinking", thinking: "Unvalidated private reasoning." },
 		{ type: "text", text: "Draft answer that must not be published." },
 		submission,
-	]);
+	], { stopReason: "toolUse" });
 
 	expect(finalizePublicationMessage(turn, message)).toEqual({
 		...message,
 		content: [submission],
 	});
 });
+
+it.each(["error", "aborted", "length"] as const)(
+	"replaces a failed first submission without executing its tool call (%s)", (stopReason) => {
+		const turn = new PublicationTurn();
+		const submission = {
+			type: "toolCall" as const,
+			id: "submit-1",
+			name: "submit_grounded_answer",
+			arguments: {},
+		};
+		const message = assistant([
+			{ type: "text", text: "Draft answer that must not be published." },
+			submission,
+		], {
+			stopReason,
+			errorMessage: "The provider did not finish this tool call.",
+		});
+
+		const result = finalizePublicationMessage(turn, message);
+		const { errorMessage: _errorMessage, ...messageWithoutError } = message;
+		expect(result).toEqual({
+			...messageWithoutError,
+			stopReason: "stop",
+			content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+		});
+		expect(result).not.toHaveProperty("errorMessage");
+		expect(turn.isComplete()).toBe(true);
+	},
+);
 
 it("keeps only the first submission call from the first mixed submission message", () => {
 	const turn = new PublicationTurn();
@@ -106,6 +139,70 @@ it("replaces the next assistant response with the pending validated rendering on
 		...laterSubmission,
 		content: [],
 	});
+});
+
+it.each(["error", "aborted", "length"] as const)(
+	"normalizes metadata for trusted validated rendering when guarded replacement runs (%s)", (stopReason) => {
+		const turn = new PublicationTurn();
+		turn.finalizeSubmission();
+		turn.beginSubmission();
+		const canonical = "Canonical answer. [senso-udell-coarb-3389]";
+		turn.accept(canonical);
+		const message = assistant(
+			[{ type: "text", text: "Arbitrary untrusted assistant prose." }],
+			{
+				stopReason,
+				errorMessage: "Provider returned error details.",
+			},
+		);
+
+		const result = finalizePublicationMessage(turn, message);
+		const { errorMessage: _errorMessage, ...messageWithoutError } = message;
+		expect(result).toEqual({
+			...messageWithoutError,
+			stopReason: "stop",
+			content: [{ type: "text", text: canonical }],
+		});
+		expect(result).not.toHaveProperty("errorMessage");
+	},
+);
+
+it("strips displayable error metadata from a safe-failure replacement", () => {
+	const turn = new PublicationTurn();
+	recordSearch(turn);
+	const message = assistant(
+		[{ type: "text", text: "Untrusted draft response." }],
+		{ stopReason: "length", errorMessage: "Request exceeded provider truncation limit." },
+	);
+
+	const result = finalizePublicationMessage(turn, message);
+	const { errorMessage: _errorMessage, ...messageWithoutError } = message;
+	expect(result).toEqual({
+		...messageWithoutError,
+		stopReason: "stop",
+		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+	});
+	expect(result).not.toHaveProperty("errorMessage");
+});
+
+it("replaces a failed late submission with safe failure instead of an executable call", () => {
+	const turn = new PublicationTurn();
+	turn.finalizeSubmission();
+	turn.complete();
+	const message = assistant(
+		[{ type: "toolCall", id: "submit-late", name: "submit_grounded_answer", arguments: {} }],
+		{ stopReason: "aborted", errorMessage: "Provider aborted while saving tool call." },
+	);
+
+	const result = finalizePublicationMessage(turn, message);
+	const { errorMessage: _errorMessage, ...messageWithoutError } = message;
+	expect(result).toEqual({
+		...messageWithoutError,
+		stopReason: "stop",
+		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+	});
+	expect(result).not.toHaveProperty("errorMessage");
+	expect(turn.isComplete()).toBe(true);
 });
 
 it("replaces unsubmitted prose after a search with the safe failure", () => {
@@ -150,7 +247,7 @@ it("enforces safe failure after a no-search submission that cannot render", () =
 	expect(turn.isComplete()).toBe(true);
 });
 
-it("strips text and thinking from ordinary tool-call messages after failed submission", () => {
+it("keeps post-failed-submission tool calls executable while removing draft prose", () => {
 	const turn = new PublicationTurn();
 	turn.finalizeSubmission();
 	const status = {
@@ -163,27 +260,44 @@ it("strips text and thinking from ordinary tool-call messages after failed submi
 		{ type: "thinking", thinking: "Unvalidated private reasoning." },
 		{ type: "text", text: "Draft follow-up should not be published." },
 		status,
-	]);
+	], { stopReason: "toolUse" });
 
 	expect(finalizePublicationMessage(turn, message)).toEqual({
 		...message,
 		content: [status],
 	});
 	expect(turn.isComplete()).toBe(false);
-
-	const failedFollowUp = assistant([{ type: "text", text: "Tool-free model follow-up." }]);
-	expect(finalizePublicationMessage(turn, failedFollowUp)).toEqual({
-		...failedFollowUp,
-		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
-	});
-	expect(turn.isComplete()).toBe(true);
-
-	const afterCompletion = assistant([{ type: "text", text: "Another assistant response after completion." }]);
-	expect(finalizePublicationMessage(turn, afterCompletion)).toEqual({
-		...afterCompletion,
-		content: [],
-	});
 });
+
+it.each(["error", "aborted", "length"] as const)(
+	"replaces a failed post-submission tool message without executing its calls (%s)", (stopReason) => {
+		const turn = new PublicationTurn();
+		turn.finalizeSubmission();
+		const status = {
+			type: "toolCall" as const,
+			id: "status-1",
+			name: "corpus_status",
+			arguments: {},
+		};
+		const message = assistant([
+			{ type: "text", text: "Draft follow-up should not be published." },
+			status,
+		], {
+			stopReason,
+			errorMessage: "The provider did not finish this tool call.",
+		});
+
+		const result = finalizePublicationMessage(turn, message);
+		const { errorMessage: _errorMessage, ...messageWithoutError } = message;
+		expect(result).toEqual({
+			...messageWithoutError,
+			stopReason: "stop",
+			content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+		});
+		expect(result).not.toHaveProperty("errorMessage");
+		expect(turn.isComplete()).toBe(true);
+	},
+);
 
 it("passes finalized no-submission assistant output through unchanged", () => {
 	const turn = new PublicationTurn();
@@ -221,10 +335,13 @@ it("hides streamed assistant markdown before enforcement is known", () => {
 it("keeps assistant ordinary tool-call messages unchanged before submission attempt", () => {
 	const turn = new PublicationTurn();
 	recordSearch(turn);
-	const message = assistant([
-		{ type: "text", text: "Searching now." },
-		{ type: "toolCall", id: "search-1", name: "search_corpus", arguments: { question: "Question" } },
-	]);
+	const message = assistant(
+		[
+			{ type: "text", text: "Searching now." },
+			{ type: "toolCall", id: "search-1", name: "search_corpus", arguments: { question: "Question" } },
+		],
+		{ stopReason: "error", errorMessage: "Provider warning: toolUse in progress" },
+	);
 
 	expect(finalizePublicationMessage(turn, message)).toBe(message);
 });
