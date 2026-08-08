@@ -65,15 +65,18 @@ Then create the isolated execution worktree using `superpowers:using-git-worktre
 
 ---
 
-### Task 1: Store and resolve version mnemonics
+### Task 1: Persist mnemonics through the first import
 
 **Files:**
 
 - Modify: `src/domain/contracts.ts`
 - Modify: `src/storage/registry.ts`
+- Modify: `src/documents/import-service.ts`
 - Modify: `src/app/container.ts`
 - Modify: `test/storage/registry.test.ts`
 - Modify: `test/storage/registry-lifecycle.test.ts`
+- Modify: `test/documents/import-service.test.ts`
+- Modify: `test/app/container.test.ts`
 - Modify: `test/domain/contracts.test.ts`
 - Modify: `test/helpers.ts`
 
@@ -81,9 +84,7 @@ Then create the isolated execution worktree using `superpowers:using-git-worktre
 
 - Produces: `NewDocumentVersion.mnemonic: DocumentMnemonic` inherited by pending and ready versions.
 - Produces: `DocumentSummary.mnemonic: DocumentMnemonic` and `IncompleteVersion.mnemonic: DocumentMnemonic`.
-- Produces: `CorpusRegistry.findActiveByContentHash(contentHash: string): Promise<ReadyDocumentVersion | undefined>`.
-- Produces: `CorpusRegistry.findActiveByMnemonic(mnemonic: DocumentMnemonic): Promise<ReadyDocumentVersion | undefined>`.
-- Changes: `SqliteCorpusRegistry.open(path: string, mnemonics: MnemonicIdentity, initialFingerprint?: IndexFingerprint)` receives the frozen identity and verifies every read mnemonic against its row's full content hash.
+- Produces: `ImportServiceDependencies.mnemonics`, `ArchivistContainer.mnemonics: MnemonicIdentity`, and `ImportItem.mnemonic: DocumentMnemonic` on every imported or skipped outcome.
 - Storage schema: registry schema version `3`; `document_versions.mnemonic TEXT NOT NULL UNIQUE`; `document_versions.content_hash TEXT NOT NULL UNIQUE`.
 
 - [ ] **Step 1: Add failing contract and fresh-schema tests**
@@ -105,19 +106,22 @@ const input: NewDocumentVersion = {
 
 expect((await registry.createPending(input)).mnemonic).toBe(input.mnemonic);
 expect(database.prepare("SELECT version FROM schema_meta WHERE id = 1").get()).toEqual({ version: 3 });
+expect(await imports.import({ paths: [firstPath], confirmReplacement: false })).toMatchObject({
+  items: [{ outcome: "imported", mnemonic: "senso-udell-coarb-3389" }],
+});
 ```
 
-- [ ] **Step 2: Run the storage tests and confirm RED**
+- [ ] **Step 2: Run the storage and import tests and confirm RED**
 
 Run:
 
 ```bash
-npm test -- test/domain/contracts.test.ts test/storage/registry.test.ts test/storage/registry-lifecycle.test.ts
+npm test -- test/domain/contracts.test.ts test/storage/registry.test.ts test/storage/registry-lifecycle.test.ts test/documents/import-service.test.ts test/app/container.test.ts
 ```
 
-Expected: typecheck/test failures because mnemonic fields, schema v3, and lookup methods do not exist.
+Expected: typecheck/test failures because mnemonic fields and schema v3 do not exist.
 
-- [ ] **Step 3: Add the mnemonic fields and registry methods**
+- [ ] **Step 3: Add the mnemonic fields and fresh schema**
 
 Update the contracts exactly as follows:
 
@@ -148,22 +152,26 @@ export interface IncompleteVersion {
 }
 ```
 
-Add `mnemonic` to `DocumentSummarySchema`, `DocumentSummary`, all registry row readers, active summary SQL, incomplete rows, and managed active version rows. Add the two lookup methods to `CorpusRegistry` and `SqliteCorpusRegistry`.
+Add `mnemonic` to `DocumentSummarySchema`, `DocumentSummary`, every imported or skipped `ImportItem` variant, all registry row readers, active summary SQL, incomplete rows, and managed active version rows.
 
-Pass a `MnemonicIdentity` into `SqliteCorpusRegistry.open` and store it on the registry. Every pending, ready, summary, inspection, and incomplete row reader must compare:
+Add `mnemonics: MnemonicIdentity` to `ImportServiceDependencies`. After staging computes the authoritative hash, derive the candidate, pass it to `createPending`, and return it on imported outcomes:
 
 ```ts
-if (mnemonics.fromContentHash(contentHash) !== mnemonic) {
-  throw {
-    code: "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR",
-    message: "The document mnemonic could not be verified.",
-  };
-}
+const mnemonic = this.dependencies.mnemonics.fromContentHash(copy.contentHash);
+const created = await this.dependencies.registry.createPending({
+  ...identity,
+  mnemonic,
+  normalizedName: summary?.normalizedName ?? file.normalizedName,
+  displayName: summary?.displayName ?? file.displayName,
+  contentHash: copy.contentHash,
+  mediaType: copy.mediaType,
+  expectedChunkCount: 0,
+  indexFingerprint: this.dependencies.fingerprint.value,
+  ...(expectedActiveVersionId === undefined ? {} : { expectedActiveVersionId }),
+});
 ```
 
-Select `content_hash` in summary queries for this check but do not return it from `DocumentSummary`. Load the bundled identity before opening the registry in `createArchivistContainer`; Task 2 will reuse that same object for lifecycle services.
-
-Create fresh registries directly at schema version 3 with all existing v2 tables plus the mnemonic column. Remove automatic v1-to-v2 migration. Return this stable public error for any existing non-v3 schema:
+Return the trusted mnemonic on imported, skipped, and imported-with-cleanup-pending outcomes. Load the bundled identity once in `createArchivistContainer`, expose it as `container.mnemonics`, and pass that same object to the import service. Create fresh registries directly at schema version 3 with all existing v2 tables plus the mnemonic column. Remove automatic v1-to-v2 migration. Return this stable public error for any existing non-v3 schema:
 
 ```ts
 {
@@ -172,20 +180,51 @@ Create fresh registries directly at schema version 3 with all existing v2 tables
 }
 ```
 
-Before inserting a pending version inside the existing `BEGIN IMMEDIATE` transaction, reject duplicate hashes and conflicting mnemonics with:
+- [ ] **Step 4: Add the incompatible-schema test**
 
-```ts
-const duplicate = {
-  code: "ARCHIVIST_DOCUMENT_DUPLICATE",
-  message: "The document content is already registered.",
-};
-const collision = {
-  code: "ARCHIVIST_MNEMONIC_COLLISION",
-  message: "The document mnemonic collides with different content.",
-};
+Create a schema-version-2 fixture and assert that opening it fails with `ARCHIVIST_REGISTRY_SCHEMA_INCOMPATIBLE` without modifying its schema version. Also assert a fresh schema reports version 3 and persists the mnemonic through pending, indexed, and ready states.
+
+- [ ] **Step 5: Run focused storage validation**
+
+Run:
+
+```bash
+npm test -- test/domain/contracts.test.ts test/storage/registry.test.ts test/storage/registry-lifecycle.test.ts test/documents/import-service.test.ts test/app/container.test.ts
+npm run typecheck
 ```
 
-- [ ] **Step 4: Add uniqueness, lookup, and incompatible-schema tests**
+Expected: all focused tests and typecheck pass.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/domain/contracts.ts src/storage/registry.ts src/documents/import-service.ts src/app/container.ts test/domain/contracts.test.ts test/storage/registry.test.ts test/storage/registry-lifecycle.test.ts test/documents/import-service.test.ts test/app/container.test.ts test/helpers.ts
+git commit -m "feat(storage): persist document mnemonics"
+```
+
+---
+
+### Task 2: Enforce registry uniqueness and mnemonic integrity
+
+**Files:**
+
+- Modify: `src/storage/registry.ts`
+- Modify: `src/app/container.ts`
+- Modify: `test/storage/registry.test.ts`
+- Modify: `test/storage/registry-lifecycle.test.ts`
+- Modify: `test/app/container.test.ts`
+- Modify: `test/documents/recovery.test.ts`
+- Modify: `test/helpers.ts`
+
+**Interfaces:**
+
+- Consumes: the Task 1 schema and mnemonic-bearing row contracts.
+- Produces: `CorpusRegistry.findActiveByContentHash(contentHash: string): Promise<ReadyDocumentVersion | undefined>`.
+- Produces: `CorpusRegistry.findActiveByMnemonic(mnemonic: DocumentMnemonic): Promise<ReadyDocumentVersion | undefined>`.
+- Changes: `SqliteCorpusRegistry.open(path: string, mnemonics: MnemonicIdentity, initialFingerprint?: IndexFingerprint)` receives the frozen identity and verifies every read mnemonic against its row's full content hash.
+- Consumes: the Task 1 `ArchivistContainer.mnemonics`, already loaded once for import.
+
+- [ ] **Step 1: Write failing uniqueness, lookup, and integrity tests**
 
 Cover these exact cases:
 
@@ -200,16 +239,56 @@ expect(await registry.findActiveByContentHash(first.contentHash)).toMatchObject(
 expect(await registry.findActiveByMnemonic(first.mnemonic)).toMatchObject({ contentHash: first.contentHash });
 ```
 
-Tamper one stored mnemonic with direct SQLite, then assert `listActive`, `findActiveByMnemonic`, and `findActiveByContentHash` fail with `ARCHIVIST_MNEMONIC_INTEGRITY_ERROR` rather than returning the corrupted row.
+Replace one active row's mnemonic with a different checksum-valid mnemonic using direct SQLite. Query that corrupted value through `listActive`, `findActiveByMnemonic`, and `findActiveByContentHash`; each call must fail with `ARCHIVIST_MNEMONIC_INTEGRITY_ERROR` rather than returning the row.
 
-Create a schema-version-2 fixture and assert that opening it fails with `ARCHIVIST_REGISTRY_SCHEMA_INCOMPATIBLE` without modifying its schema version.
-
-- [ ] **Step 5: Run focused storage validation**
+- [ ] **Step 2: Run focused tests and confirm RED**
 
 Run:
 
 ```bash
-npm test -- test/domain/contracts.test.ts test/storage/registry.test.ts test/storage/registry-lifecycle.test.ts
+npm test -- test/storage/registry.test.ts test/storage/registry-lifecycle.test.ts test/app/container.test.ts test/documents/recovery.test.ts
+```
+
+Expected: failures because uniqueness errors, lookup methods, and read-time identity checks do not exist.
+
+- [ ] **Step 3: Add uniqueness and lookup behavior**
+
+Before inserting a pending version inside the existing `BEGIN IMMEDIATE` transaction, reject duplicate hashes and conflicting mnemonics with:
+
+```ts
+const duplicate = {
+  code: "ARCHIVIST_DOCUMENT_DUPLICATE",
+  message: "The document content is already registered.",
+};
+const collision = {
+  code: "ARCHIVIST_MNEMONIC_COLLISION",
+  message: "The document mnemonic collides with different content.",
+};
+```
+
+Add the two lookup methods to `CorpusRegistry` and `SqliteCorpusRegistry`. They return only active ready versions.
+
+- [ ] **Step 4: Verify identity on active registry reads**
+
+Pass a `MnemonicIdentity` into `SqliteCorpusRegistry.open` and store it on the registry. Every ready-version, active-summary, and active-inspection row reader must compare:
+
+```ts
+if (mnemonics.fromContentHash(contentHash) !== mnemonic) {
+  throw {
+    code: "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR",
+    message: "The document mnemonic could not be verified.",
+  };
+}
+```
+
+Select `content_hash` in summary queries for this check but do not return it from `DocumentSummary`. Pending and incomplete rows remain available to the recovery service, which performs its own check in Task 4 before activation. Pass the existing `container.mnemonics` identity into `SqliteCorpusRegistry.open`; do not load it again.
+
+- [ ] **Step 5: Run focused validation**
+
+Run:
+
+```bash
+npm test -- test/storage/registry.test.ts test/storage/registry-lifecycle.test.ts test/app/container.test.ts test/documents/recovery.test.ts
 npm run typecheck
 ```
 
@@ -218,33 +297,27 @@ Expected: all focused tests and typecheck pass.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add src/domain/contracts.ts src/storage/registry.ts src/app/container.ts test/domain/contracts.test.ts test/storage/registry.test.ts test/storage/registry-lifecycle.test.ts test/helpers.ts
-git commit -m "feat(storage): persist document mnemonics"
+git add src/storage/registry.ts src/app/container.ts test/storage/registry.test.ts test/storage/registry-lifecycle.test.ts test/app/container.test.ts test/documents/recovery.test.ts test/helpers.ts
+git commit -m "feat(storage): enforce mnemonic identity"
 ```
 
 ---
 
-### Task 2: Integrate mnemonics with import, recovery, and rebuild
+### Task 3: Integrate mnemonics with document import
 
 **Files:**
 
 - Modify: `src/documents/import-service.ts`
-- Modify: `src/documents/recovery-service.ts`
-- Modify: `src/documents/corpus-admin-service.ts`
-- Modify: `src/app/container.ts`
 - Modify: `test/documents/import-service.test.ts`
 - Modify: `test/documents/durable-import.test.ts`
-- Modify: `test/documents/recovery.test.ts`
-- Modify: `test/documents/corpus-admin.test.ts`
-- Modify: `test/app/container.test.ts`
 - Modify: `test/helpers.ts`
 
 **Interfaces:**
 
-- Consumes: `MnemonicIdentity.fromContentHash()` and the Task 1 registry methods.
-- Produces: `ImportServiceDependencies.mnemonics`, `RecoveryServiceDependencies.mnemonics`, and `CorpusAdminServiceDependencies.mnemonics`.
-- Produces: imported/skipped `ImportItem` values containing `mnemonic: DocumentMnemonic`.
-- Consumes: the Task 1 `ArchivistContainer.mnemonics: MnemonicIdentity`, already loaded once for the registry.
+- Consumes: `MnemonicIdentity.fromContentHash()` and the Task 2 registry lookup methods.
+- Consumes: the Task 1 `ImportServiceDependencies.mnemonics` and Task 2 registry lookup methods.
+- Produces: globally duplicated content as a skipped item carrying the already registered mnemonic.
+- Produces: stable collision and integrity failures with complete staged-source cleanup.
 
 - [ ] **Step 1: Write failing duplicate and collision tests**
 
@@ -264,31 +337,36 @@ const collidingIdentity: MnemonicIdentity = {
 };
 ```
 
-Use `collidingIdentity` for two files with different bytes. Assert the second result has `ARCHIVIST_MNEMONIC_COLLISION` and does not activate, index, or retain the failed source.
+Use `collidingIdentity` for both the registry and import service while importing two files with different bytes. Assert the second result has `ARCHIVIST_MNEMONIC_COLLISION` and does not activate, index, or retain the failed source.
 
-- [ ] **Step 2: Run the lifecycle tests and confirm RED**
+- [ ] **Step 2: Run the import tests and confirm RED**
 
 Run:
 
 ```bash
-npm test -- test/documents/import-service.test.ts test/documents/durable-import.test.ts test/documents/recovery.test.ts test/documents/corpus-admin.test.ts test/app/container.test.ts
+npm test -- test/documents/import-service.test.ts test/documents/durable-import.test.ts
 ```
 
-Expected: failures because lifecycle services do not receive, store, or verify mnemonics.
+Expected: duplicate content is not skipped globally and collision failures are not yet explicit.
 
-- [ ] **Step 3: Generate and return mnemonics during import**
+- [ ] **Step 3: Skip duplicate content before pending creation**
 
-Add `mnemonics: MnemonicIdentity` to `ImportServiceDependencies`. At the start of `importFile`, derive the candidate from `file.contentHash`, check `findActiveByContentHash`, and skip globally duplicated active content before staging:
+After staging computes `copy.contentHash`, check `findActiveByContentHash` and skip globally duplicated active content before creating a pending row:
 
 ```ts
-const mnemonic = this.dependencies.mnemonics.fromContentHash(file.contentHash);
-const duplicate = await this.dependencies.registry.findActiveByContentHash(file.contentHash);
+const duplicate = await this.dependencies.registry.findActiveByContentHash(copy.contentHash);
 if (duplicate !== undefined) {
-  return { normalizedName: file.normalizedName, outcome: "skipped", mnemonic: duplicate.mnemonic };
+  await this.discardStaged(identity);
+  staged = false;
+  return {
+    normalizedName: file.normalizedName,
+    outcome: "skipped",
+    mnemonic: duplicate.mnemonic,
+  };
 }
 ```
 
-Pass `mnemonic` to `createPending`. After staging and before activation, require all three values to agree:
+Task 1 already passes `mnemonic` to `createPending`. After staging and before activation, require all three values to agree:
 
 ```ts
 assertHash(finalBytes, created.contentHash);
@@ -300,9 +378,74 @@ if (this.dependencies.mnemonics.fromContentHash(created.contentHash) !== created
 }
 ```
 
-Add `ARCHIVIST_DOCUMENT_DUPLICATE`, `ARCHIVIST_MNEMONIC_COLLISION`, and `ARCHIVIST_MNEMONIC_INTEGRITY_ERROR` to the explicit safe `publicImportFailures` map. Return the mnemonic for both imported and skipped outcomes, including imported outcomes with pending cleanup.
+The duplicate branch returns the mnemonic from the already registered ready version; it never trusts the newly generated candidate as the public identity.
 
-- [ ] **Step 4: Verify mnemonics during recovery and rebuild**
+- [ ] **Step 4: Fail closed and clean collision artifacts**
+
+Add `ARCHIVIST_DOCUMENT_DUPLICATE`, `ARCHIVIST_MNEMONIC_COLLISION`, and `ARCHIVIST_MNEMONIC_INTEGRITY_ERROR` to `publicImportFailures`. Preserve failed-outcome redaction, and assert the existing `failAndClean` or `discardStaged` path removes all source and index artifacts after a collision.
+
+- [ ] **Step 5: Run focused import validation**
+
+Run:
+
+```bash
+npm test -- test/documents/import-service.test.ts test/documents/durable-import.test.ts
+npm run typecheck
+```
+
+Expected: all focused tests and typecheck pass.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/documents/import-service.ts test/documents/import-service.test.ts test/documents/durable-import.test.ts test/helpers.ts
+git commit -m "feat(documents): assign mnemonics during import"
+```
+
+---
+
+### Task 4: Verify mnemonics during recovery and rebuild
+
+**Files:**
+
+- Modify: `src/documents/recovery-service.ts`
+- Modify: `src/documents/corpus-admin-service.ts`
+- Modify: `src/app/container.ts`
+- Modify: `test/documents/recovery.test.ts`
+- Modify: `test/documents/corpus-admin.test.ts`
+- Modify: `test/app/container.test.ts`
+- Modify: `test/helpers.ts`
+
+**Interfaces:**
+
+- Consumes: mnemonic-bearing incomplete and active versions from Tasks 1–2.
+- Consumes: the shared `ArchivistContainer.mnemonics` identity from Task 2.
+- Produces: `RecoveryServiceDependencies.mnemonics` and `CorpusAdminServiceDependencies.mnemonics`.
+
+- [ ] **Step 1: Write failing recovery and rebuild tests**
+
+Tamper a pending version so its mnemonic does not match its stored content hash, then run recovery and assert the version is failed and cleaned. For rebuild, use a registry test double whose `listManagedActiveVersions()` returns one ready version with a mismatched mnemonic; assert rebuild fails before publishing replacement index rows:
+
+```ts
+const report = await administration.rebuild({ confirmed: true });
+expect(report).toMatchObject({
+  outcome: "failed",
+  errors: [{ code: "ARCHIVIST_REBUILD_FAILED" }],
+});
+expect(await index.countByVersion(active.versionId)).toBe(originalChunkCount);
+```
+
+- [ ] **Step 2: Run focused tests and confirm RED**
+
+Run:
+
+```bash
+npm test -- test/documents/recovery.test.ts test/documents/corpus-admin.test.ts test/app/container.test.ts
+```
+
+Expected: recovery and rebuild do not yet receive or verify the shared identity.
+
+- [ ] **Step 3: Verify managed sources during recovery and rebuild**
 
 Inject the same `MnemonicIdentity` into recovery and corpus administration. Immediately after every managed-source hash check, add:
 
@@ -315,33 +458,33 @@ if (mnemonics.fromContentHash(version.contentHash) !== version.mnemonic) {
 }
 ```
 
-Recovery must fail and clean an incomplete version with a mismatched mnemonic. Rebuild must fail closed before index publication when any active managed version mismatches.
+Recovery must fail and clean an incomplete version with a mismatch. Rebuild must fail closed before index publication when any active managed version mismatches.
 
-- [ ] **Step 5: Reuse the container identity across lifecycle services**
+- [ ] **Step 4: Wire the shared identity into both services**
 
-Expose the identity loaded for the registry in Task 1 as `container.mnemonics`. Pass that same object to import, recovery, and corpus administration constructors. Do not reread the word list per document.
+Pass `container.mnemonics` to recovery and corpus administration constructors. Do not load another word list or construct another identity.
 
-- [ ] **Step 6: Run focused lifecycle validation**
+- [ ] **Step 5: Run focused lifecycle validation**
 
 Run:
 
 ```bash
-npm test -- test/documents/import-service.test.ts test/documents/durable-import.test.ts test/documents/recovery.test.ts test/documents/corpus-admin.test.ts test/app/container.test.ts
+npm test -- test/documents/recovery.test.ts test/documents/corpus-admin.test.ts test/app/container.test.ts
 npm run typecheck
 ```
 
 Expected: all focused tests and typecheck pass.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
-git add src/documents/import-service.ts src/documents/recovery-service.ts src/documents/corpus-admin-service.ts src/app/container.ts test/documents/import-service.test.ts test/documents/durable-import.test.ts test/documents/recovery.test.ts test/documents/corpus-admin.test.ts test/app/container.test.ts test/helpers.ts
-git commit -m "feat(documents): verify mnemonic lifecycle"
+git add src/documents/recovery-service.ts src/documents/corpus-admin-service.ts src/app/container.ts test/documents/recovery.test.ts test/documents/corpus-admin.test.ts test/app/container.test.ts test/helpers.ts
+git commit -m "feat(documents): verify mnemonics during recovery"
 ```
 
 ---
 
-### Task 3: Make mnemonics the public document reference
+### Task 5: Make mnemonics the public document reference
 
 **Files:**
 
@@ -455,66 +598,43 @@ git commit -m "feat(tools): use public mnemonic references"
 
 ---
 
-### Task 4: Bind mnemonics to multi-search evidence and publication
+### Task 6: Carry mnemonics into search evidence
 
 **Files:**
 
 - Modify: `src/retrieval/search-service.ts`
 - Modify: `src/evidence/run-store.ts`
-- Modify: `src/evidence/citations.ts`
-- Modify: `src/evidence/publication.ts`
-- Modify: `src/evidence/render.ts`
-- Modify: `src/app/container.ts`
 - Modify: `test/retrieval/search-service.test.ts`
 - Modify: `test/evidence/run-store.test.ts`
-- Modify: `test/evidence/citations.test.ts`
-- Modify: `test/evidence/publication.test.ts`
-- Modify: `test/evidence/render.test.ts`
-- Modify: `test/e2e/secure-vertical-slice.test.ts`
 
 **Interfaces:**
 
+- Consumes: active `DocumentSummary.mnemonic` values from Task 1.
 - Produces: `SearchResult.mnemonic`, `IssuedEvidence.mnemonic`, and `TrustedIssuedEvidence.mnemonic`.
 - Produces: `RunEvidenceStore.getIssuedFromRuns(queryRunIds, evidenceId)` returning the owning run and trusted evidence only when allowed.
-- Changes: `CitationEvidence` and `ResolvedCitation` gain `mnemonic: DocumentMnemonic`.
-- Changes: `CitationValidationRun` becomes `{ searches: readonly SearchResponse[]; evidence: ReadonlyMap<EvidenceId, CitationEvidence> }`.
-- Changes: `AnswerSubmission` becomes `{ searches: readonly SearchResponse[]; answer: unknown }`; searches are supplied by application state, never model input.
 
-- [ ] **Step 1: Write failing multi-search citation tests**
+- [ ] **Step 1: Write failing search and run-store tests**
 
-Create two successful search responses with different query runs and evidence, then submit one answer citing both:
+Import one document, search it, and assert the trusted mnemonic appears on both the public result and private issued evidence:
 
 ```ts
-const answer: GroundedAnswer = {
-  status: "grounded",
-  sections: [{
-    heading: "Answer",
-    claims: [{
-      text: "Both searches support this claim.",
-      citations: [
-        { evidenceId: first.evidenceId, quote: first.text },
-        { evidenceId: second.evidenceId, quote: second.text },
-      ],
-    }],
-  }],
-  limitations: [],
-};
-const published = await answers.submit({ searches: [firstSearch, secondSearch], answer });
-expect(published.rendered).toContain(`[${first.mnemonic}]`);
-expect(published.rendered).toContain(`[${second.mnemonic}]`);
+expect(search.results[0]).toMatchObject({ mnemonic });
+expect(runs.getIssued(search.queryRunId, search.results[0].evidenceId)).toMatchObject({
+  mnemonic,
+});
 ```
 
-Add a negative test where the second evidence ID belongs to a run omitted from `searches`; expect `ARCHIVIST_CITATION_EVIDENCE_INVALID`.
+Create two runs and assert `getIssuedFromRuns(new Set([firstRun]), secondEvidenceId)` returns `undefined`, while allowing both run IDs returns the second evidence with its owning run.
 
-- [ ] **Step 2: Run evidence tests and confirm RED**
+- [ ] **Step 2: Run search-evidence tests and confirm RED**
 
 Run:
 
 ```bash
-npm test -- test/retrieval/search-service.test.ts test/evidence/run-store.test.ts test/evidence/citations.test.ts test/evidence/publication.test.ts test/evidence/render.test.ts
+npm test -- test/retrieval/search-service.test.ts test/evidence/run-store.test.ts
 ```
 
-Expected: failures because search/evidence lacks mnemonics and publication accepts only one run.
+Expected: failures because search evidence lacks mnemonics and the run-set lookup does not exist.
 
 - [ ] **Step 3: Carry trusted mnemonics into issued evidence**
 
@@ -541,7 +661,82 @@ getIssuedFromRuns(
 
 It must consult the private owner map and return a defensive copy only when the owner belongs to the supplied set.
 
-- [ ] **Step 4: Validate a union of current-request searches**
+- [ ] **Step 4: Run focused search-evidence validation**
+
+Run:
+
+```bash
+npm test -- test/retrieval/search-service.test.ts test/evidence/run-store.test.ts
+npm run typecheck
+```
+
+Expected: all focused tests and typecheck pass.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/retrieval/search-service.ts src/evidence/run-store.ts test/retrieval/search-service.test.ts test/evidence/run-store.test.ts
+git commit -m "feat(evidence): bind mnemonics to search evidence"
+```
+
+---
+
+### Task 7: Validate and render evidence across multiple searches
+
+**Files:**
+
+- Modify: `src/evidence/citations.ts`
+- Modify: `src/evidence/publication.ts`
+- Modify: `src/evidence/render.ts`
+- Modify: `src/app/container.ts`
+- Modify: `test/evidence/citations.test.ts`
+- Modify: `test/evidence/publication.test.ts`
+- Modify: `test/evidence/render.test.ts`
+
+**Interfaces:**
+
+- Consumes: the Task 6 trusted mnemonic evidence and `RunEvidenceStore.getIssuedFromRuns()`.
+- Changes: `CitationEvidence` and `ResolvedCitation` gain `mnemonic: DocumentMnemonic`.
+- Changes: `CitationValidationRun` becomes `{ searches: readonly SearchResponse[]; evidence: ReadonlyMap<EvidenceId, CitationEvidence> }`.
+- Changes: `AnswerSubmission` becomes `{ searches: readonly SearchResponse[]; answer: unknown }`; searches are supplied by application state, never model input.
+
+- [ ] **Step 1: Write failing multi-search publication tests**
+
+Create two successful search responses with different query runs and evidence, then submit one answer citing both:
+
+```ts
+const answer: GroundedAnswer = {
+  status: "grounded",
+  sections: [{
+    heading: "Answer",
+    claims: [{
+      text: "Both searches support this claim.",
+      citations: [
+        { evidenceId: first.evidenceId, quote: first.text },
+        { evidenceId: second.evidenceId, quote: second.text },
+      ],
+    }],
+  }],
+  limitations: [],
+};
+const published = await answers.submit({ searches: [firstSearch, secondSearch], answer });
+expect(published.rendered).toContain(`[${first.mnemonic}]`);
+expect(published.rendered).toContain(`[${second.mnemonic}]`);
+```
+
+Add a negative test where the second evidence ID belongs to a run omitted from `searches`; expect `ARCHIVIST_CITATION_EVIDENCE_INVALID`.
+
+- [ ] **Step 2: Run focused tests and confirm RED**
+
+Run:
+
+```bash
+npm test -- test/evidence/citations.test.ts test/evidence/publication.test.ts test/evidence/render.test.ts
+```
+
+Expected: failures because publication accepts one run and rendering still emits `Source:` lines.
+
+- [ ] **Step 3: Validate a union of current-request searches**
 
 Refactor citation validation to accept `searches`. A cited evidence ID is valid when one successful search contains the same evidence ID, text, display name, and mnemonic as the trusted evidence map.
 
@@ -555,11 +750,11 @@ const successes = searches.filter((search) => search.kind === "success");
 // factual statuses -> every citation must resolve through a successful search
 ```
 
-- [ ] **Step 5: Simplify publication around the trusted scope**
+- [ ] **Step 4: Publish from the trusted search set**
 
 Remove the dormant single-query trace requirement from `AnswerPublicationService`. Validate the answer schema, build the allowed run set from `input.searches`, resolve every citation with `getIssuedFromRuns`, call the multi-search citation validator, and render the result. Keep deadline checks for the owning run of each cited evidence. Do not accept query-run IDs from model-controlled tool parameters.
 
-- [ ] **Step 6: Render compact deduplicated mnemonic labels**
+- [ ] **Step 5: Render compact deduplicated mnemonic labels**
 
 Keep line coordinates in `ResolvedCitation`, add its mnemonic, and replace `Source:` lines with one claim line:
 
@@ -572,40 +767,43 @@ lines.push([claim.text, ...labels].join(" "));
 
 Retain existing fixed limitation text. Add a test where two distinct evidence bindings share one mnemonic and assert that the visible label occurs once while both validated citations remain present.
 
-- [ ] **Step 7: Run focused evidence validation**
+- [ ] **Step 6: Run focused publication validation**
 
 Run:
 
 ```bash
-npm test -- test/retrieval/search-service.test.ts test/evidence/run-store.test.ts test/evidence/citations.test.ts test/evidence/publication.test.ts test/evidence/render.test.ts test/e2e/secure-vertical-slice.test.ts
+npm test -- test/evidence/citations.test.ts test/evidence/publication.test.ts test/evidence/render.test.ts
 npm run typecheck
 ```
 
 Expected: all focused tests and typecheck pass.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
-git add src/retrieval/search-service.ts src/evidence/run-store.ts src/evidence/citations.ts src/evidence/publication.ts src/evidence/render.ts src/app/container.ts test/retrieval/search-service.test.ts test/evidence/run-store.test.ts test/evidence/citations.test.ts test/evidence/publication.test.ts test/evidence/render.test.ts test/e2e/secure-vertical-slice.test.ts
-git commit -m "feat(evidence): publish mnemonic citations across searches"
+git add src/evidence/citations.ts src/evidence/publication.ts src/evidence/render.ts src/app/container.ts test/evidence/citations.test.ts test/evidence/publication.test.ts test/evidence/render.test.ts
+git commit -m "feat(evidence): publish citations across searches"
 ```
 
 ---
 
-### Task 5: Restore `submit_grounded_answer` with current-request scope
+### Task 8: Restore `submit_grounded_answer` with current-request scope
 
 **Files:**
 
 - Create: `src/pi/publication-turn.ts`
 - Create: `test/pi/publication-turn.test.ts`
 - Modify: `src/pi/tools.ts`
+- Modify: `src/pi/runtime.ts`
 - Modify: `test/pi/tools.test.ts`
+- Modify: `test/pi/runtime.test.ts`
 
 **Interfaces:**
 
 - Produces: `PublicationTurn.reset()`, `recordSearch(search)`, `searches()`, `hasSearches()`, `accept(rendered)`, `pendingRendering()`, and `complete()`.
 - Changes: `createArchivistTools(container, searchGate, publicationTurn)`.
 - Produces: active `submit_grounded_answer` using `AnswerSchema` directly as its model-controlled parameters.
+- Produces: one `PublicationTurn` owned by each Archivist runtime, exposed as `runtime.services.publicationTurn` for composition and shared with its tools.
 
 - [ ] **Step 1: Write failing publication-turn tests**
 
@@ -652,11 +850,11 @@ expect(result.terminate).not.toBe(true);
 expect(turn.pendingRendering()).toContain(`[${mnemonic}]`);
 ```
 
-Assert that the model-facing submit schema has `status`, `sections`, and `limitations`, but no `queryRunId`, `queryRunIds`, or `mnemonic` property.
+Assert that the model-facing submit schema has `status`, `sections`, and `limitations`, but no `queryRunId`, `queryRunIds`, or `mnemonic` property. Record one search, call `runtime.newSession()`, and assert `runtime.services.publicationTurn.searches()` is empty.
 
 - [ ] **Step 5: Restore the tool and record searches**
 
-After every actual search response, call `publicationTurn.recordSearch(searched)` before returning the tool result. Restore `submit_grounded_answer` with `AnswerSchema` parameters:
+Create one `PublicationTurn` per Archivist runtime, expose it as `runtime.services.publicationTurn`, pass it to `createArchivistTools`, and reset it beside the search gate on session replacement. After every actual search response, call `publicationTurn.recordSearch(searched)` before returning the tool result. Restore `submit_grounded_answer` with `AnswerSchema` parameters:
 
 ```ts
 const published = await container.answers.submit({
@@ -679,7 +877,7 @@ Update `search_corpus` and `read_evidence` text/details to include `Citation: [$
 Run:
 
 ```bash
-npm test -- test/pi/publication-turn.test.ts test/pi/tools.test.ts
+npm test -- test/pi/publication-turn.test.ts test/pi/tools.test.ts test/pi/runtime.test.ts
 npm run typecheck
 ```
 
@@ -688,32 +886,24 @@ Expected: all focused tests and typecheck pass.
 - [ ] **Step 7: Commit**
 
 ```bash
-git add src/pi/publication-turn.ts test/pi/publication-turn.test.ts src/pi/tools.ts test/pi/tools.test.ts
+git add src/pi/publication-turn.ts test/pi/publication-turn.test.ts src/pi/tools.ts src/pi/runtime.ts test/pi/tools.test.ts test/pi/runtime.test.ts
 git commit -m "feat(pi): restore grounded answer submission"
 ```
 
 ---
 
-### Task 6: Present the validated result as one assistant message
+### Task 9: Implement the publication guard
 
 **Files:**
 
 - Create: `src/pi/publication-guard.ts`
 - Create: `test/pi/publication-guard.test.ts`
-- Modify: `src/pi/resources.ts`
-- Modify: `src/pi/runtime.ts`
-- Modify: `resources/main-agent/AGENTS.md`
-- Modify: `test/pi/resources.test.ts`
-- Modify: `test/pi/runtime.test.ts`
-- Modify: `test/pi/session-compat.test.ts`
 
 **Interfaces:**
 
-- Consumes: the Task 5 `PublicationTurn` shared with tools.
+- Consumes: the Task 8 `PublicationTurn` shared with tools.
 - Produces: `finalizePublicationMessage(turn, message)` as a pure finalized-assistant transformation.
 - Produces: `createPublicationGuard(turn): InlineExtension` using Pi's supported `message_end` replacement hook.
-- Changes: `createArchivistResourceLoader` accepts the trusted inline guard plus isolated cwd, agent directory, and settings manager.
-- Runtime active tool count increases from 12 to 13.
 
 - [ ] **Step 1: Write failing pure guard tests**
 
@@ -761,7 +951,66 @@ Implement the five rules below in the pure `finalizePublicationMessage` function
 
 Use `message_start` for user messages and `session_start` to call `turn.reset()`.
 
-- [ ] **Step 4: Load only the bundled guard and policy**
+- [ ] **Step 4: Run focused guard validation**
+
+Run:
+
+```bash
+npm test -- test/pi/publication-guard.test.ts
+npm run typecheck
+```
+
+Expected: guard tests and typecheck pass.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/pi/publication-guard.ts test/pi/publication-guard.test.ts
+git commit -m "feat(pi): guard validated answer publication"
+```
+
+---
+
+### Task 10: Integrate the guard with Pi resources and runtime
+
+**Files:**
+
+- Modify: `src/pi/resources.ts`
+- Modify: `src/pi/runtime.ts`
+- Modify: `resources/main-agent/AGENTS.md`
+- Modify: `test/pi/resources.test.ts`
+- Modify: `test/pi/runtime.test.ts`
+- Modify: `test/pi/session-compat.test.ts`
+
+**Interfaces:**
+
+- Consumes: `createPublicationGuard(turn)` from Task 9.
+- Consumes: the Task 8 runtime-owned `PublicationTurn` already shared with tools.
+- Changes: `createArchivistResourceLoader` accepts the trusted inline guard plus isolated cwd, agent directory, and settings manager.
+- Runtime active tool count increases from 12 to 13.
+
+- [ ] **Step 1: Write failing resource and runtime tests**
+
+Assert the loader contains exactly the hidden bundled guard while ambient resources remain disabled. Assert runtime exposes exactly 13 tools, including `submit_grounded_answer`:
+
+```ts
+expect(runtime.session.getActiveToolNames()).toContain("submit_grounded_answer");
+expect(runtime.session.getActiveToolNames()).toHaveLength(13);
+```
+
+Keep the historical-session fixture and assert it still loads an older `submit_grounded_answer` tool call without rewriting stored history.
+
+- [ ] **Step 2: Run focused integration tests and confirm RED**
+
+Run:
+
+```bash
+npm test -- test/pi/resources.test.ts test/pi/runtime.test.ts test/pi/session-compat.test.ts
+```
+
+Expected: the resource loader does not load the guard and runtime still exposes 12 tools.
+
+- [ ] **Step 3: Load only the bundled guard and policy**
 
 Replace the hand-built empty extension runtime in `createArchivistResourceLoader` with `DefaultResourceLoader` configured as:
 
@@ -787,13 +1036,13 @@ await loader.reload();
 
 Keep the existing secure, no-follow bundled-policy file read. Tests must prove ambient extensions, skills, prompts, themes, and context files are still absent.
 
-- [ ] **Step 5: Share and reset the turn in runtime composition**
+- [ ] **Step 4: Share and reset the turn in runtime composition**
 
-Create one `PublicationTurn` per Archivist runtime. Pass it to `createArchivistTools` and `createArchivistResourceLoader`. Reset it beside the existing search-gate reset on session replacement.
+Pass the Task 8 runtime-owned `PublicationTurn` to `createArchivistResourceLoader` alongside the tools that already use it. Keep its existing reset beside the search-gate reset on session replacement.
 
 Update runtime assertions to exactly 13 tools and require `submit_grounded_answer` to be active.
 
-- [ ] **Step 6: Update the bundled operating policy**
+- [ ] **Step 5: Update the bundled operating policy**
 
 List `submit_grounded_answer` as the thirteenth allowed tool and add this concise procedure:
 
@@ -807,27 +1056,27 @@ requests is not valid for the current answer.
 
 Do not restore the old synthetic correction text.
 
-- [ ] **Step 7: Run focused runtime validation**
+- [ ] **Step 6: Run focused runtime validation**
 
 Run:
 
 ```bash
-npm test -- test/pi/publication-guard.test.ts test/pi/resources.test.ts test/pi/runtime.test.ts test/pi/session-compat.test.ts
+npm test -- test/pi/resources.test.ts test/pi/runtime.test.ts test/pi/session-compat.test.ts
 npm run typecheck
 ```
 
 Expected: all focused tests and typecheck pass; no ambient resource appears.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
-git add src/pi/publication-guard.ts test/pi/publication-guard.test.ts src/pi/resources.ts src/pi/runtime.ts resources/main-agent/AGENTS.md test/pi/resources.test.ts test/pi/runtime.test.ts test/pi/session-compat.test.ts
-git commit -m "feat(pi): publish one validated assistant answer"
+git add src/pi/resources.ts src/pi/runtime.ts resources/main-agent/AGENTS.md test/pi/resources.test.ts test/pi/runtime.test.ts test/pi/session-compat.test.ts
+git commit -m "feat(pi): integrate validated answer guard"
 ```
 
 ---
 
-### Task 7: Complete end-to-end and public documentation coverage
+### Task 11: Complete end-to-end and public documentation coverage
 
 **Files:**
 
