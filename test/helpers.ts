@@ -836,7 +836,6 @@ export async function makeOfflinePublicationServices(): Promise<OfflinePublicati
 	const app = await makeOfflineSearchService();
 	const answers = new AnswerPublicationService({
 		evidence: app.evidence,
-		traces: app.traces,
 	});
 	return { ...app, answers };
 }
