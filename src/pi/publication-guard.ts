@@ -11,8 +11,10 @@ type FinalizedMessage = MessageEndEvent["message"];
 
 type FinalizedAssistantMessage = Extract<FinalizedMessage, { role: "assistant" }>;
 
-function isGroundedAnswerSubmission(message: FinalizedAssistantMessage): boolean {
-	return message.content.some(
+function groundedAnswerSubmission(
+	message: FinalizedAssistantMessage,
+): FinalizedAssistantMessage["content"][number] | undefined {
+	return message.content.find(
 		(block) => block.type === "toolCall" && block.name === "submit_grounded_answer",
 	);
 }
@@ -36,18 +38,26 @@ export function finalizePublicationMessage(
 		};
 	}
 
-	if (isGroundedAnswerSubmission(message)) {
+	const submission = groundedAnswerSubmission(message);
+	if (submission !== undefined) {
+		if (turn.isComplete()) {
+			return { ...message, content: [] };
+		}
+		if (turn.finalizeSubmission()) {
+			return { ...message, content: [submission] };
+		}
+		turn.complete();
 		return {
 			...message,
-			content: message.content.filter(
-				(block) => block.type === "toolCall" && block.name === "submit_grounded_answer",
-			),
+			content: [{ type: "text", text: SAFE_FAILURE }],
 		};
 	}
 
 	if (hasToolCall(message)) return message;
 
-	if (turn.hasSearches()) {
+	if (turn.requiresEnforcement()) {
+		if (turn.isComplete()) return { ...message, content: [] };
+		turn.complete();
 		return {
 			...message,
 			content: [{ type: "text", text: SAFE_FAILURE }],
@@ -63,7 +73,7 @@ export function transformPublicationMarkdown(
 	context: MarkdownTransformContext,
 ): string {
 	if (
-		turn.hasSearches() &&
+		turn.requiresEnforcement() &&
 		context.isStreaming &&
 		(context.messageType === "assistant" || context.messageType === "assistant-thinking")
 	) {

@@ -40,8 +40,15 @@ it("records isolated search snapshots and resets them", () => {
 	expect(turn.searches()).toEqual([]);
 });
 
-it("rejects another accepted rendering until the pending rendering completes or resets", () => {
+it("permits one finalized submission and keeps completion closed until reset", () => {
 	const turn = new PublicationTurn();
+
+	expect(turn.requiresEnforcement()).toBe(false);
+	expect(turn.finalizeSubmission()).toBe(true);
+	expect(turn.requiresEnforcement()).toBe(true);
+	expect(turn.finalizeSubmission()).toBe(false);
+	expect(turn.beginSubmission()).toBe(true);
+	expect(turn.beginSubmission()).toBe(false);
 
 	turn.accept("Validated answer. [senso-udell-coarb-3389]");
 	expect(turn.pendingRendering()).toBe("Validated answer. [senso-udell-coarb-3389]");
@@ -49,9 +56,15 @@ it("rejects another accepted rendering until the pending rendering completes or 
 
 	turn.complete();
 	expect(turn.pendingRendering()).toBeUndefined();
-	expect(() => turn.accept("Replacement rendering.")).not.toThrow();
+	expect(turn.isComplete()).toBe(true);
+	expect(turn.finalizeSubmission()).toBe(false);
+	expect(turn.beginSubmission()).toBe(false);
+	expect(() => turn.accept("Replacement rendering.")).toThrow();
 
 	turn.reset();
+	turn.reset();
 	expect(turn.pendingRendering()).toBeUndefined();
-	expect(() => turn.accept("Rendering after reset.")).not.toThrow();
+	expect(turn.requiresEnforcement()).toBe(false);
+	expect(turn.isComplete()).toBe(false);
+	expect(turn.finalizeSubmission()).toBe(true);
 });

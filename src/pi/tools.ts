@@ -427,6 +427,9 @@ export function createArchivistTools(
 				if (!Value.Check(AnswerSchema, params)) {
 					return error("ARCHIVIST_TOOL_INPUT_INVALID");
 				}
+				if (!publicationTurn.beginSubmission()) {
+					return error("ARCHIVIST_TOOL_FAILED");
+				}
 				try {
 					const published = await container.answers.submit({
 						searches: publicationTurn.searches(),

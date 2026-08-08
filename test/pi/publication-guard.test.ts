@@ -1,16 +1,21 @@
 import { expect, it } from "vitest";
-import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
 import type {
 	ExtensionAPI,
 	MarkdownTransformContext,
 	MarkdownTransformer,
+	MessageEndEvent,
 } from "@earendil-works/pi-coding-agent";
 import type { SearchResponse } from "../../src/retrieval/search-service.js";
 import {
 	createPublicationGuard,
 	finalizePublicationMessage,
+	transformPublicationMarkdown,
 } from "../../src/pi/publication-guard.js";
 import { PublicationTurn } from "../../src/pi/publication-turn.js";
+
+type FinalizedMessage = MessageEndEvent["message"];
+type AssistantMessage = Extract<FinalizedMessage, { role: "assistant" }>;
+type UserMessage = Extract<FinalizedMessage, { role: "user" }>;
 
 const usage = {
 	input: 0,
@@ -61,11 +66,12 @@ it("removes draft prose from a grounded-answer submission but keeps its tool cal
 	});
 });
 
-it("removes non-submission tool calls from a grounded-answer submission", () => {
+it("keeps only the first submission call from the first mixed submission message", () => {
 	const turn = new PublicationTurn();
 	const submission = { type: "toolCall" as const, id: "submit-1", name: "submit_grounded_answer", arguments: {} };
 	const message = assistant([
 		submission,
+		{ type: "toolCall", id: "submit-2", name: "submit_grounded_answer", arguments: {} },
 		{ type: "toolCall", id: "search-1", name: "search_corpus", arguments: { question: "Question" } },
 		{ type: "toolCall", id: "admin-1", name: "corpus_status", arguments: {} },
 	]);
@@ -76,8 +82,10 @@ it("removes non-submission tool calls from a grounded-answer submission", () => 
 	});
 });
 
-it("replaces the next assistant response with the pending validated rendering", () => {
+it("replaces the next assistant response with the pending validated rendering once", () => {
 	const turn = new PublicationTurn();
+	turn.finalizeSubmission();
+	turn.beginSubmission();
 	turn.accept("Canonical answer. [senso-udell-coarb-3389]");
 	const message = assistant([{ type: "text", text: "Arbitrary assistant text." }]);
 
@@ -86,6 +94,18 @@ it("replaces the next assistant response with the pending validated rendering", 
 		content: [{ type: "text", text: "Canonical answer. [senso-udell-coarb-3389]" }],
 	});
 	expect(turn.pendingRendering()).toBeUndefined();
+	expect(turn.isComplete()).toBe(true);
+
+	const laterSubmission = assistant([{
+		type: "toolCall",
+		id: "submit-late",
+		name: "submit_grounded_answer",
+		arguments: {},
+	}]);
+	expect(finalizePublicationMessage(turn, laterSubmission)).toEqual({
+		...laterSubmission,
+		content: [],
+	});
 });
 
 it("replaces unsubmitted prose after a search with the safe failure", () => {
@@ -97,6 +117,49 @@ it("replaces unsubmitted prose after a search with the safe failure", () => {
 		...message,
 		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
 	});
+});
+
+it("enforces safe failure after a no-search submission that cannot render", () => {
+	const turn = new PublicationTurn();
+	const submission = assistant([{
+		type: "toolCall",
+		id: "submit-invalid",
+		name: "submit_grounded_answer",
+		arguments: {},
+	}]);
+
+	expect(finalizePublicationMessage(turn, submission)).toEqual(submission);
+	expect(turn.requiresEnforcement()).toBe(true);
+
+	const streamingAssistant = {
+		messageType: "assistant" as const,
+		isStreaming: true,
+		availableWidth: 80,
+	};
+	expect(transformPublicationMarkdown(turn, "Uncited draft.", streamingAssistant)).toBe("");
+	expect(transformPublicationMarkdown(turn, "Private reasoning.", {
+		...streamingAssistant,
+		messageType: "assistant-thinking",
+	})).toBe("");
+
+	const followUp = assistant([{ type: "text", text: "Uncited follow-up." }]);
+	expect(finalizePublicationMessage(turn, followUp)).toEqual({
+		...followUp,
+		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+	});
+	expect(turn.isComplete()).toBe(true);
+});
+
+it("leaves ordinary no-search assistant prose unchanged", () => {
+	const turn = new PublicationTurn();
+	const message = assistant([{ type: "text", text: "Ordinary answer." }]);
+
+	expect(finalizePublicationMessage(turn, message)).toBe(message);
+	expect(transformPublicationMarkdown(turn, "Ordinary draft.", {
+		messageType: "assistant",
+		isStreaming: true,
+		availableWidth: 80,
+	})).toBe("Ordinary draft.");
 });
 
 it("leaves assistant messages with ordinary tool calls unchanged", () => {
@@ -122,7 +185,8 @@ it("suppresses post-search streaming assistant markdown at the renderer boundary
 			markdownTransformer = transformer;
 		},
 	} as unknown as ExtensionAPI;
-	guard.factory(pi);
+	if (typeof guard === "function") guard(pi);
+	else guard.factory(pi);
 
 	const renderMarkdown = (markdown: string, context: MarkdownTransformContext): string =>
 		markdownTransformer?.(markdown, context) ?? markdown;
@@ -151,7 +215,8 @@ it("resets publication state for session starts and user messages through the in
 		},
 		registerMarkdownTransformer() {},
 	} as unknown as ExtensionAPI;
-	guard.factory(pi);
+	if (typeof guard === "function") guard(pi);
+	else guard.factory(pi);
 	const sessionStart = handlers.get("session_start")?.[0];
 	const messageStart = handlers.get("message_start")?.[0];
 	if (sessionStart === undefined || messageStart === undefined) {
@@ -159,16 +224,26 @@ it("resets publication state for session starts and user messages through the in
 	}
 
 	recordSearch(turn);
+	turn.finalizeSubmission();
+	turn.beginSubmission();
 	turn.accept("Validated answer.");
+	turn.complete();
 	await sessionStart({ type: "session_start", reason: "startup" } as never, undefined as never);
 	await sessionStart({ type: "session_start", reason: "startup" } as never, undefined as never);
 	expect(turn.hasSearches()).toBe(false);
 	expect(turn.pendingRendering()).toBeUndefined();
+	expect(turn.requiresEnforcement()).toBe(false);
+	expect(turn.isComplete()).toBe(false);
 
 	recordSearch(turn);
+	turn.finalizeSubmission();
+	turn.beginSubmission();
 	turn.accept("Validated answer.");
+	turn.complete();
 	await messageStart({ type: "message_start", message: user() } as never, undefined as never);
 	await messageStart({ type: "message_start", message: user() } as never, undefined as never);
 	expect(turn.hasSearches()).toBe(false);
 	expect(turn.pendingRendering()).toBeUndefined();
+	expect(turn.requiresEnforcement()).toBe(false);
+	expect(turn.isComplete()).toBe(false);
 });

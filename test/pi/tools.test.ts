@@ -199,6 +199,31 @@ it("redacts invalid grounded answer submissions without accepting a rendering", 
 	expect(turn.pendingRendering()).toBeUndefined();
 });
 
+it("rejects submission execution after the request has completed", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const turn = new PublicationTurn();
+	turn.finalizeSubmission();
+	turn.beginSubmission();
+	turn.accept("Already published.");
+	turn.complete();
+	const submit = vi.spyOn(app.answers, "submit");
+	const tools = createArchivistTools(app, undefined, turn);
+
+	const rejected = await executeTool(tools, "submit_grounded_answer", {
+		status: "no_evidence",
+		sections: [],
+		limitations: ["No evidence was found."],
+	});
+
+	expect(rejected).toEqual({
+		content: [{ type: "text", text: "The Archivist request could not be completed." }],
+		details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED" },
+	});
+	expect(submit).not.toHaveBeenCalled();
+});
+
 it("validates every schema before calling a service", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
