@@ -1,7 +1,7 @@
 # Mnemonic Citation System Design
 
 **Date:** 2026-08-07
-**Status:** Approved design; written review pending
+**Status:** Approved
 
 ## Goal
 
