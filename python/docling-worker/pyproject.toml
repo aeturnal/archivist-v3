@@ -1,0 +1,10 @@
+[project]
+name = "archivist-docling-worker"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "docling==2.118.1",
+  "docling-core[chunking-openai]==2.91.0",
+  "semchunk==3.2.5",
+  "tiktoken==0.12.0",
+]
