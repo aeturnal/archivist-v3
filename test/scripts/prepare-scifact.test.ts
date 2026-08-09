@@ -84,16 +84,38 @@ it("hashes, verifies, and diagnoses malformed pinned archive input", () => {
 	);
 });
 
-it("normalizes only the approved duplicate citation in the official archive", () => {
-	const claims = normalizeOfficialArchiveClaims([
-		{ id: 1245, cited_doc_ids: [7662395, 7662395] },
-		{ id: 1, cited_doc_ids: [10] },
+it("keeps duplicate training citations invalid while repairing approved development claim 1245", async () => {
+	const duplicateCitation = {
+		id: 1245,
+		claim: "A duplicated citation.",
+		evidence: {},
+		cited_doc_ids: [7662395, 7662395],
+	};
+	const root = join(await temporaryDirectory(), "scifact");
+
+	expect(normalizeOfficialArchiveClaims([duplicateCitation], "training")).toEqual([duplicateCitation]);
+	expect(normalizeOfficialArchiveClaims([duplicateCitation], "development")).toEqual([
+		{ ...duplicateCitation, cited_doc_ids: [7662395] },
 	]);
 
-	expect(claims).toEqual([
-		{ id: 1245, cited_doc_ids: [7662395] },
-		{ id: 1, cited_doc_ids: [10] },
-	]);
+	await expect(prepareSciFact({
+		destination: root,
+		corpusRows: [{ ...corpusRows[0], doc_id: 7662395 }],
+		trainClaims: [duplicateCitation],
+		devClaims: [],
+		expectedCounts: { corpus: 1, train: 1, dev: 0 },
+	})).rejects.toThrow("Duplicate cited document ID: 7662395");
+
+	await prepareSciFact({
+		destination: root,
+		corpusRows: [{ ...corpusRows[0], doc_id: 7662395 }],
+		trainClaims: completeTrainClaims(7662395),
+		devClaims: normalizeOfficialArchiveClaims([duplicateCitation], "development"),
+		expectedCounts: { corpus: 1, train: 50, dev: 1 },
+	});
+
+	const verification = await readFile(join(root, "eval", "dev", "verification.jsonl"), "utf8");
+	expect(verification).toContain('"cited_document_ids":["7662395"]');
 });
 
 it("converts original SciFact rows into sorted corpus and evaluation records", async () => {

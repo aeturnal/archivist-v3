@@ -77,7 +77,8 @@ export function parseJsonLines(text, label) {
 	return rows;
 }
 
-export function normalizeOfficialArchiveClaims(claimRows) {
+export function normalizeOfficialArchiveClaims(claimRows, split) {
+	if (split !== "development") return claimRows;
 	return claimRows.map((claim) => (
 		claim?.id === 1245
 			&& Array.isArray(claim.cited_doc_ids)
@@ -370,8 +371,8 @@ async function preparePinnedSciFact() {
 		return prepareSciFact({
 			destination: join(homedir(), "Documents", "Archivist", "scifact"),
 			corpusRows: rows[0],
-			trainClaims: normalizeOfficialArchiveClaims(rows[1]),
-			devClaims: normalizeOfficialArchiveClaims(rows[2]),
+			trainClaims: rows[1],
+			devClaims: normalizeOfficialArchiveClaims(rows[2], "development"),
 			expectedCounts: productionCounts,
 		});
 	} finally {
