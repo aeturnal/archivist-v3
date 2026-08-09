@@ -1,9 +1,21 @@
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { x as extract } from "tar";
 
 const maximumBatchBytes = 100 * 1024 * 1024;
 const smokeSeed = "archivist-scifact-smoke-v1";
+const sourceUrl = "https://scifact.s3-us-west-2.amazonaws.com/release/latest/data.tar.gz";
+const sourceDigest = "11c621288d41ac144d29b13b0f8503b3820b7d6e8b1f6ff24dff335c196d76be";
+const sourceRevision = "68b98a56d93e0f9da0d2aab4e6c3294699a0f72e";
+const productionCounts = { corpus: 5183, train: 809, dev: 300 };
+const archiveMembers = new Set([
+	"data/corpus.jsonl",
+	"data/claims_train.jsonl",
+	"data/claims_dev.jsonl",
+]);
 
 function decimalId(value, label) {
 	if (!Number.isSafeInteger(value) || value < 0) {
@@ -42,6 +54,41 @@ function smokeHash(claimId) {
 	return createHash("sha256").update(`${smokeSeed}:${claimId}`).digest("hex");
 }
 
+export function sha256Hex(bytes) {
+	return createHash("sha256").update(bytes).digest("hex");
+}
+
+export function assertSourceDigest(bytes, expectedDigest) {
+	if (sha256Hex(bytes) !== expectedDigest) {
+		throw new Error("SciFact archive digest mismatch.");
+	}
+}
+
+export function parseJsonLines(text, label) {
+	const rows = [];
+	for (const line of text.split("\n")) {
+		if (line.trim().length === 0) continue;
+		try {
+			rows.push(JSON.parse(line));
+		} catch {
+			throw new Error(`Invalid ${label} JSONL row ${rows.length + 1}`);
+		}
+	}
+	return rows;
+}
+
+export function normalizeOfficialArchiveClaims(claimRows) {
+	return claimRows.map((claim) => (
+		claim?.id === 1245
+			&& Array.isArray(claim.cited_doc_ids)
+			&& claim.cited_doc_ids.length === 2
+			&& claim.cited_doc_ids[0] === 7662395
+			&& claim.cited_doc_ids[1] === 7662395
+			? { ...claim, cited_doc_ids: [claim.cited_doc_ids[0]] }
+			: claim
+	));
+}
+
 function jsonLines(rows) {
 	return `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
 }
@@ -51,6 +98,10 @@ function readme(counts) {
 
 Prepared from the original AllenAI SciFact corpus and claim records.
 
+- Source archive: ${sourceUrl}
+- Source SHA-256: ${sourceDigest}
+- Official repository revision: ${sourceRevision}
+- Archive-adapter normalization: official development claim 1245 has repeated \`cited_doc_ids: [7662395, 7662395]\`; before strict conversion, the adapter reduces only this known conflict to \`[7662395]\`, preserving first occurrence order. Other duplicate cited IDs remain invalid and are rejected.
 - Corpus: ${counts.corpus} documents
 - Training claims: ${counts.train} claims
 - Development claims: ${counts.dev} claims
@@ -285,4 +336,56 @@ export async function prepareSciFact({
 	}
 
 	return actualCounts;
+}
+
+async function preparePinnedSciFact() {
+	const response = await fetch(sourceUrl);
+	if (!response.ok) {
+		throw new Error(`SciFact archive request failed: ${response.status} ${response.statusText}`);
+	}
+	const archive = Buffer.from(await response.arrayBuffer());
+	assertSourceDigest(archive, sourceDigest);
+
+	const temporarySource = await mkdtemp(join(tmpdir(), "archivist-scifact-source-"));
+	try {
+		const archivePath = join(temporarySource, "data.tar.gz");
+		await writeFile(archivePath, archive);
+		await extract({
+			cwd: temporarySource,
+			file: archivePath,
+			strict: true,
+			filter: (path, entry) => archiveMembers.has(path) && entry.type === "File",
+		});
+
+		const rows = await Promise.all([...archiveMembers].map(async (member) => {
+			try {
+				return parseJsonLines(await readFile(join(temporarySource, member), "utf8"), member);
+			} catch (error) {
+				if (error && typeof error === "object" && error.code === "ENOENT") {
+					throw new Error(`Missing SciFact archive member: ${member}`);
+				}
+				throw error;
+			}
+		}));
+		return prepareSciFact({
+			destination: join(homedir(), "Documents", "Archivist", "scifact"),
+			corpusRows: rows[0],
+			trainClaims: normalizeOfficialArchiveClaims(rows[1]),
+			devClaims: normalizeOfficialArchiveClaims(rows[2]),
+			expectedCounts: productionCounts,
+		});
+	} finally {
+		await rm(temporarySource, { recursive: true, force: true });
+	}
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	preparePinnedSciFact()
+		.then((counts) => {
+			console.log(`Prepared SciFact: ${counts.corpus} documents, ${counts.train} train claims, ${counts.dev} development claims, 50 smoke claims, 21 import groups.`);
+		})
+		.catch((error) => {
+			console.error(`SciFact preparation failed: ${error instanceof Error ? error.message : String(error)}`);
+			process.exitCode = 1;
+		});
 }

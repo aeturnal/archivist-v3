@@ -2,7 +2,14 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { temporaryDirectory } from "../helpers.js";
-import { prepareSciFact, selectSmokeClaims } from "../../scripts/prepare-scifact.mjs";
+import {
+	assertSourceDigest,
+	normalizeOfficialArchiveClaims,
+	parseJsonLines,
+	prepareSciFact,
+	selectSmokeClaims,
+	sha256Hex,
+} from "../../scripts/prepare-scifact.mjs";
 
 const corpusRows = [
 	{
@@ -66,6 +73,28 @@ function categoryCounts(claims: ReturnType<typeof smokeClaim>[]) {
 		return counts;
 	}, { SUPPORT: 0, CONTRADICT: 0, NOINFO: 0 });
 }
+
+it("hashes, verifies, and diagnoses malformed pinned archive input", () => {
+	expect(sha256Hex(Buffer.from("test"))).toBe(
+		"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+	);
+	expect(() => parseJsonLines("{bad}\n", "claims")).toThrow("Invalid claims JSONL row 1");
+	expect(() => assertSourceDigest(Buffer.from("wrong"), "expected")).toThrow(
+		"SciFact archive digest mismatch.",
+	);
+});
+
+it("normalizes only the approved duplicate citation in the official archive", () => {
+	const claims = normalizeOfficialArchiveClaims([
+		{ id: 1245, cited_doc_ids: [7662395, 7662395] },
+		{ id: 1, cited_doc_ids: [10] },
+	]);
+
+	expect(claims).toEqual([
+		{ id: 1245, cited_doc_ids: [7662395] },
+		{ id: 1, cited_doc_ids: [10] },
+	]);
+});
 
 it("converts original SciFact rows into sorted corpus and evaluation records", async () => {
 	const root = join(await temporaryDirectory(), "scifact");
