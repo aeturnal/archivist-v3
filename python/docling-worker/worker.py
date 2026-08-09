@@ -9,6 +9,17 @@ PROTOCOL_VERSION = "archivist-docling-v1"
 MAX_REQUEST_BYTES = 100 * 1024 * 1024
 MAX_RESPONSE_BYTES = 128 * 1024 * 1024
 REQUEST_KEYS = {"protocolVersion", "requestId", "mediaType", "sourceText", "maxTokens"}
+ALLOWED_MEDIA_TYPES = {"text/markdown", "text/plain"}
+
+
+def valid_request_id(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def error_response(request_id: str | None) -> dict[str, object]:
@@ -32,8 +43,8 @@ def valid_request(request: object) -> bool:
         isinstance(request, dict)
         and set(request) == REQUEST_KEYS
         and request["protocolVersion"] == PROTOCOL_VERSION
-        and isinstance(request["requestId"], str)
-        and isinstance(request["mediaType"], str)
+        and valid_request_id(request["requestId"])
+        and request["mediaType"] in ALLOWED_MEDIA_TYPES
         and isinstance(request["sourceText"], str)
         and isinstance(request["maxTokens"], int)
         and not isinstance(request["maxTokens"], bool)
@@ -57,7 +68,7 @@ def serve(
         request_id = None
         try:
             request = json.loads(line.decode("utf-8"))
-            if isinstance(request, dict) and isinstance(request.get("requestId"), str):
+            if isinstance(request, dict) and valid_request_id(request.get("requestId")):
                 request_id = request["requestId"]
             if not valid_request(request):
                 raise ValueError

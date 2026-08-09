@@ -81,6 +81,24 @@ class TestWorker(unittest.TestCase):
             [{**ERROR_RESPONSE, "requestId": "req-1"}],
         )
 
+    def test_rejects_unsupported_media_type_at_the_protocol_boundary(self):
+        with patch("worker.chunk_document", return_value=[candidate()]):
+            responses = self.response_lines(request_line(mediaType="application/pdf"))
+
+        self.assertEqual(responses, [{**ERROR_RESPONSE, "requestId": "req-1"}])
+
+    def test_rejects_lone_surrogate_request_id_and_continues(self):
+        try:
+            responses = self.response_lines(
+                request_line(requestId="\ud800") + request_line(requestId="req-2")
+            )
+        except UnicodeEncodeError as error:
+            self.fail(f"worker failed to emit a protocol error: {error}")
+
+        self.assertEqual(responses[0], ERROR_RESPONSE)
+        self.assertTrue(responses[1]["ok"])
+        self.assertEqual(responses[1]["requestId"], "req-2")
+
     def test_rejects_invalid_utf8_without_echoing_source_text(self):
         output = self.serve(b'{"sourceText":"private source \xff"}\n')
 
