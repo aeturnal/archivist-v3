@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -266,6 +266,34 @@ async function writeEvaluation(temporary, name, claims) {
 	]);
 }
 
+export async function publishStagedDirectory(
+	stagedDirectory,
+	destination,
+	{ copyEntry = cp } = {},
+) {
+	try {
+		await mkdir(destination);
+	} catch (error) {
+		if (error && typeof error === "object" && error.code === "EEXIST") {
+			throw new Error(`Destination already exists: ${destination}`);
+		}
+		throw error;
+	}
+
+	try {
+		for (const entry of await readdir(stagedDirectory)) {
+			await copyEntry(join(stagedDirectory, entry), join(destination, entry), {
+				recursive: true,
+				force: false,
+				errorOnExist: true,
+			});
+		}
+	} catch (error) {
+		await rm(destination, { recursive: true, force: true });
+		throw error;
+	}
+}
+
 export async function prepareSciFact({
 	destination,
 	corpusRows,
@@ -320,18 +348,7 @@ export async function prepareSciFact({
 			writeEvaluation(temporary, "dev", dev),
 			writeEvaluation(temporary, "smoke", smoke),
 		]);
-		try {
-			await cp(temporary, destination, { recursive: true, force: false, errorOnExist: true });
-		} catch (error) {
-			if (error && typeof error === "object" && (
-				error.code === "EEXIST" || error.code === "EISDIR"
-				|| error.code === "ERR_FS_CP_EEXIST" || error.code === "ERR_FS_CP_EISDIR"
-				|| error.code === "ERR_FS_CP_DIR_TO_NON_DIR"
-			)) {
-				throw new Error(`Destination already exists: ${destination}`);
-			}
-			throw error;
-		}
+		await publishStagedDirectory(temporary, destination);
 	} finally {
 		await rm(temporary, { recursive: true, force: true });
 	}

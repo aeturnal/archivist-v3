@@ -7,6 +7,7 @@ import {
 	normalizeOfficialArchiveClaims,
 	parseJsonLines,
 	prepareSciFact,
+	publishStagedDirectory,
 	selectSmokeClaims,
 	sha256Hex,
 } from "../../scripts/prepare-scifact.mjs";
@@ -276,6 +277,29 @@ it("rejects duplicate cited document IDs", async () => {
 		devClaims: [],
 		expectedCounts: { corpus: 1, train: 1, dev: 0 },
 	})).rejects.toThrow("Duplicate cited document ID: 10");
+});
+
+it("removes a destination it reserved when publication fails and allows retry", async () => {
+	const root = await temporaryDirectory();
+	const staged = join(root, "staged");
+	const destination = join(root, "scifact");
+	await mkdir(join(staged, "corpus"), { recursive: true });
+	await Promise.all([
+		writeFile(join(staged, "README.md"), "staged readme", "utf8"),
+		writeFile(join(staged, "corpus", "10.md"), "staged corpus", "utf8"),
+	]);
+
+	await expect(publishStagedDirectory(staged, destination, {
+		copyEntry: async (_source, target) => {
+			await writeFile(target, "partial copy", "utf8");
+			throw new Error("injected copy failure");
+		},
+	})).rejects.toThrow("injected copy failure");
+	await expect(readdir(destination)).rejects.toMatchObject({ code: "ENOENT" });
+
+	await publishStagedDirectory(staged, destination);
+	expect(await readFile(join(destination, "README.md"), "utf8")).toBe("staged readme");
+	expect(await readFile(join(destination, "corpus", "10.md"), "utf8")).toBe("staged corpus");
 });
 
 it("leaves a pre-existing temporary-looking sibling untouched", async () => {
