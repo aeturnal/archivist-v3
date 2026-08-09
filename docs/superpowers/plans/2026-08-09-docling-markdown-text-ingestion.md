@@ -4,128 +4,90 @@
 
 **Goal:** Replace `markdown-atomic-v2` with a local, stock Docling `HybridChunker` path for Markdown and plain text, using canonical Docling chunk text for citations and contextualized text for embeddings.
 
-**Architecture:** A pinned Python worker owns Docling conversion and chunking. A bounded Node JSON-lines client validates every response and turns candidates into existing Archivist chunk records. Import, rebuild, and recovery each reuse one lazy worker session for the operation; indexed `text` remains citable while only `embeddingText` is sent to the embedding provider.
+**Architecture:** A pinned Python worker owns Docling conversion and chunking. A bounded Node JSON-lines client validates every response and turns candidates into existing Archivist chunk records. Import, rebuild, and recovery each reuse one lazy worker session; indexed `text` remains citable while only `embeddingText` is sent to the embedding provider.
 
 **Tech Stack:** Node.js 22, TypeScript 5.9, TypeBox, Vitest, Python 3.12, uv, Docling 2.118.1, docling-core 2.91.0, tiktoken 0.12.0, semchunk 3.2.5.
 
 ## Global Constraints
 
-- Support only `.md`, `.markdown`, and `.txt` through media types `text/markdown` and `text/plain`.
-- Use stock Docling conversion, stock `HybridChunker`, and stock `chunker.contextualize`; do not add a custom serializer.
+- Support only `.md`, `.markdown`, and `.txt` through `text/markdown` and `text/plain`.
+- Use stock Docling conversion, `HybridChunker`, and `chunker.contextualize`; do not add a custom serializer.
 - Treat worker `chunk.text` as canonical citable text. Preserve the managed original, but do not map chunks to raw Markdown offsets.
-- Do not persist a Docling JSON sidecar. The indexed chunk text and payload digest are the durable citation artifact.
-- Keep `embeddingText`, Docling item references, and token count transient; do not change the Lance chunk schema.
-- Use `text-embedding-3-small` tokenization through `cl100k_base`, `merge_peers=True`, no overlap, and an initial production maximum of 1,024 contextualized tokens.
-- Compare 512, 768, 1,024, and 1,536 tokens over all 5,183 SciFact documents before approving ingestion.
-- The worker must remain local and offline at runtime. It must not read supplied paths, access credentials, call embedding providers, or download model artifacts.
-- Remove `markdown-atomic-v2` completely. Add no fallback, migration, compatibility shim, automatic rebuild, or mismatch repair.
+- Do not persist a Docling JSON sidecar or change the Lance chunk schema.
+- Keep `embeddingText`, Docling item references, and token count transient.
+- Use `cl100k_base`, `merge_peers=True`, no overlap, and an initial production maximum of 1,024 contextualized tokens.
+- Compare 512, 768, 1,024, and 1,536 tokens over all 5,183 SciFact documents before changing production ingestion.
+- Keep the worker local and offline at runtime. It must not read supplied paths, access credentials, call embedding providers, or download model artifacts.
+- Remove `markdown-atomic-v2` completely. Add no final fallback, migration, compatibility path, automatic rebuild, or mismatch repair.
 - Do not import SciFact or call OpenAI while implementing or verifying this plan.
+- Tasks 11–18 form one ordered transition. Do not release or deploy an intermediate commit from that sequence.
 
 ---
 
 ## File Responsibility Map
 
-### Create
+### Python worker
 
-- `python/docling-worker/pyproject.toml` — exact Python runtime dependencies and Python version.
-- `python/docling-worker/uv.lock` — complete reproducible Python dependency lock.
-- `python/docling-worker/worker.py` — bounded JSON-lines server, Docling conversion, `HybridChunker`, and contextualization.
-- `python/docling-worker/test_worker.py` — direct offline worker behavior and protocol tests.
-- `src/documents/docling-protocol.ts` — TypeBox protocol schemas and independent response validation.
-- `src/documents/docling-chunks.ts` — candidate-to-`DoclingChunkDraft` conversion and deterministic virtual-canonical-stream coordinates.
-- `src/documents/docling-worker-client.ts` — lazy child-process session, limits, timeout, and orderly shutdown.
-- `test/documents/docling-protocol.test.ts` — independent Node validation and canonical-coordinate tests.
-- `test/documents/docling-worker-client.test.ts` — fake-process success and failure-boundary tests.
-- `scripts/analyze-scifact-chunks.ts` — provider-free four-size SciFact chunk analysis.
-- `test/scripts/analyze-scifact-chunks.test.ts` — deterministic report aggregation tests.
-- `docs/superpowers/reports/2026-08-09-scifact-docling-chunks.json` — generated summary from the final dry run.
+- `python/docling-worker/pyproject.toml` and `uv.lock` — exact Python environment.
+- `python/docling-worker/docling_pipeline.py` — pure conversion and chunk-candidate generation.
+- `python/docling-worker/worker.py` — bounded JSON-lines transport only.
+- `python/docling-worker/test_environment.py`, `test_docling_pipeline.py`, and `test_worker.py` — separate environment, pipeline, and transport tests.
 
-### Modify
+### Node chunking boundary
 
-- `package.json` — package the worker files and add worker setup, test, and analysis scripts.
-- `.gitignore` — exclude the worker `.venv`.
-- `src/domain/contracts.ts` — replace the current Layer 2 fingerprint literals with Docling settings while leaving the stored chunk shape unchanged.
-- `src/config/fingerprint.ts` — hash the new Docling settings and remove character-target settings.
-- `src/retrieval/search-service.ts` — accept only current or Layer 1 chunking-version values at the retrieval boundary.
-- `src/storage/lance-index.ts` — accept the new current chunking version during row validation.
-- `src/storage/registry.ts` — persist and parse the new Layer 2 fingerprint fields.
-- `src/documents/import-service.ts` — use one session per import and embed `embeddingText` while indexing canonical `text`.
-- `src/documents/corpus-admin-service.ts` — use one session per confirmed rebuild.
-- `src/documents/recovery-service.ts` — reproduce canonical chunks asynchronously through a lazy session.
-- `src/app/container.ts` — construct the production worker and permit test injection.
-- `test/helpers.ts` — provide a deterministic in-process test chunker and new fingerprint fixtures.
-- `test/config/fingerprint.test.ts`, `test/config/profile.test.ts`, `test/domain/contracts.test.ts` — assert the new exact fingerprint contract.
-- `test/documents/import-service.test.ts`, `test/documents/durable-import.test.ts`, `test/documents/corpus-admin.test.ts`, `test/documents/recovery.test.ts` — cover session reuse, canonical evidence, contextual embeddings, and failure cleanup.
-- `test/app/container.test.ts`, `test/release/layer-1-contract.test.ts`, `test/retrieval/search-service.test.ts`, and `test/storage/chunk-payload.test.ts` — update exact current fingerprint and chunking-version expectations.
-- `README.md` and `docs/layer-2.md` — document worker setup, canonical citations, and the manual rebuild requirement.
+- `src/documents/docling-protocol.ts` — exact response schemas and validation.
+- `src/documents/docling-chunks.ts` — deterministic candidate-to-draft assembly.
+- `src/documents/docling-worker-client.ts` — lazy process session and process safety.
+- `test/documents/docling-protocol.test.ts`, `docling-chunks.test.ts`, and `docling-worker-client.test.ts` — one test file per unit.
 
-### Delete
+### Evaluation
 
-- `src/documents/chunker.ts` — both obsolete legacy algorithms.
-- `test/documents/chunker-atomic.test.ts` — obsolete `markdown-atomic-v2` behavior.
-- `test/documents/chunker.test.ts` — obsolete `heading-v1` implementation behavior.
+- `scripts/scifact-chunk-metrics.ts` — pure report aggregation.
+- `scripts/analyze-scifact-chunks.ts` — filesystem and worker orchestration.
+- `test/scripts/scifact-chunk-metrics.test.ts` and `analyze-scifact-chunks.test.ts` — aggregation and CLI tests.
+- `docs/superpowers/reports/2026-08-09-scifact-docling-chunks.json` — generated four-size dry-run report.
+
+### Production integration
+
+- `src/documents/import-service.ts` — Docling import session and contextualized embedding input.
+- `src/documents/corpus-admin-service.ts` — Docling rebuild session.
+- `src/documents/recovery-service.ts` — deterministic Docling recovery reconstruction.
+- `src/app/container.ts` — one production chunker instance and test injection.
+- `test/helpers.ts` — deterministic in-process `DocumentChunker` test double.
+
+### Fingerprint and boundaries
+
+- `src/domain/contracts.ts` and `src/config/fingerprint.ts` — exact current Docling fingerprint.
+- `src/storage/registry.ts` — exact fingerprint JSON persistence.
+- `src/storage/lance-index.ts` — current chunking-version row validation.
+- `src/retrieval/search-service.ts` — current chunking-version hit validation.
+- Their existing focused tests — exact contract checks without storage-schema changes.
+
+### Removal and documentation
+
+- Delete `src/documents/chunker.ts`, `test/documents/chunker.test.ts`, and `test/documents/chunker-atomic.test.ts`.
+- Update `README.md`, `docs/layer-2.md`, `.gitignore`, and `package.json`.
+- Add `test/release/docling-worker-package.test.ts` for the shipped worker file list.
 
 ---
 
-### Task 1: Build the pinned stock Docling worker
+## Task 1: Lock the Python worker environment
+
+**Single unit:** Reproducible Python dependencies and runtime version.
 
 **Files:**
 
 - Create: `python/docling-worker/pyproject.toml`
 - Create: `python/docling-worker/uv.lock`
-- Create: `python/docling-worker/worker.py`
-- Create: `python/docling-worker/test_worker.py`
+- Create: `python/docling-worker/test_environment.py`
 - Modify: `.gitignore`
 - Modify: `package.json`
 
-**Interfaces:**
+**Produces:** Python 3.12 with Docling 2.118.1, docling-core 2.91.0, tiktoken 0.12.0, and semchunk 3.2.5.
 
-- Consumes one UTF-8 JSON object per line:
-
-```json
-{"protocolVersion":"archivist-docling-v1","requestId":"req-1","mediaType":"text/markdown","sourceText":"# Title\n\nBody.","maxTokens":1024}
-```
-
-- Produces exactly one response line with either `ok: true` and `candidates`, or `ok: false` and stable code `DOCLING_REQUEST_FAILED`.
-- A successful candidate has exactly:
-
-```json
-{"sourceText":"Body.","embeddingText":"Title\nBody.","headingPath":["Title"],"docItemRefs":["#/texts/1"],"tokenCount":4}
-```
-
-- [ ] **Step 1: Write failing worker tests**
-
-Create `test_worker.py` using `unittest`. Cover Markdown, plain text routed through `InputFormat.MD`, repeated deterministic conversion, Unicode, stock inline normalization, nested headings, lists, tables, fences, a semantically split long paragraph, empty input, and rejection of an unsupported media type or invalid token maximum.
-
-```python
-class WorkerTests(unittest.TestCase):
-    def test_uses_stock_canonical_text_and_context(self) -> None:
-        result = process_request({
-            "protocolVersion": PROTOCOL_VERSION,
-            "requestId": "req-1",
-            "mediaType": "text/markdown",
-            "sourceText": "# Alpha\n\nSentence one. Sentence two.\n",
-            "maxTokens": 1024,
-        })
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["candidates"][0]["sourceText"], "Sentence one. Sentence two.")
-        self.assertEqual(result["candidates"][0]["embeddingText"], "Alpha\nSentence one. Sentence two.")
-        self.assertLessEqual(result["candidates"][0]["tokenCount"], 1024)
-```
-
-- [ ] **Step 2: Run the test to verify it fails**
-
-Run:
-
-```bash
-uv run --project python/docling-worker python -m unittest discover -s python/docling-worker -p 'test_worker.py' -v
-```
-
-Expected: FAIL because `worker.py` and `process_request` do not exist.
-
-- [ ] **Step 3: Add the exact Python project**
-
-Use this direct dependency set in `pyproject.toml`; let `uv.lock` pin every transitive dependency:
+- [ ] Write `test_environment.py` asserting `sys.version_info[:2] == (3, 12)`, the four package versions, and `tiktoken.get_encoding("cl100k_base").name == "cl100k_base"`.
+- [ ] Run `uv run --project python/docling-worker python -m unittest discover -s python/docling-worker -p 'test_environment.py' -v`; expect failure because the project is absent.
+- [ ] Add this exact direct dependency set and run `uv lock --project python/docling-worker`:
 
 ```toml
 [project]
@@ -140,117 +102,92 @@ dependencies = [
 ]
 ```
 
-Run:
-
-```bash
-uv lock --project python/docling-worker
-```
-
-Expected: `uv.lock` resolves without an unpinned direct dependency.
-
-- [ ] **Step 4: Implement the minimal worker**
-
-Use one `DocumentConverter(allowed_formats=[InputFormat.MD])`, `tiktoken.get_encoding("cl100k_base")`, `OpenAITokenizer`, and `HybridChunker(merge_peers=True, repeat_table_header=True, omit_header_on_overflow=False, always_emit_headings=False)`. Convert both supported media types as Markdown; plain text is valid Markdown without markup.
-
-```python
-PROTOCOL_VERSION = "archivist-docling-v1"
-SUPPORTED_MEDIA_TYPES = {"text/markdown", "text/plain"}
-MAX_REQUEST_BYTES = 100 * 1024 * 1024
-MAX_RESPONSE_BYTES = 128 * 1024 * 1024
-ALLOWED_MAX_TOKENS = {512, 768, 1024, 1536}
-
-
-def process_request(request: dict[str, object]) -> dict[str, object]:
-    # Validate exact keys and scalar types before conversion.
-    document = CONVERTER.convert_string(
-        request["sourceText"],
-        format=InputFormat.MD,
-        name="source.md" if request["mediaType"] == "text/markdown" else "source.txt",
-    ).document
-    tokenizer = OpenAITokenizer(tokenizer=ENCODING, max_tokens=request["maxTokens"])
-    chunker = HybridChunker(
-        tokenizer=tokenizer,
-        merge_peers=True,
-        repeat_table_header=True,
-        omit_header_on_overflow=False,
-        always_emit_headings=False,
-    )
-    candidates = []
-    for chunk in chunker.chunk(dl_doc=document):
-        embedding_text = chunker.contextualize(chunk=chunk)
-        candidates.append({
-            "sourceText": chunk.text,
-            "embeddingText": embedding_text,
-            "headingPath": list(chunk.meta.headings or []),
-            "docItemRefs": [str(item.self_ref) for item in chunk.meta.doc_items],
-            "tokenCount": tokenizer.count_tokens(text=embedding_text),
-        })
-    return {
-        "protocolVersion": PROTOCOL_VERSION,
-        "requestId": request["requestId"],
-        "ok": True,
-        "candidates": candidates,
-    }
-```
-
-Read with `sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1)`. Encode each response once and reject it if it exceeds `MAX_RESPONSE_BYTES`. Write protocol responses only to stdout. Convert any request/conversion exception to the stable error response without echoing source text.
-
-- [ ] **Step 5: Add package commands and ignore the environment**
-
-Add:
+- [ ] Add these scripts to `package.json`; add `python/docling-worker/.venv/` to `.gitignore`:
 
 ```json
-{
-  "scripts": {
-    "docling:sync": "uv sync --project python/docling-worker --locked",
-    "test:docling": "uv run --project python/docling-worker --locked python -m unittest discover -s python/docling-worker -p 'test_worker.py' -v"
-  },
-  "files": [
-    "dist",
-    "resources",
-    "python/docling-worker/pyproject.toml",
-    "python/docling-worker/uv.lock",
-    "python/docling-worker/worker.py",
-    "README.md",
-    "docs/layer-1.md",
-    "docs/layer-2.md"
-  ]
-}
+"docling:sync": "uv sync --project python/docling-worker --locked",
+"test:docling-environment": "uv run --project python/docling-worker --locked python -m unittest discover -s python/docling-worker -p 'test_environment.py' -v"
 ```
 
-Add `python/docling-worker/.venv/` to `.gitignore`.
-
-- [ ] **Step 6: Run worker tests**
-
-Run:
-
-```bash
-npm run docling:sync
-npm run test:docling
-```
-
-Expected: all worker tests PASS and no model file is downloaded or used.
-
-- [ ] **Step 7: Commit**
-
-```bash
-git add .gitignore package.json python/docling-worker
-git commit -m "feat(ingest): add pinned Docling worker"
-```
+- [ ] Run `npm run docling:sync && npm run test:docling-environment`; expect PASS without model-weight downloads.
+- [ ] Commit: `git add .gitignore package.json python/docling-worker && git commit -m "build(ingest): lock Docling worker environment"`.
 
 ---
 
-### Task 2: Validate candidates and build stable canonical chunks
+## Task 2: Implement stock Docling candidate generation
+
+**Single unit:** Convert one in-memory Markdown/plain-text document into stock Docling chunk candidates.
+
+**Files:**
+
+- Create: `python/docling-worker/docling_pipeline.py`
+- Create: `python/docling-worker/test_docling_pipeline.py`
+
+**Produces:**
+
+```python
+def chunk_document(source_text: str, media_type: str, max_tokens: int) -> list[dict[str, object]]
+```
+
+Each result has exactly `sourceText`, `embeddingText`, `headingPath`, `docItemRefs`, and `tokenCount`.
+
+- [ ] Write failing tests for Markdown, plain text, Unicode, deterministic repetition, nested headings, stock inline normalization, lists, tables, fences, long semantic splitting, empty input, and the four allowed token maxima.
+- [ ] Run `uv run --project python/docling-worker --locked python -m unittest discover -s python/docling-worker -p 'test_docling_pipeline.py' -v`; expect import failure.
+- [ ] Implement one reusable `DocumentConverter(allowed_formats=[InputFormat.MD])`, route both media types through `InputFormat.MD`, and construct:
+
+```python
+HybridChunker(
+    tokenizer=OpenAITokenizer(tokenizer=ENCODING, max_tokens=max_tokens),
+    merge_peers=True,
+    repeat_table_header=True,
+    omit_header_on_overflow=False,
+    always_emit_headings=False,
+)
+```
+
+- [ ] Return stock `chunk.text`, stock `chunker.contextualize(chunk)`, headings, item refs, and the contextualized token count. Reject unsupported media types and token maxima outside `{512, 768, 1024, 1536}`.
+- [ ] Run `uv run --project python/docling-worker --locked python -m unittest discover -s python/docling-worker -p 'test_docling_pipeline.py' -v && npm run test:docling-environment`; expect PASS.
+- [ ] Commit: `git add python/docling-worker && git commit -m "feat(ingest): generate stock Docling chunks"`.
+
+---
+
+## Task 3: Add the bounded Python JSON-lines server
+
+**Single unit:** Request/response framing around the already-tested pipeline.
+
+**Files:**
+
+- Create: `python/docling-worker/worker.py`
+- Create: `python/docling-worker/test_worker.py`
+- Modify: `package.json`
+
+**Protocol request:**
+
+```json
+{"protocolVersion":"archivist-docling-v1","requestId":"req-1","mediaType":"text/markdown","sourceText":"# Title\n\nBody.","maxTokens":1024}
+```
+
+**Protocol response:** Exactly one `ok: true` candidate response or one `ok: false` response with code `DOCLING_REQUEST_FAILED`.
+
+- [ ] Write tests for one request, two sequential requests, malformed JSON, wrong keys, invalid UTF-8, request overflow, pipeline failure, and stdout containing protocol JSON only. Expose `serve(input_stream, output_stream, *, max_request_bytes, max_response_bytes)` so overflow tests use small in-memory bounds without allocating 100 MiB.
+- [ ] Run `uv run --project python/docling-worker --locked python -m unittest discover -s python/docling-worker -p 'test_worker.py' -v`; expect failure because `worker.py` is absent.
+- [ ] Implement strict-key validation, `sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1)`, one response per line, a 128 MiB encoded-response bound, and stable errors that never echo source text.
+- [ ] Add `"test:docling": "uv run --project python/docling-worker --locked python -m unittest discover -s python/docling-worker -p 'test_*.py' -v"` to `package.json`.
+- [ ] Run `npm run test:docling`; expect all Python tests PASS.
+- [ ] Commit: `git add package.json python/docling-worker && git commit -m "feat(ingest): expose bounded Docling worker protocol"`.
+
+---
+
+## Task 4: Validate worker responses in Node
+
+**Single unit:** Pure TypeBox validation of one parsed worker response.
 
 **Files:**
 
 - Create: `src/documents/docling-protocol.ts`
-- Create: `src/documents/docling-chunks.ts`
 - Create: `test/documents/docling-protocol.test.ts`
 
-**Interfaces:**
-
-- Produces:
+**Produces:**
 
 ```ts
 export interface DoclingChunkCandidate {
@@ -261,10 +198,32 @@ export interface DoclingChunkCandidate {
   readonly tokenCount: number;
 }
 
+export function parseWorkerResponse(input: unknown, requestId: string): readonly DoclingChunkCandidate[];
+```
+
+- [ ] Write failing tests for exact success, explicit worker error, extra keys, wrong protocol, wrong request ID, empty text, invalid refs, invalid token count, and contextual text that does not end with canonical source text.
+- [ ] Run `npx vitest --run test/documents/docling-protocol.test.ts`; expect missing-module failure.
+- [ ] Implement exact schemas with `additionalProperties: false`, protocol `archivist-docling-v1`, `^#/` item refs, positive integer counts, and `embeddingText === sourceText || embeddingText.endsWith("\n" + sourceText)`.
+- [ ] Run `npx vitest --run test/documents/docling-protocol.test.ts && npm run typecheck`; expect PASS.
+- [ ] Commit: `git add src/documents/docling-protocol.ts test/documents/docling-protocol.test.ts && git commit -m "feat(ingest): validate Docling worker responses"`.
+
+---
+
+## Task 5: Assemble canonical chunk drafts
+
+**Single unit:** Deterministic identity and virtual canonical-stream coordinates.
+
+**Files:**
+
+- Create: `src/documents/docling-chunks.ts`
+- Create: `test/documents/docling-chunks.test.ts`
+
+**Produces:**
+
+```ts
 export interface DoclingChunkDraft {
   readonly chunkId: ChunkId;
   readonly versionId: VersionId;
-  readonly chunkingVersion: "docling-hybrid-v1";
   readonly text: string;
   readonly embeddingText: string;
   readonly headingPath: readonly string[];
@@ -274,83 +233,32 @@ export interface DoclingChunkDraft {
   readonly lineEnd: number;
 }
 
-export function parseWorkerResponse(input: unknown, requestId: string): readonly DoclingChunkCandidate[];
-export function buildChunkDrafts(candidates: readonly DoclingChunkCandidate[], versionId: VersionId, maxTokens: number): readonly DoclingChunkDraft[];
+export function buildChunkDrafts(
+  candidates: readonly DoclingChunkCandidate[],
+  versionId: VersionId,
+  maxTokens: number,
+): readonly DoclingChunkDraft[];
 ```
 
-- The virtual canonical stream is exactly `candidates.map(c => c.sourceText).join("\n\n")`.
-
-- [ ] **Step 1: Write failing TypeScript tests**
-
-Cover exact schema rejection, request-ID mismatch, empty source or embedding text, token counts above the requested maximum, missing source text from contextualized text, deterministic IDs, duplicate candidate text, Unicode, and virtual-stream offsets.
-
-```ts
-it("assigns coordinates in the virtual canonical stream", () => {
-  const drafts = buildChunkDrafts([candidate("Alpha"), candidate("Beta\nGamma")], versionId, 1024);
-  expect(drafts.map(({ characterStart, characterEnd, lineStart, lineEnd }) =>
-    [characterStart, characterEnd, lineStart, lineEnd]
-  )).toEqual([[0, 5, 1, 1], [7, 17, 3, 4]]);
-  expect(drafts.map((draft) => draft.text).join("\n\n")).toBe("Alpha\n\nBeta\nGamma");
-});
-```
-
-- [ ] **Step 2: Run the tests to verify they fail**
-
-Run:
-
-```bash
-npx vitest --run test/documents/docling-protocol.test.ts
-```
-
-Expected: FAIL because the protocol and new assembly functions do not exist.
-
-- [ ] **Step 3: Implement exact response validation**
-
-Use TypeBox with `additionalProperties: false`. Accept only protocol version `archivist-docling-v1`. Require `sourceText` and `embeddingText` to be non-empty, `docItemRefs` to match `^#/`, and `tokenCount` to be a positive integer. Require `embeddingText === sourceText || embeddingText.endsWith("\n" + sourceText)`.
-
-Reject error responses and malformed success responses with one internal `DoclingProtocolError`; callers must not expose worker details as public errors.
-
-- [ ] **Step 4: Implement isolated Docling chunk assembly**
-
-Implement `docling-chunks.ts` without changing the legacy chunker yet, so this task leaves the repository buildable. Build IDs with:
-
-```ts
-createHash("sha256")
-  .update(`${versionId}\0${ordinal}\0${sourceText}`, "utf8")
-  .digest("hex")
-  .slice(0, 32) as ChunkId;
-```
-
-Advance character and line coordinates by each `sourceText` plus the exact `\n\n` separator. Do not add the separator to either chunk. Reject candidates whose validated contextualized `tokenCount` exceeds `maxTokens`.
-
-- [ ] **Step 5: Run focused tests and type diagnostics**
-
-Run:
-
-```bash
-npx vitest --run test/documents/docling-protocol.test.ts
-npm run typecheck
-```
-
-Expected: protocol tests PASS and typecheck reports no errors.
-
-- [ ] **Step 6: Commit**
-
-```bash
-git add src/documents/docling-protocol.ts src/documents/docling-chunks.ts test/documents/docling-protocol.test.ts
-git commit -m "feat(ingest): validate canonical Docling chunks"
-```
+- [ ] Write failing tests for stable IDs, duplicate text at different ordinals, Unicode, multiline text, empty candidates, token overflow, and the exact stream `candidates.map(c => c.sourceText).join("\n\n")`.
+- [ ] Run `npx vitest --run test/documents/docling-chunks.test.ts`; expect missing-module failure.
+- [ ] Build IDs from SHA-256 of `${versionId}\0${ordinal}\0${sourceText}`, truncated to 32 hex characters.
+- [ ] Assign offsets and lines in the virtual stream without adding separators to chunks; reject candidates above `maxTokens`.
+- [ ] Run `npx vitest --run test/documents/docling-chunks.test.ts && npm run typecheck`; expect PASS.
+- [ ] Commit: `git add src/documents/docling-chunks.ts test/documents/docling-chunks.test.ts && git commit -m "feat(ingest): assemble canonical Docling drafts"`.
 
 ---
 
-### Task 3: Add the bounded lazy Node worker session
+## Task 6: Implement the lazy worker session happy path
+
+**Single unit:** Start once, issue sequential requests, and close cleanly.
 
 **Files:**
 
 - Create: `src/documents/docling-worker-client.ts`
 - Create: `test/documents/docling-worker-client.test.ts`
 
-**Interfaces:**
+**Produces:**
 
 ```ts
 export interface ChunkingInput {
@@ -359,163 +267,101 @@ export interface ChunkingInput {
   readonly versionId: VersionId;
   readonly maxTokens: 512 | 768 | 1024 | 1536;
 }
-
 export interface ChunkingSession {
   chunk(input: ChunkingInput): Promise<readonly DoclingChunkDraft[]>;
   close(): Promise<void>;
 }
-
-export interface DocumentChunker {
-  openSession(): ChunkingSession;
-}
-
-export class DoclingWorkerChunker implements DocumentChunker {
-  constructor(options?: {
-    readonly projectDirectory?: string;
-    readonly command?: string;
-    readonly arguments?: readonly string[];
-    readonly requestTimeoutMs?: number;
-    readonly maximumResponseBytes?: number;
-    readonly maximumStderrBytes?: number;
-  });
-  openSession(): ChunkingSession;
-}
+export interface DocumentChunker { openSession(): ChunkingSession; }
+export class DoclingWorkerChunker implements DocumentChunker { openSession(): ChunkingSession; }
 ```
 
-- The default child command is `uv run --project <package>/python/docling-worker --locked --offline python <package>/python/docling-worker/worker.py`.
-- `openSession()` is lazy: it does not spawn until the first `chunk()` call.
-
-- [ ] **Step 1: Write failing process-boundary tests**
-
-Create temporary fake Node workers inside the test. Cover one process reused for two requests, exact request serialization, malformed JSON, wrong request ID, explicit worker error, response and stderr limits using small injected test bounds, timeout using a shorter injected test timeout, early exit, truncated final line, and clean close.
-
-```ts
-it("reuses one lazy process for sequential chunks", async () => {
-  const chunker = fakeWorkerChunker(successWorkerSource);
-  const session = chunker.openSession();
-  expect(await processCount()).toBe(0);
-  await session.chunk(input("one"));
-  await session.chunk(input("two"));
-  expect(await processCount()).toBe(1);
-  await session.close();
-});
-```
-
-- [ ] **Step 2: Run the test to verify it fails**
-
-Run:
-
-```bash
-npx vitest --run test/documents/docling-worker-client.test.ts
-```
-
-Expected: FAIL because `DoclingWorkerChunker` does not exist.
-
-- [ ] **Step 3: Implement the client**
-
-Use `node:child_process.spawn` with pipes only, `shell: false`, no source path in arguments, and at most one outstanding request per session. Generate request IDs locally. Buffer one response line only up to `maximumResponseBytes`; terminate the child when any bound is crossed.
-
-`close()` must close stdin, wait up to five seconds, then send `SIGKILL` if needed. All listeners and timers must be removed on success and failure. A process, protocol, timeout, or bounds failure poisons the session and rejects all later calls without spawning a replacement. A well-formed `ok: false` response rejects only that request and leaves the worker available.
-
-- [ ] **Step 4: Run focused tests**
-
-Run:
-
-```bash
-npx vitest --run test/documents/docling-worker-client.test.ts test/documents/docling-protocol.test.ts
-```
-
-Expected: all tests PASS with no Python process or network access because the boundary tests use fake Node workers.
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add src/documents/docling-worker-client.ts test/documents/docling-worker-client.test.ts
-git commit -m "feat(ingest): add bounded Docling worker client"
-```
+- [ ] Write fake-child tests proving no spawn at `openSession()`, one spawn for two sequential calls, exact JSON request fields, matching candidate assembly, and clean idempotent close.
+- [ ] Run `npx vitest --run test/documents/docling-worker-client.test.ts`; expect missing-module failure.
+- [ ] Implement `spawn(..., { shell: false, stdio: ["pipe", "pipe", "pipe"] })`, generated request IDs, one outstanding request, line parsing, and lazy startup.
+- [ ] Default to `uv run --project <package>/python/docling-worker --locked --offline python <worker.py>`; allow command and arguments injection in tests.
+- [ ] Run `npx vitest --run test/documents/docling-worker-client.test.ts && npm run typecheck`; expect PASS.
+- [ ] Commit: `git add src/documents/docling-worker-client.ts test/documents/docling-worker-client.test.ts && git commit -m "feat(ingest): add lazy Docling worker session"`.
 
 ---
 
-### Task 4: Add the provider-free SciFact bake-off tool
+## Task 7: Harden worker-session failures
+
+**Single unit:** Deterministic failure and resource cleanup for an existing session.
+
+**Files:**
+
+- Modify: `src/documents/docling-worker-client.ts`
+- Modify: `test/documents/docling-worker-client.test.ts`
+
+- [ ] Add failing tests for malformed JSON, wrong request ID, protocol failure, response limit, stderr limit, timeout, early exit, truncated line, write failure, and a child that ignores graceful close.
+- [ ] Inject small test bounds while production defaults remain 128 MiB response, 64 KiB stderr, 120-second request timeout, and five-second close timeout.
+- [ ] Make process/protocol/timeout/bounds failures poison the session; later calls reject without respawn. Keep a well-formed `ok: false` response local to that request.
+- [ ] Remove timers/listeners on every path; close stdin first and use `SIGKILL` only after the close timeout.
+- [ ] Run `npx vitest --run test/documents/docling-worker-client.test.ts && npm run typecheck`; expect PASS with no Python or network use.
+- [ ] Commit: `git add src/documents/docling-worker-client.ts test/documents/docling-worker-client.test.ts && git commit -m "fix(ingest): bound Docling worker failures"`.
+
+---
+
+## Task 8: Implement pure SciFact chunk metrics
+
+**Single unit:** Aggregate already-produced document results.
+
+**Files:**
+
+- Create: `scripts/scifact-chunk-metrics.ts`
+- Create: `test/scripts/scifact-chunk-metrics.test.ts`
+
+**Produces:**
+
+```ts
+export type DocumentResult =
+  | { readonly ok: true; readonly tokenCounts: readonly number[] }
+  | { readonly ok: false };
+export function summarizeChunkRun(
+  maxTokens: 512 | 768 | 1024 | 1536,
+  documents: readonly DocumentResult[],
+): ChunkSizeSummary;
+```
+
+`ChunkSizeSummary` contains document count, worker failures, chunk count, single-chunk documents, token P50/P90/P99/max, and counts below 64 and 128 tokens.
+
+- [ ] Write failing tests for empty input, percentile boundaries, failure counting, one-chunk counting, tiny chunks, and stable JSON property order.
+- [ ] Run `npx vitest --run test/scripts/scifact-chunk-metrics.test.ts`; expect missing-module failure.
+- [ ] Implement deterministic nearest-rank percentiles over sorted integer token counts.
+- [ ] Run `npx vitest --run test/scripts/scifact-chunk-metrics.test.ts && npm run typecheck`; expect PASS.
+- [ ] Commit: `git add scripts/scifact-chunk-metrics.ts test/scripts/scifact-chunk-metrics.test.ts && git commit -m "feat(eval): summarize Docling chunk sizes"`.
+
+---
+
+## Task 9: Implement the provider-free SciFact analysis CLI
+
+**Single unit:** Orchestrate files and the worker; delegate statistics to Task 8.
 
 **Files:**
 
 - Create: `scripts/analyze-scifact-chunks.ts`
 - Create: `test/scripts/analyze-scifact-chunks.test.ts`
-- Create: `docs/superpowers/reports/2026-08-09-scifact-docling-chunks.json`
 - Modify: `package.json`
 
-**Interfaces:**
+- [ ] Write failing CLI tests using an injected fake `DocumentChunker`: direct `.md` selection only, code-unit path sorting, expected-count rejection, four maxima, per-request failure counting, one shared session, `finally` close, and stable stdout JSON.
+- [ ] Run `npx vitest --run test/scripts/analyze-scifact-chunks.test.ts`; expect missing-module failure.
+- [ ] Implement required `--corpus` and `--expected-documents` arguments; normalize file text with existing `normalizeText` and never construct an `EmbeddingProvider`.
+- [ ] Add `"analyze:scifact-chunks": "tsx scripts/analyze-scifact-chunks.ts"`.
+- [ ] Run `npx vitest --run test/scripts/scifact-chunk-metrics.test.ts test/scripts/analyze-scifact-chunks.test.ts && npm run typecheck`; expect PASS.
+- [ ] Commit: `git add package.json scripts test/scripts && git commit -m "feat(eval): add SciFact Docling analysis CLI"`.
 
-```ts
-export interface ChunkSizeSummary {
-  readonly maxTokens: 512 | 768 | 1024 | 1536;
-  readonly documentCount: number;
-  readonly workerFailures: number;
-  readonly chunkCount: number;
-  readonly singleChunkDocuments: number;
-  readonly tokenP50: number;
-  readonly tokenP90: number;
-  readonly tokenP99: number;
-  readonly maximumTokensObserved: number;
-  readonly chunksBelow64Tokens: number;
-  readonly chunksBelow128Tokens: number;
-}
+---
 
-export type DocumentResult =
-  | { readonly ok: true; readonly tokenCounts: readonly number[] }
-  | { readonly ok: false };
+## Task 10: Run the four-size SciFact selection gate
 
-export function summarizeChunkRun(maxTokens: ChunkingInput["maxTokens"], documents: readonly DocumentResult[]): ChunkSizeSummary;
-```
+**Single unit:** Produce and review one immutable dry-run report; make no production-code change.
 
-- [ ] **Step 1: Write failing aggregation tests**
+**Files:**
 
-Test sorted percentile selection, tiny-chunk counts, single-chunk documents, worker failures, and stable JSON key order with a small synthetic result set.
+- Create: `docs/superpowers/reports/2026-08-09-scifact-docling-chunks.json`
 
-- [ ] **Step 2: Run the test to verify it fails**
-
-Run:
-
-```bash
-npx vitest --run test/scripts/analyze-scifact-chunks.test.ts
-```
-
-Expected: FAIL because the analyzer does not exist.
-
-- [ ] **Step 3: Implement the analyzer**
-
-The CLI must:
-
-1. require `--corpus <directory>` and `--expected-documents <integer>`;
-2. select only direct `.md` files and sort paths by code unit;
-3. open one `DoclingWorkerChunker` session;
-4. process every document at 512, 768, 1,024, and 1,536 tokens;
-5. continue after a per-document worker failure while counting it;
-6. close the session in `finally`;
-7. print one bounded JSON document containing environment versions and four `ChunkSizeSummary` values; and
-8. never construct or call an `EmbeddingProvider`.
-
-Add:
-
-```json
-"analyze:scifact-chunks": "tsx scripts/analyze-scifact-chunks.ts"
-```
-
-- [ ] **Step 4: Run focused tests**
-
-Run:
-
-```bash
-npx vitest --run test/scripts/analyze-scifact-chunks.test.ts
-npm run typecheck
-```
-
-Expected: analyzer tests PASS and typecheck reports no errors.
-
-- [ ] **Step 5: Run the complete SciFact bake-off without embeddings**
-
-Run:
+- [ ] Record pre-run hashes with `find "$HOME/Documents/Archivist/scifact" "$HOME/Documents/Archivist/nanoscifact" -type f -print0 | sort -z | xargs -0 shasum -a 256 > /tmp/archivist-before.sha256`.
+- [ ] Run:
 
 ```bash
 mkdir -p docs/superpowers/reports
@@ -525,46 +371,110 @@ npm run analyze:scifact-chunks -- \
   > docs/superpowers/reports/2026-08-09-scifact-docling-chunks.json
 ```
 
-Expected:
-
-- exactly 5,183 documents for each candidate size;
-- zero worker failures;
-- `maximumTokensObserved` no greater than its candidate maximum;
-- four summaries for 512, 768, 1,024, and 1,536;
-- no OpenAI requests and no changes under `~/Documents/Archivist/scifact/` or `~/Documents/Archivist/nanoscifact/`.
-
-Selection gate: approve 1,024 only if it has zero worker failures, no oversized chunks, and no more than 5% of chunks below 64 tokens. If this gate fails, stop here and revise the production maximum through a new reviewed design decision; do not implement Task 5 or ingest any document.
-
-- [ ] **Step 6: Commit**
-
-```bash
-git add package.json scripts/analyze-scifact-chunks.ts test/scripts/analyze-scifact-chunks.test.ts docs/superpowers/reports/2026-08-09-scifact-docling-chunks.json
-git commit -m "feat(eval): add SciFact Docling chunk analysis"
-```
+- [ ] Assert four summaries, 5,183 documents each, zero worker failures, and no observed token count above its maximum.
+- [ ] Run `find "$HOME/Documents/Archivist/scifact" "$HOME/Documents/Archivist/nanoscifact" -type f -print0 | sort -z | xargs -0 shasum -a 256 > /tmp/archivist-after.sha256`, then run `cmp /tmp/archivist-before.sha256 /tmp/archivist-after.sha256`; expect exit 0.
+- [ ] Approve 1,024 only if no more than 5% of its chunks are below 64 tokens. If the gate fails, stop before Task 11 and request a new design decision.
+- [ ] Commit the report only: `git add docs/superpowers/reports/2026-08-09-scifact-docling-chunks.json && git commit -m "docs(eval): record SciFact Docling chunk bake-off"`.
 
 ---
 
-### Task 5: Replace the Layer 2 fingerprint contract
+## Task 11: Integrate Docling with import
+
+**Single unit:** Replace import-time chunking and embedding input only.
 
 **Files:**
 
-- Modify: `src/domain/contracts.ts: IndexFingerprintV2Schema, ChunkingVersion`
-- Modify: `src/config/fingerprint.ts: structuralFields, canonicalFingerprint, createLayer2Fingerprint`
+- Modify: `src/documents/import-service.ts`
+- Modify: `src/app/container.ts`
+- Modify: `test/helpers.ts`
+- Modify: `test/documents/import-service.test.ts`
+- Modify: `test/documents/durable-import.test.ts`
+- Modify: `test/app/container.test.ts`
+
+- [ ] Add failing tests proving two imported files share one session, Markdown/text media types pass through, close occurs after success/failure, zero candidates fail before embedding, worker failure keeps current cleanup behavior, embeddings receive `embeddingText`, and Lance stores canonical `text`.
+- [ ] Run `npx vitest --run test/documents/import-service.test.ts test/documents/durable-import.test.ts test/app/container.test.ts`; expect failures against the synchronous legacy chunker.
+- [ ] Add `chunker: DocumentChunker` to import dependencies and `documentChunker?: DocumentChunker` to container options. Construct one production `DoclingWorkerChunker` and pass it to imports.
+- [ ] Open one lazy session around the selected-file loop. Call it with normalized text, file media type, version ID, and 1,024 tokens. Set indexed `chunkingVersion` from the injected fingerprint, not from the draft.
+- [ ] Embed `batch.map(chunk => chunk.embeddingText)` while storing `chunk.text`; preserve all existing batching, digest, verification, activation, and cleanup logic.
+- [ ] Run `npx vitest --run test/documents/import-service.test.ts test/documents/durable-import.test.ts test/app/container.test.ts && npm run typecheck`; expect PASS.
+- [ ] Commit: `git add src/documents/import-service.ts src/app/container.ts test/helpers.ts test/documents/import-service.test.ts test/documents/durable-import.test.ts test/app/container.test.ts && git commit -m "feat(ingest): use Docling during import"`.
+
+---
+
+## Task 12: Integrate Docling with confirmed rebuilds
+
+**Single unit:** Replace rebuild-time chunk reconstruction only.
+
+**Files:**
+
+- Modify: `src/documents/corpus-admin-service.ts`
+- Modify: `src/app/container.ts`
+- Modify: `test/documents/corpus-admin.test.ts`
+- Modify: `test/helpers.ts`
+
+- [ ] Add failing tests proving one session per confirmed rebuild, no session for preview/removal, media type propagation, contextualized embedding input, canonical indexed text, close on failure, and unchanged rebuild failure fencing.
+- [ ] Run `npx vitest --run test/documents/corpus-admin.test.ts`; expect failures against the injectable synchronous function.
+- [ ] Replace the synchronous `chunk` dependency with `DocumentChunker`, pass the container's existing chunker, and open one lazy session inside confirmed rebuild.
+- [ ] Use 1,024 tokens and set indexed `chunkingVersion` from the target fingerprint. Preserve source hashes, mnemonic checks, profile replacement, reset, verification, and rebuild state transitions.
+- [ ] Run `npx vitest --run test/documents/corpus-admin.test.ts && npm run typecheck`; expect PASS.
+- [ ] Commit: `git add src/documents/corpus-admin-service.ts src/app/container.ts test/documents/corpus-admin.test.ts test/helpers.ts && git commit -m "feat(ingest): use Docling during rebuild"`.
+
+---
+
+## Task 13: Integrate Docling with indexed recovery
+
+**Single unit:** Replace recovery-time expected-payload reconstruction only.
+
+**Files:**
+
+- Modify: `src/documents/recovery-service.ts`
+- Modify: `src/app/container.ts`
+- Modify: `test/documents/recovery.test.ts`
+- Modify: `test/helpers.ts`
+
+- [ ] Add failing tests proving no worker spawn without resumable indexed versions, one lazy session for multiple recoveries, no embedding calls, canonical payload reproduction, media type propagation, close on all paths, and unchanged failure cleanup.
+- [ ] Run `npx vitest --run test/documents/recovery.test.ts test/app/container.test.ts`; expect failures against `chunkMarkdownAtomicV2`.
+- [ ] Add `DocumentChunker` to recovery dependencies, make expected reconstruction async, and pass the container's existing chunker.
+- [ ] Use 1,024 tokens and set payload `chunkingVersion` from the agreed fingerprint; preserve source hash, mnemonic, expected identity, index verification, finalize, and activation checks.
+- [ ] Run `npx vitest --run test/documents/recovery.test.ts test/app/container.test.ts && npm run typecheck`; expect PASS.
+- [ ] Commit: `git add src/documents/recovery-service.ts src/app/container.ts test/documents/recovery.test.ts test/helpers.ts && git commit -m "feat(ingest): reproduce Docling chunks during recovery"`.
+
+---
+
+## Task 14: Remove the legacy chunker implementation
+
+**Single unit:** Delete one dead production path and its direct tests.
+
+**Files:**
+
+- Delete: `src/documents/chunker.ts`
+- Delete: `test/documents/chunker.test.ts`
+- Delete: `test/documents/chunker-atomic.test.ts`
+- Modify: `test/helpers.ts`
+
+- [ ] Run `rg -n "chunkMarkdown|chunkMarkdownAtomicV2" src test`; expect only `src/documents/chunker.ts`, its two direct test files, and the fixed-fixture setup in `test/helpers.ts` after Tasks 11–13.
+- [ ] Replace Layer 1 fixture construction in `test/helpers.ts` with fixed fixture chunks; do not move a legacy algorithm into tests.
+- [ ] Delete the production file and its two direct test files.
+- [ ] Repeat the search; expect no match. Run `npm run typecheck` and `npx vitest --run test/documents test/release/layer-1-contract.test.ts`; expect PASS.
+- [ ] Commit all removals: `git add -A src/documents test && git commit -m "refactor(ingest): remove legacy Markdown chunkers"`.
+
+---
+
+## Task 15: Switch the current fingerprint to Docling
+
+**Single unit:** Change the canonical in-memory fingerprint contract. Persistence consumers remain separate Tasks 16–18.
+
+**Files:**
+
+- Modify: `src/domain/contracts.ts`
+- Modify: `src/config/fingerprint.ts`
 - Modify: `test/config/fingerprint.test.ts`
 - Modify: `test/config/profile.test.ts`
 - Modify: `test/domain/contracts.test.ts`
-- Modify: `src/retrieval/search-service.ts`
-- Modify: `src/storage/lance-index.ts`
-- Modify: `src/storage/registry.ts`
-- Modify: `test/app/container.test.ts`
-- Modify: `test/release/layer-1-contract.test.ts`
-- Modify: `test/retrieval/search-service.test.ts`
-- Modify: `test/storage/chunk-payload.test.ts`
-- Modify: `test/helpers.ts`
 
-**Interfaces:**
+**Required new Layer 2 value:** `606340c860d9b2f73a274d06eeeb911506bd2f60c448ff0eddaadfd9aed1c935`.
 
-- `createLayer2Fingerprint()` returns the current fingerprint with value `606340c860d9b2f73a274d06eeeb911506bd2f60c448ff0eddaadfd9aed1c935` and these exact structural fields:
+**Exact new fields:**
 
 ```ts
 {
@@ -594,23 +504,9 @@ git commit -m "feat(eval): add SciFact Docling chunk analysis"
 }
 ```
 
-- [ ] **Step 1: Change fingerprint tests first**
-
-Assert the complete object above, hash stability, canonical validation, and rejection when any Docling version, protocol, tokenizer, token maximum, merge flag, table-header flag, overflow flag, heading flag, contextualization rule, or separator changes.
-
-- [ ] **Step 2: Run fingerprint tests to verify they fail**
-
-Run:
-
-```bash
-npx vitest --run test/config/fingerprint.test.ts test/config/profile.test.ts test/domain/contracts.test.ts
-```
-
-Expected: FAIL because the current schema still requires `markdown-atomic-v2` and character targets.
-
-- [ ] **Step 3: Implement the exact schema and canonical hash order**
-
-Remove `targetChunkCharacters` and `overlapCharacters` from Layer 2. Keep Layer 1's schema, field list, canonical serialization, and hash intact by using separate Layer 1 and Layer 2 field lists. Serialize Layer 2 in this exact order before hashing:
+- [ ] Change focused tests first to assert the complete object, exact hash, Layer 1 stability, and rejection when any new field changes.
+- [ ] Run `npx vitest --run test/config/fingerprint.test.ts test/config/profile.test.ts test/domain/contracts.test.ts`; expect failure against `markdown-atomic-v2`.
+- [ ] Keep Layer 1 serialization unchanged. Replace only Layer 2 fields and serialize them in this exact order:
 
 ```ts
 [
@@ -624,204 +520,119 @@ Remove `targetChunkCharacters` and `overlapCharacters` from Layer 2. Keep Layer 
 ]
 ```
 
-Do not accept the old Layer 2 hash as canonical and do not add a migration branch.
-
-- [ ] **Step 4: Update storage and retrieval boundary checks**
-
-Update the registry's exact fingerprint-key parser, Lance row validation, and search-hit validation to accept `docling-hybrid-v1` as current while retaining `heading-v1` only where Layer 1 compatibility is still explicitly supported. Update the exact test files listed above; do not alter chunk columns, payload digest ordering, ranking, or public search results.
-
-Run:
-
-```bash
-npx vitest --run test/config test/domain/contracts.test.ts test/storage test/app test/retrieval/search-service.test.ts test/release/layer-1-contract.test.ts
-```
-
-Expected: all fingerprint consumers PASS using the new current value; legacy Layer 1 tests remain unchanged.
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add src/config/fingerprint.ts src/domain/contracts.ts src/retrieval/search-service.ts src/storage/lance-index.ts src/storage/registry.ts test/config test/domain/contracts.test.ts test/app/container.test.ts test/release/layer-1-contract.test.ts test/retrieval/search-service.test.ts test/storage/chunk-payload.test.ts test/helpers.ts
-git commit -m "feat(config): fingerprint Docling ingestion"
-```
+- [ ] Remove `targetChunkCharacters` and `overlapCharacters` only from Layer 2; accept no old Layer 2 fingerprint.
+- [ ] Run `npx vitest --run test/config/fingerprint.test.ts test/config/profile.test.ts test/domain/contracts.test.ts && npm run typecheck`; expect PASS. Do not run persistence integration tests until Tasks 16–18 update their exact readers.
+- [ ] Commit: `git add src/domain/contracts.ts src/config/fingerprint.ts test/config test/domain/contracts.test.ts && git commit -m "feat(config): fingerprint Docling ingestion"`.
 
 ---
 
-### Task 6: Integrate sessions with import, rebuild, recovery, and embeddings
+## Task 16: Persist the Docling fingerprint in the registry
+
+**Single unit:** Registry serialization and parsing of the new exact fingerprint.
 
 **Files:**
 
-- Modify: `src/documents/import-service.ts`
-- Modify: `src/documents/corpus-admin-service.ts`
-- Modify: `src/documents/recovery-service.ts`
-- Modify: `src/app/container.ts`
-- Modify: `test/helpers.ts`
-- Modify: `test/documents/import-service.test.ts`
-- Modify: `test/documents/durable-import.test.ts`
-- Modify: `test/documents/corpus-admin.test.ts`
-- Modify: `test/documents/recovery.test.ts`
+- Modify: `src/storage/registry.ts`
+- Modify: `test/storage/registry.test.ts`
+- Modify: `test/storage/registry-lifecycle.test.ts`
+
+- [ ] Change registry tests to round-trip the new fingerprint, reject missing/extra/changed fields, preserve Layer 1 reading, and reject the former Layer 2 JSON.
+- [ ] Run `npx vitest --run test/storage/registry.test.ts test/storage/registry-lifecycle.test.ts`; expect failure from the old exact-key list.
+- [ ] Replace the Layer 2 key list and TypeBox validation path without changing SQLite schema or adding migration logic.
+- [ ] Run `npx vitest --run test/storage/registry.test.ts test/storage/registry-lifecycle.test.ts && npm run typecheck`; expect PASS.
+- [ ] Commit: `git add src/storage/registry.ts test/storage/registry.test.ts test/storage/registry-lifecycle.test.ts && git commit -m "feat(storage): persist Docling fingerprint"`.
+
+---
+
+## Task 17: Validate Docling chunk rows in Lance
+
+**Single unit:** Lance's stored-row chunking-version boundary.
+
+**Files:**
+
+- Modify: `src/storage/lance-index.ts`
+- Modify: `test/storage/lance-index.test.ts`
+- Modify: `test/storage/lance-index-verification.test.ts`
+- Modify: `test/storage/chunk-payload.test.ts`
+
+- [ ] Change focused tests to accept `docling-hybrid-v1`, retain Layer 1 where explicitly tested, reject `markdown-atomic-v2`, and keep payload digest field ordering unchanged.
+- [ ] Run `npx vitest --run test/storage/lance-index.test.ts test/storage/lance-index-verification.test.ts test/storage/chunk-payload.test.ts`; expect failure from the old version check.
+- [ ] Replace only row-version validation and literal fixtures; do not alter Arrow columns, vector checks, indexing, verification, or search.
+- [ ] Run `npx vitest --run test/storage && npm run typecheck`; expect PASS.
+- [ ] Commit: `git add src/storage/lance-index.ts test/storage && git commit -m "feat(storage): validate Docling chunk rows"`.
+
+---
+
+## Task 18: Validate Docling hits at retrieval
+
+**Single unit:** Retrieval's accepted current chunking version.
+
+**Files:**
+
+- Modify: `src/retrieval/search-service.ts`
+- Modify: `test/retrieval/search-service.test.ts`
+- Modify: `test/release/layer-1-contract.test.ts`
 - Modify: `test/app/container.test.ts`
+- Modify: `test/helpers.ts`
 
-**Interfaces:**
-
-- Add `readonly chunker: DocumentChunker` to import, corpus-admin, and recovery dependencies.
-- Add `readonly documentChunker?: DocumentChunker` to `ContainerOptions`; production defaults to `new DoclingWorkerChunker()`.
-- `ImportService`, confirmed rebuild, and recovery each call `openSession()` once per operation and `close()` in `finally`.
-- Session startup remains lazy, so startup recovery and all-skipped imports do not spawn Python.
-
-- [ ] **Step 1: Add failing service tests**
-
-Use a deterministic fake `DocumentChunker` that records opens, calls, closes, media types, and texts. Add assertions that:
-
-- two imported files share one session;
-- a close occurs after success and failure;
-- Markdown and text media types reach the worker;
-- the embedding provider receives `embeddingText`;
-- Lance stores canonical `text`, not heading-prefixed `embeddingText`;
-- a zero-candidate result fails before embedding;
-- worker failure follows existing import cleanup behavior;
-- rebuild uses one session and embeds contextualized text;
-- indexed recovery reproduces and compares canonical payloads asynchronously; and
-- startup with no resumable indexed version does not spawn a worker.
-
-```ts
-expect(recordingEmbeddings.texts).toEqual(["Title\nCanonical body."]);
-expect((await index.search(vector, 1))[0]?.text).toBe("Canonical body.");
-```
-
-- [ ] **Step 2: Run service tests to verify they fail**
-
-Run:
-
-```bash
-npx vitest --run test/documents/import-service.test.ts test/documents/durable-import.test.ts test/documents/corpus-admin.test.ts test/documents/recovery.test.ts
-```
-
-Expected: FAIL because services still call `chunkMarkdownAtomicV2` synchronously and embed `chunk.text`.
-
-- [ ] **Step 3: Integrate import**
-
-Open a lazy session around the selected-file loop and pass it to `importFile`. Replace the direct chunk call with:
-
-```ts
-const chunks = await session.chunk({
-  text: normalized,
-  mediaType: file.mediaType,
-  versionId: created.versionId,
-  maxTokens: 1024,
-});
-```
-
-In `embedChunks`, call the provider with `batch.map(chunk => chunk.embeddingText)`, but continue building `IndexedChunk.text` from `chunk.text`. Keep existing batch size, payload digest, verification, activation, and cleanup behavior unchanged.
-
-- [ ] **Step 4: Integrate rebuild and recovery**
-
-Replace the injectable synchronous rebuild function with `DocumentChunker`. Pass each stored version's media type. Make `expectedFromSource` async and derive expected payloads from the session result. Open and close exactly one lazy session around each confirmed rebuild or recovery run.
-
-Do not invoke embeddings during recovery. Do not resume versions from another fingerprint. Preserve all current hash, mnemonic, expected-payload, index-verification, and managed-source checks.
-
-- [ ] **Step 5: Wire production and offline tests**
-
-Construct `options.documentChunker ?? new DoclingWorkerChunker()` once in `createArchivistContainer` and pass it to all three services. Update `makeOfflineImportService` and other test constructors to inject the deterministic fake so the normal Vitest suite never needs Python.
-
-- [ ] **Step 6: Run service tests and diagnostics**
-
-Run:
-
-```bash
-npx vitest --run test/documents test/app test/e2e/secure-vertical-slice.test.ts
-npm run typecheck
-```
-
-Expected: all selected tests PASS and typecheck reports no errors.
-
-- [ ] **Step 7: Commit**
-
-```bash
-git add src/app/container.ts src/documents/import-service.ts src/documents/corpus-admin-service.ts src/documents/recovery-service.ts test/helpers.ts test/documents test/app test/e2e
-git commit -m "feat(ingest): use Docling chunks across document lifecycle"
-```
+- [ ] Change focused tests to accept current Docling hits without changing public results, reject former `markdown-atomic-v2` hits, and preserve explicit Layer 1 behavior.
+- [ ] Run `npx vitest --run test/retrieval/search-service.test.ts test/release/layer-1-contract.test.ts test/app/container.test.ts`; expect failure from the old hit guard and fingerprint literals.
+- [ ] Replace only the current-version guard and exact fixtures. Do not change ranking, evidence text, headings, scores, or public response shapes.
+- [ ] Run `npx vitest --run test/retrieval/search-service.test.ts test/release/layer-1-contract.test.ts test/app/container.test.ts test/config && npm run typecheck`; expect PASS.
+- [ ] Run `rg -n "markdown-atomic-v2" src test`; expect no match.
+- [ ] Commit: `git add src/retrieval/search-service.ts test/retrieval/search-service.test.ts test/release/layer-1-contract.test.ts test/app/container.test.ts test/helpers.ts && git commit -m "feat(retrieval): accept canonical Docling evidence"`.
 
 ---
 
-### Task 7: Remove legacy code and document setup
+## Task 19: Package the worker runtime
+
+**Single unit:** Shipped worker file list.
 
 **Files:**
 
-- Delete: `src/documents/chunker.ts`
-- Delete: `test/documents/chunker-atomic.test.ts`
-- Delete: `test/documents/chunker.test.ts`
+- Modify: `package.json`
+- Modify: `.gitignore`
+- Create: `test/release/docling-worker-package.test.ts`
+
+- [ ] Write a failing test that reads `package.json#files`, requires `python/docling-worker/{pyproject.toml,uv.lock,docling_pipeline.py,worker.py}`, and rejects worker tests and `.venv` entries.
+- [ ] Run `npx vitest --run test/release/docling-worker-package.test.ts`; expect failure because the worker is not packaged.
+- [ ] Add exactly the four runtime worker files to `package.json#files`; keep `python/docling-worker/.venv/` ignored.
+- [ ] Run `npx vitest --run test/release/docling-worker-package.test.ts && npm pack --dry-run`; expect worker runtime files and no `.venv`, Python tests, credentials, datasets, or model artifacts.
+- [ ] Commit: `git add package.json .gitignore test/release/docling-worker-package.test.ts && git commit -m "build(ingest): package Docling worker runtime"`.
+
+---
+
+## Task 20: Document Docling ingestion operations
+
+**Single unit:** User-facing setup and citation semantics.
+
+**Files:**
+
 - Modify: `README.md`
 - Modify: `docs/layer-2.md`
+- Modify: `test/release/layer-1-contract.test.ts`
 
-**Interfaces:**
+- [ ] Add failing documentation assertions to `test/release/layer-1-contract.test.ts` for the setup command, offline runtime, canonical citation wording, original-file retention, and manual re-import requirement.
+- [ ] Run `npx vitest --run test/release/layer-1-contract.test.ts`; expect failure because the documentation is absent.
+- [ ] Document: run `npm run docling:sync` once; runtime is offline; canonical citations may normalize Markdown whitespace, links, and tables; originals remain inspectable; existing corpora require manual removal and re-import.
+- [ ] Do not claim raw Markdown offsets, lossless round trips, automatic migration, or support beyond Markdown/plain text.
+- [ ] Run `npx vitest --run test/release/layer-1-contract.test.ts`; expect PASS.
+- [ ] Commit: `git add README.md docs/layer-2.md test/release/layer-1-contract.test.ts && git commit -m "docs(ingest): document Docling operations"`.
 
-- No exported `chunkMarkdown` or `chunkMarkdownAtomicV2` remains.
-- No production or test literal `markdown-atomic-v2` remains.
-- Setup is explicit: `npm run docling:sync`; runtime launch is offline.
+---
 
-- [ ] **Step 1: Remove legacy tests and references**
+## Task 21: Run final verification
 
-Run first:
+**Single unit:** Verify the completed implementation; make no behavior change.
 
-```bash
-rg -n "chunkMarkdown|markdown-atomic-v2" src test README.md docs/layer-2.md
-rg -n "targetChunkCharacters|overlapCharacters" src test
-```
+**Files:** No planned source edits.
 
-Delete `src/documents/chunker.ts` and its two old tests after every service imports `DoclingChunkDraft` from `docling-chunks.ts`. Repeat the first search; expected result is no match. Repeat the second search; any remaining match must belong only to the intentionally retained Layer 1 fingerprint and its tests. Historical design and plan documents may retain historical names.
-
-- [ ] **Step 2: Document the operational contract**
-
-In `README.md` and `docs/layer-2.md`, state:
-
-```text
-Run `npm run docling:sync` once before importing Markdown or text. Archivist runs the pinned worker offline. Stored evidence quotes Docling's canonical chunk text, which may normalize Markdown whitespace, links, and tables. The original managed file is retained for inspection. Existing corpora must be removed and re-imported from source; Archivist does not convert them automatically.
-```
-
-Do not claim raw Markdown offsets or lossless Markdown round trips.
-
-- [ ] **Step 3: Run proactive diagnostics**
-
-Run `lsp_diagnostics` on `src`, `test`, and `scripts`, followed by:
-
-```bash
-npm run typecheck
-```
-
-Expected: no TypeScript errors.
-
-- [ ] **Step 4: Run all local verification**
-
-Run:
-
-```bash
-npm run test:docling
-npm test
-npm run build
-npm pack --dry-run
-```
-
-Expected: Python tests, all Vitest tests, and build PASS. The package listing contains `python/docling-worker/{pyproject.toml,uv.lock,worker.py}` and does not contain `.venv`, credentials, SciFact data, or model artifacts.
-
-- [ ] **Step 5: Verify repository cleanliness and diagnostics**
-
-Run:
-
-```bash
-git status --short
-rg -n "chunkMarkdown|markdown-atomic-v2" src test
-```
-
-Then run `lens_diagnostics` with `mode=all`.
-
-Expected: only intended files are modified; the legacy search returns no matches; no blocking diagnostics remain.
-
-- [ ] **Step 6: Commit**
-
-```bash
-git add README.md docs/layer-2.md package.json src test scripts python .gitignore
-git commit -m "docs(ingest): finalize Docling ingestion rollout"
-```
+- [ ] Run `lsp_diagnostics` on `src`, `test`, and `scripts`; fix no unrelated findings.
+- [ ] Run `npm run test:docling`; expect all Python tests PASS.
+- [ ] Run `npm run typecheck && npm test && npm run build`; expect all checks PASS.
+- [ ] Run `npm pack --dry-run`; verify worker files are present and `.venv`, credentials, SciFact, NanoSciFact, and model artifacts are absent.
+- [ ] Run `rg -n "chunkMarkdown|markdown-atomic-v2" src test`; expect no match.
+- [ ] Run `lens_diagnostics` with `mode=all`; expect no blocking diagnostics.
+- [ ] Run `git status --short`; expect only the committed plan/report history and no uncommitted implementation files.
 
 Do not import the corpus. Retrieval evaluation remains a separate follow-up.
