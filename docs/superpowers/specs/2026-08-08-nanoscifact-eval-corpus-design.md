@@ -37,17 +37,11 @@ The prepared source must contain exactly:
 - 50 queries from the `queries` configuration and `NanoSciFact` split; and
 - 56 relevant query-document pairs from the `qrels` configuration and `NanoSciFact` split.
 
-A mismatch is a validation failure. Preserve enough source metadata to reproduce the download, including:
-
-- Hugging Face repository name;
-- configuration and split names used for corpus, queries, and qrels;
-- pinned repository revision;
-- source artifact URLs and digests; and
-- generation timestamp and conversion format version.
+A mismatch is a validation failure.
 
 Add a committed preparation script at `scripts/prepare-nanoscifact.mjs`. It downloads, converts, and validates the pinned dataset, writing generated data only to `~/Documents/Archivist/nanoscifact/`. The generated README must document the exact command needed to reproduce the setup. Generated dataset files must not be committed to the Archivist repository.
 
-The generated README and metadata must also record provenance and available licensing information. They must link to the selected NanoBEIR dataset and its upstream SciFact or BEIR sources, distinguish source-component terms where known, and state when the selected dataset metadata does not provide a clear license. The conversion must not claim to grant new rights.
+The generated README must record the Hugging Face repository, configuration and split names, pinned revision, expected record counts, and links to available NanoBEIR and upstream SciFact or BEIR licensing information. It must state when the selected dataset metadata does not provide a clear license. The conversion must not claim to grant new rights.
 
 ## External directory layout
 
@@ -56,7 +50,6 @@ Use this layout:
 ```text
 ~/Documents/Archivist/nanoscifact/
   README.md
-  dataset-metadata.json
   manifest.jsonl
   import-batches.json
   corpus/
@@ -87,17 +80,13 @@ Keep evaluation inputs outside `corpus/` so they cannot be ingested accidentally
 
 `eval/queries.jsonl` contains the original query ID and query text. `eval/qrels.jsonl` contains the original query ID and corpus document ID. NanoSciFact qrels do not include a relevance-score field, so the conversion must not invent one. Preserve all IDs as strings to avoid type conversion mismatches.
 
-`manifest.jsonl` contains one record per corpus document with at least:
-
-- source document ID;
-- relative Markdown path; and
-- content digest.
+`manifest.jsonl` contains one record per corpus document with its source document ID and relative Markdown path.
 
 This manifest is the stable bridge between NanoSciFact IDs, filenames, local files, and later Archivist mnemonic identities. The source ID must not be duplicated inside the generated Markdown content.
 
 ## Logical import batches
 
-`import-batches.json` contains 12 deterministic groups of no more than 250 absolute Markdown paths. All paths point into the single `corpus/` directory. With 2,919 documents, the first 11 groups contain 250 paths and the final group contains 169 paths.
+`import-batches.json` contains deterministic groups of no more than 250 absolute Markdown paths. All paths point into the single `corpus/` directory.
 
 Order documents deterministically by source ID before grouping them. The batch plan exists only to satisfy Archivist's per-operation limit; it does not change corpus organization.
 
@@ -116,9 +105,7 @@ After conversion, validate all of the following:
 7. Every planned path exists, is a regular `.md` file, and appears exactly once.
 8. Generated Markdown is valid UTF-8.
 9. Corpus, query, and qrel counts equal 2,919, 50, and 56 respectively.
-10. The import plan has 12 groups: 11 groups of 250 files and one group of 169 files.
-11. Downloaded source artifact digests match the values recorded in `dataset-metadata.json`.
-12. Record counts, provenance, available licensing information, source digests, and validation results are written to `dataset-metadata.json` and summarized in the generated README.
+10. The generated README records the source, pinned revision, counts, usage instructions, and available licensing links.
 
 A validation failure must stop setup with a clear error rather than leave a dataset presented as ready.
 
@@ -131,16 +118,8 @@ Follow test-driven development for the ingestion-limit behavior:
 3. Make the minimum production changes.
 4. Run focused tests, type checks, and the full project test suite.
 
-For dataset setup, test the committed preparation script's conversion and validation logic with small local fixtures before using the network. Then verify the pinned downloaded source and generated artifacts using source digests, exact record counts, referential-integrity checks, file counts, byte limits, and deterministic regeneration checks where practical.
+For dataset setup, test the committed preparation script's conversion and validation logic with small local fixtures. Then verify the generated dataset using exact record counts, referential-integrity checks, file counts, and import byte limits.
 
-## Non-goals
+## Scope boundary
 
-This work does not:
-
-- add a general bulk-ingestion command to Archivist;
-- change the 100 MiB operation limit;
-- parallelize embeddings or ingestion;
-- run the NanoSciFact queries against Archivist;
-- calculate retrieval metrics;
-- store Archivist mnemonic mappings before ingestion; or
-- commit the downloaded dataset to Git.
+This work prepares the corpus and evaluation inputs but does not ingest the corpus, run the queries, or calculate retrieval metrics. It does not add bulk ingestion, parallelize ingestion, or change the 100 MiB limit.
