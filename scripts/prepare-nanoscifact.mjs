@@ -132,10 +132,11 @@ export async function prepareNanoSciFact({
 	}
 
 	const temporary = `${destination}.tmp-${process.pid}`;
-	await mkdir(dirname(destination), { recursive: true });
-	await mkdir(join(temporary, "corpus"), { recursive: true });
-	await mkdir(join(temporary, "eval"), { recursive: true });
 	try {
+		await mkdir(dirname(destination), { recursive: true });
+		await mkdir(temporary);
+		await mkdir(join(temporary, "corpus"));
+		await mkdir(join(temporary, "eval"));
 		await Promise.all(documents.map((document) =>
 			writeFile(join(temporary, "corpus", document.filename), document.text, "utf8")
 		));

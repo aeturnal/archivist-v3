@@ -1,4 +1,4 @@
-import { readFile, readdir } from "node:fs/promises";
+import { access, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { temporaryDirectory } from "../helpers.js";
@@ -42,6 +42,24 @@ it("rejects dangling qrels without publishing a destination", async () => {
 		batchSize: 250,
 	})).rejects.toThrow("Unknown qrel corpus ID: missing");
 	await expect(readdir(root)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("removes a failed temporary setup without publishing the destination", async () => {
+	const root = join(await temporaryDirectory(), "nanoscifact");
+	const temporary = `${root}.tmp-${process.pid}`;
+	await writeFile(temporary, "temporary setup blocker", "utf8");
+
+	await expect(prepareNanoSciFact({
+		destination: root,
+		corpusRows: [{ _id: "10", text: "Abstract." }],
+		queryRows: [{ _id: "q1", text: "Claim" }],
+		qrelRows: [{ "query-id": "q1", "corpus-id": "10" }],
+		expectedCounts: { corpus: 1, queries: 1, qrels: 1 },
+		batchSize: 250,
+	})).rejects.toBeDefined();
+
+	await expect(access(temporary)).rejects.toMatchObject({ code: "ENOENT" });
+	await expect(access(root)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("rejects case-insensitive filename collisions", async () => {
