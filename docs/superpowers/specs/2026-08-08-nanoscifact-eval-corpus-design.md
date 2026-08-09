@@ -62,21 +62,15 @@ All corpus documents remain together in `corpus/`. Physical batch directories ar
 
 Create exactly one Markdown file for each NanoSciFact corpus document. Use a deterministic, filesystem-safe encoding of the source document ID as the filename. The conversion must detect and reject filename collisions.
 
-Each document contains machine-readable source metadata and readable content. The expected shape is:
+Each Markdown file contains only the source document's readable content. Source IDs and conversion metadata must not appear in the document body because they could influence retrieval or appear in evidence. The expected shape is:
 
 ```markdown
----
-source_id: "<source ID>"
-title: "<title>"
-dataset: "NanoSciFact"
----
-
 # <title>
 
 <document text>
 ```
 
-YAML values must be escaped safely. If a source title is empty, omit the visible heading rather than creating an empty heading. Preserve the source text without adding generated factual material.
+If a source title is empty, omit the heading rather than creating an empty heading. Preserve the source text without adding generated factual material. The deterministic filename and `manifest.jsonl` provide the mapping back to the source document ID.
 
 ## Evaluation data
 
@@ -91,7 +85,7 @@ Keep evaluation inputs outside `corpus/` so they cannot be ingested accidentally
 - title; and
 - content digest.
 
-This manifest is the stable bridge between NanoSciFact IDs, local files, and later Archivist mnemonic identities.
+This manifest is the stable bridge between NanoSciFact IDs, filenames, local files, and later Archivist mnemonic identities. The source ID must not be duplicated inside the generated Markdown content.
 
 ## Logical import batches
 
