@@ -29,14 +29,25 @@ Tests must prove that exactly 250 files are accepted and 251 files are rejected,
 
 ## Dataset source and reproducibility
 
-Download the full NanoSciFact configuration from the `sentence-transformers/NanoBEIR-en` dataset on Hugging Face. Preserve enough source metadata to reproduce the download, including:
+Download the full NanoSciFact configuration from the `sentence-transformers/NanoBEIR-en` dataset on Hugging Face. Pin the download to repository revision `beb106fbcfaa599c508c667041bf8c85fd78736b` rather than reading a moving branch.
+
+The prepared source must contain exactly:
+
+- 2,919 corpus documents from the `corpus` configuration and `NanoSciFact` split;
+- 50 queries from the `queries` configuration and `NanoSciFact` split; and
+- 56 relevant query-document pairs from the `qrels` configuration and `NanoSciFact` split.
+
+A mismatch is a validation failure. Preserve enough source metadata to reproduce the download, including:
 
 - Hugging Face repository name;
-- NanoSciFact configuration names used for corpus, queries, and qrels;
-- resolved dataset revision or commit hash when available; and
+- configuration and split names used for corpus, queries, and qrels;
+- pinned repository revision;
+- source artifact URLs and digests; and
 - generation timestamp and conversion format version.
 
-The setup must not depend on committing generated data to the Archivist repository.
+Add a committed preparation script at `scripts/prepare-nanoscifact.mjs`. It downloads, converts, and validates the pinned dataset, writing generated data only to `~/Documents/Archivist/nanoscifact/`. The generated README must document the exact command needed to reproduce the setup. Generated dataset files must not be committed to the Archivist repository.
+
+The generated README and metadata must also record provenance and available licensing information. They must link to the selected NanoBEIR dataset and its upstream SciFact or BEIR sources, distinguish source-component terms where known, and state when the selected dataset metadata does not provide a clear license. The conversion must not claim to grant new rights.
 
 ## External directory layout
 
@@ -62,34 +73,31 @@ All corpus documents remain together in `corpus/`. Physical batch directories ar
 
 Create exactly one Markdown file for each NanoSciFact corpus document. Use a deterministic, filesystem-safe encoding of the source document ID as the filename. The conversion must detect and reject filename collisions.
 
-Each Markdown file contains only the source document's readable content. Source IDs and conversion metadata must not appear in the document body because they could influence retrieval or appear in evidence. The expected shape is:
+The NanoSciFact corpus schema contains only string `_id` and `text` fields; it has no title field. Each Markdown file therefore contains only the original `text` value followed by one final newline:
 
 ```markdown
-# <title>
-
 <document text>
 ```
 
-If a source title is empty, omit the heading rather than creating an empty heading. Preserve the source text without adding generated factual material. The deterministic filename and `manifest.jsonl` provide the mapping back to the source document ID.
+Source IDs, headings, and conversion metadata must not be added to the document body because they could influence retrieval or appear in evidence. The deterministic filename and `manifest.jsonl` provide the mapping back to the source document ID.
 
 ## Evaluation data
 
 Keep evaluation inputs outside `corpus/` so they cannot be ingested accidentally.
 
-`eval/queries.jsonl` contains the original query ID and query text. `eval/qrels.jsonl` contains the query ID, corpus document ID, and relevance score. Preserve source IDs as strings to avoid type conversion mismatches.
+`eval/queries.jsonl` contains the original query ID and query text. `eval/qrels.jsonl` contains the original query ID and corpus document ID. NanoSciFact qrels do not include a relevance-score field, so the conversion must not invent one. Preserve all IDs as strings to avoid type conversion mismatches.
 
 `manifest.jsonl` contains one record per corpus document with at least:
 
 - source document ID;
-- relative Markdown path;
-- title; and
+- relative Markdown path; and
 - content digest.
 
 This manifest is the stable bridge between NanoSciFact IDs, filenames, local files, and later Archivist mnemonic identities. The source ID must not be duplicated inside the generated Markdown content.
 
 ## Logical import batches
 
-`import-batches.json` contains deterministic groups of no more than 250 absolute Markdown paths. All paths point into the single `corpus/` directory.
+`import-batches.json` contains 12 deterministic groups of no more than 250 absolute Markdown paths. All paths point into the single `corpus/` directory. With 2,919 documents, the first 11 groups contain 250 paths and the final group contains 169 paths.
 
 Order documents deterministically by source ID before grouping them. The batch plan exists only to satisfy Archivist's per-operation limit; it does not change corpus organization.
 
@@ -107,7 +115,10 @@ After conversion, validate all of the following:
 6. Every import batch is no larger than 100 MiB.
 7. Every planned path exists, is a regular `.md` file, and appears exactly once.
 8. Generated Markdown is valid UTF-8.
-9. Record counts and validation results are written to `dataset-metadata.json` and summarized in the generated README.
+9. Corpus, query, and qrel counts equal 2,919, 50, and 56 respectively.
+10. The import plan has 12 groups: 11 groups of 250 files and one group of 169 files.
+11. Downloaded source artifact digests match the values recorded in `dataset-metadata.json`.
+12. Record counts, provenance, available licensing information, source digests, and validation results are written to `dataset-metadata.json` and summarized in the generated README.
 
 A validation failure must stop setup with a clear error rather than leave a dataset presented as ready.
 
@@ -120,7 +131,7 @@ Follow test-driven development for the ingestion-limit behavior:
 3. Make the minimum production changes.
 4. Run focused tests, type checks, and the full project test suite.
 
-For dataset setup, verify the downloaded source and generated artifacts using record counts, referential-integrity checks, file counts, byte limits, and deterministic regeneration checks where practical.
+For dataset setup, test the committed preparation script's conversion and validation logic with small local fixtures before using the network. Then verify the pinned downloaded source and generated artifacts using source digests, exact record counts, referential-integrity checks, file counts, byte limits, and deterministic regeneration checks where practical.
 
 ## Non-goals
 
