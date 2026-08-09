@@ -42,11 +42,7 @@ Do not prepare the unlabeled test claims.
 
 ## Repository changes
 
-Evolve the existing preparation tool rather than rebuilding it independently. Rename `scripts/prepare-nanoscifact.mjs` to `scripts/prepare-scifact.mjs` with `git mv`, and similarly rename its test file so Git preserves their history.
-
-Retain and adapt the proven no-clobber publication, owned temporary-directory cleanup, JSONL writing, manifest creation, import batching, byte-limit validation, README generation, and safety tests. Replace only the NanoSciFact-specific download, schema conversion, expected counts, evaluation outputs, and fixture data. Do not introduce a new shared abstraction solely for these two versions because the NanoSciFact command is being replaced.
-
-Remove `hyparquet` and `hyparquet-compressors` if nothing else uses them. Add only the archive-reading dependency needed to process the official tarball without relying on a platform-specific shell command.
+Evolve the existing preparation tool into `scripts/prepare-scifact.mjs` rather than rebuilding it independently. Retain and adapt its proven publication safety, JSONL writing, manifest creation, import batching, byte-limit validation, README generation, and safety tests. Replace the NanoSciFact-specific source and conversion behavior, and remove dependencies that are no longer used.
 
 ## External layout
 
@@ -59,7 +55,6 @@ Remove `hyparquet` and `hyparquet-compressors` if nothing else uses them. Add on
     <document-id>.md
   eval/
     smoke/
-      claim-ids.json
       queries.jsonl
       qrels.jsonl
       verification.jsonl
@@ -125,7 +120,7 @@ No source claim has mixed support and contradiction labels. Select deterministic
 archivist-scifact-smoke-v1:<claim-id>
 ```
 
-`claim-ids.json` records the selected IDs and category counts. The smoke queries, qrels, and verification records use the same schemas as the full splits.
+The selected IDs are recorded by the smoke query records. Smoke queries, qrels, and verification records use the same schemas as the full splits.
 
 ## Import preparation
 
@@ -151,14 +146,4 @@ It also notes that the Hugging Face card's single CC BY-NC 2.0 summary conflicts
 
 ## Verification
 
-Tests use small local fixtures and cover corpus conversion, evidence grouping, rationale validation, no-evidence claims, deterministic smoke selection, batch bounds, digest failure, no-clobber behavior, and owned temporary cleanup.
-
-Final verification requires:
-
-- exact source and generated record counts;
-- unique document and claim IDs;
-- valid evidence, cited-document, and rationale references;
-- exact 20/15/15 smoke composition;
-- one-time membership of all 5,183 corpus files in bounded import groups;
-- valid UTF-8 Markdown files containing no generated metadata or labels; and
-- passing focused tests, type checks, full tests, and build.
+Use small local fixtures to test conversion, evaluation records, deterministic smoke selection, batching, and publication safety. Final verification must confirm exact record counts, unique IDs, valid evidence and rationale references, the 20/15/15 smoke composition, one-time bounded batching of all 5,183 UTF-8 Markdown files, and passing project checks.
