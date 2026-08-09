@@ -135,15 +135,12 @@ git commit -m "feat(eval): validate prepared SciFact data"
 
 ### Task 2: Add resumable SciFact corpus setup
 
-**Single unit:** The complete cost-gated setup command.
+**Single unit:** Cost-gated missing-only import into a validated evaluation corpus.
 
 **Files:**
 
 - Create: `src/evaluation/scifact-setup.ts`
-- Create: `scripts/setup-scifact-eval.ts`
 - Create: `test/evaluation/scifact-setup.test.ts`
-- Create: `test/scripts/setup-scifact-eval.test.ts`
-- Modify: `package.json`
 
 **Consumes:** `loadSciFactCorpus()` from Task 1 and `ArchivistContainer.registry/imports`.
 
@@ -171,7 +168,7 @@ export async function setupSciFactCorpus(input: {
 }): Promise<{ readonly missingBefore: number; readonly activeAfter: number }>;
 ```
 
-- [ ] **Step 1: Write failing service and CLI tests**
+- [ ] **Step 1: Write failing setup-service tests**
 
 Assert that both `resolveHome({})` and an `ARCHIVIST_HOME` supplied through the injected environment are rejected. Assert an unconfirmed run makes zero import calls, a confirmed run imports only missing paths in prepared batch order, a second run imports nothing, and a conflicting name, content hash, or unrelated extra active document fails.
 
@@ -186,13 +183,11 @@ expect(importRequests).toEqual([
 ]);
 ```
 
-The CLI test must call exported `main(argv, dependencies)`, verify `--source` and `--home` are required, and verify `--confirm-provider-cost` is passed only when present.
+- [ ] **Step 2: Verify the service tests fail**
 
-- [ ] **Step 2: Verify the tests fail**
+Run: `npx vitest --run test/evaluation/scifact-setup.test.ts`
 
-Run: `npx vitest --run test/evaluation/scifact-setup.test.ts test/scripts/setup-scifact-eval.test.ts`
-
-Expected: FAIL because the setup modules do not exist.
+Expected: FAIL because `scifact-setup.ts` does not exist.
 
 - [ ] **Step 3: Implement corpus matching and setup**
 
@@ -208,7 +203,53 @@ await app.imports.import({
 
 Accept only `imported` or `skipped` outcomes. Reload active versions and require a complete corpus after confirmed setup. Never invoke `imports.import()` without cost confirmation.
 
-- [ ] **Step 4: Implement the thin setup CLI**
+- [ ] **Step 4: Verify the setup service**
+
+Run: `npx vitest --run test/evaluation/scifact-setup.test.ts && npm run typecheck`
+
+Expected: PASS with no provider call.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/evaluation/scifact-setup.ts test/evaluation/scifact-setup.test.ts
+git commit -m "feat(eval): add resumable SciFact setup"
+```
+
+---
+
+### Task 3: Add the SciFact setup CLI
+
+**Single unit:** Operator-facing invocation of the tested setup service.
+
+**Files:**
+
+- Create: `scripts/setup-scifact-eval.ts`
+- Create: `test/scripts/setup-scifact-eval.test.ts`
+- Modify: `package.json`
+
+**Consumes:** `assertDedicatedEvaluationHome()` and `setupSciFactCorpus()` from Task 2.
+
+- [ ] **Step 1: Write failing CLI tests**
+
+Call exported `main(argv, dependencies)`. Verify `--source` and `--home` are required, unknown arguments fail, and `--confirm-provider-cost` is passed only when present.
+
+```ts
+await main([
+  "--source", sourceRoot,
+  "--home", evaluationHome,
+  "--confirm-provider-cost",
+], dependencies);
+expect(setupInput).toMatchObject({ confirmProviderCost: true });
+```
+
+- [ ] **Step 2: Verify the CLI tests fail**
+
+Run: `npx vitest --run test/scripts/setup-scifact-eval.test.ts`
+
+Expected: FAIL because `setup-scifact-eval.ts` does not exist.
+
+- [ ] **Step 3: Implement the thin setup CLI**
 
 Parse exactly:
 
@@ -222,22 +263,22 @@ Load the source, call `assertDedicatedEvaluationHome(home, process.env)`, and on
 "eval:scifact:setup": "tsx scripts/setup-scifact-eval.ts"
 ```
 
-- [ ] **Step 5: Verify setup behavior**
+- [ ] **Step 4: Verify the setup CLI**
 
-Run: `npx vitest --run test/evaluation/scifact-setup.test.ts test/scripts/setup-scifact-eval.test.ts && npm run typecheck`
+Run: `npx vitest --run test/scripts/setup-scifact-eval.test.ts && npm run typecheck`
 
 Expected: PASS with no provider call.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-git add package.json src/evaluation/scifact-setup.ts scripts/setup-scifact-eval.ts test/evaluation/scifact-setup.test.ts test/scripts/setup-scifact-eval.test.ts
-git commit -m "feat(eval): add resumable SciFact setup"
+git add package.json scripts/setup-scifact-eval.ts test/scripts/setup-scifact-eval.test.ts
+git commit -m "feat(eval): expose SciFact setup command"
 ```
 
 ---
 
-### Task 3: Expose raw dense chunk retrieval
+### Task 4: Expose raw dense chunk retrieval
 
 **Single unit:** A container-owned query-to-raw-hit service for evaluation.
 
@@ -307,7 +348,7 @@ git commit -m "feat(retrieval): expose raw dense chunk search"
 
 ---
 
-### Task 4: Rank SciFact documents from chunk hits
+### Task 5: Rank SciFact documents from chunk hits
 
 **Single unit:** Pure deterministic document collapse and ranking.
 
@@ -371,9 +412,9 @@ git commit -m "feat(eval): rank SciFact documents"
 
 ---
 
-### Task 5: Add the pinned `ir_measures` boundary
+### Task 6: Add the pinned Python `ir_measures` adapter
 
-**Single unit:** Structured qrels and rankings to validated aggregate metrics.
+**Single unit:** Structured qrels and ranks to trusted aggregate metrics.
 
 **Files:**
 
@@ -381,10 +422,100 @@ git commit -m "feat(eval): rank SciFact documents"
 - Create: `python/scifact-eval/uv.lock`
 - Create: `python/scifact-eval/metrics.py`
 - Create: `python/scifact-eval/test_metrics.py`
-- Create: `src/evaluation/scifact-metrics.ts`
-- Create: `test/evaluation/scifact-metrics.test.ts`
 - Modify: `.gitignore`
 - Modify: `package.json`
+
+**Produces:** One JSON request/response protocol:
+
+```json
+{
+  "qrels": [{ "queryId": "1", "documentId": "10" }],
+  "run": [{ "queryId": "1", "documentId": "10", "rank": 1 }]
+}
+```
+
+```json
+{
+  "recallAt1": 1.0,
+  "recallAt5": 1.0,
+  "recallAt10": 1.0,
+  "mrrAt10": 1.0,
+  "ndcgAt10": 1.0
+}
+```
+
+- [ ] **Step 1: Create the Python project and failing fixture test**
+
+Create this direct dependency set:
+
+```toml
+[project]
+name = "archivist-scifact-eval"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["ir-measures==0.4.3"]
+```
+
+Use two queries in `test_metrics.py`: one relevant document at rank 1 and one at rank 2. Assert:
+
+```python
+self.assertEqual(result["recallAt1"], 0.5)
+self.assertEqual(result["recallAt5"], 1.0)
+self.assertEqual(result["recallAt10"], 1.0)
+self.assertAlmostEqual(result["mrrAt10"], 0.75)
+self.assertAlmostEqual(result["ndcgAt10"], 0.8154648767857288)
+```
+
+- [ ] **Step 2: Verify the Python test fails**
+
+Run: `uv run --project python/scifact-eval python -m unittest discover -s python/scifact-eval -p 'test_*.py' -v`
+
+Expected: FAIL because `metrics.py` does not exist.
+
+- [ ] **Step 3: Implement the Python adapter**
+
+`metrics.py` reads one JSON object from stdin, builds `ir_measures.Qrel` values, and builds each `ir_measures.ScoredDoc` with score `-rank` so deterministic TypeScript tie-breaking remains the evaluated order. It calls `calc_aggregate([R@1, R@5, R@10, RR@10, nDCG@10], qrels, run)` and writes one JSON object with the five exact keys above.
+
+- [ ] **Step 4: Verify the adapter behavior**
+
+Run: `uv run --project python/scifact-eval python -m unittest discover -s python/scifact-eval -p 'test_*.py' -v`
+
+Expected: PASS.
+
+- [ ] **Step 5: Lock the environment and add repository scripts**
+
+Run `uv lock --project python/scifact-eval`. Add `python/scifact-eval/.venv/` to `.gitignore` and:
+
+```json
+"scifact-eval:sync": "uv sync --project python/scifact-eval --locked",
+"test:scifact-metrics": "uv run --project python/scifact-eval --locked python -m unittest discover -s python/scifact-eval -p 'test_*.py' -v"
+```
+
+- [ ] **Step 6: Verify the locked adapter**
+
+Run: `npm run scifact-eval:sync && npm run test:scifact-metrics`
+
+Expected: PASS with `ir_measures==0.4.3` resolved by the lockfile.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add .gitignore package.json python/scifact-eval
+git commit -m "feat(eval): add pinned SciFact metrics adapter"
+```
+
+---
+
+### Task 7: Add the TypeScript metrics process boundary
+
+**Single unit:** Type-safe invocation and validation of the Python adapter.
+
+**Files:**
+
+- Create: `src/evaluation/scifact-metrics.ts`
+- Create: `test/evaluation/scifact-metrics.test.ts`
+
+**Consumes:** The JSON protocol and locked command from Task 6.
 
 **Produces:**
 
@@ -411,61 +542,41 @@ export async function calculateSciFactMetrics(
 ): Promise<SciFactMetrics>;
 ```
 
-- [ ] **Step 1: Write the Python fixture test**
-
-Use two queries: one relevant document at rank 1 and one at rank 2. Assert:
-
-```python
-self.assertEqual(result["recallAt1"], 0.5)
-self.assertEqual(result["recallAt5"], 1.0)
-self.assertEqual(result["recallAt10"], 1.0)
-self.assertAlmostEqual(result["mrrAt10"], 0.75)
-self.assertAlmostEqual(result["ndcgAt10"], 0.8154648767857288)
-```
-
-- [ ] **Step 2: Lock and implement the Python adapter**
-
-Create this direct dependency set and run `uv lock --project python/scifact-eval`:
-
-```toml
-[project]
-name = "archivist-scifact-eval"
-version = "0.1.0"
-requires-python = ">=3.12,<3.13"
-dependencies = ["ir-measures==0.4.3"]
-```
-
-`metrics.py` reads one JSON object from stdin, builds `ir_measures.Qrel` values, and builds each `ir_measures.ScoredDoc` with score `-rank` so deterministic TypeScript tie-breaking remains the evaluated order. It calls `calc_aggregate([R@1, R@5, R@10, RR@10, nDCG@10], qrels, run)` and writes one JSON object with the five exact keys above.
-
-- [ ] **Step 3: Write the failing Node boundary tests**
+- [ ] **Step 1: Write failing TypeScript boundary tests**
 
 Assert `parseSciFactMetrics()` accepts the known response and rejects extra keys, missing keys, and non-finite values. Inject `SciFactMetricsProcess` to verify malformed JSON and a rejected Python process fail `calculateSciFactMetrics()`.
 
-- [ ] **Step 4: Implement the Node boundary and scripts**
-
-The default `SciFactMetricsProcess` runs `uv run --project python/scifact-eval --locked python python/scifact-eval/metrics.py`, writes the structured request to stdin, and returns stdout. `calculateSciFactMetrics()` validates the exact finite response. Add `python/scifact-eval/.venv/` to `.gitignore` and:
-
-```json
-"scifact-eval:sync": "uv sync --project python/scifact-eval --locked",
-"test:scifact-metrics": "uv run --project python/scifact-eval --locked python -m unittest discover -s python/scifact-eval -p 'test_*.py' -v"
+```ts
+const metrics = await calculateSciFactMetrics(input, async () => JSON.stringify(expected));
+expect(metrics).toEqual(expected);
 ```
 
-- [ ] **Step 5: Verify the metrics boundary**
+- [ ] **Step 2: Verify the TypeScript tests fail**
 
-Run: `npm run scifact-eval:sync && npm run test:scifact-metrics && npx vitest --run test/evaluation/scifact-metrics.test.ts && npm run typecheck`
+Run: `npx vitest --run test/evaluation/scifact-metrics.test.ts`
 
-Expected: Python and TypeScript tests PASS with the pinned version.
+Expected: FAIL because `scifact-metrics.ts` does not exist.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 3: Implement the TypeScript boundary**
+
+The default `SciFactMetricsProcess` runs `uv run --project python/scifact-eval --locked python python/scifact-eval/metrics.py`, writes the structured request to stdin, and returns stdout. `calculateSciFactMetrics()` validates the exact finite response through `parseSciFactMetrics()`.
+
+- [ ] **Step 4: Verify the TypeScript boundary**
+
+Run: `npx vitest --run test/evaluation/scifact-metrics.test.ts && npm run typecheck`
+
+Expected: PASS without invoking Python because the tests inject the process function.
+
+- [ ] **Step 5: Commit**
 
 ```bash
-git add .gitignore package.json python/scifact-eval src/evaluation/scifact-metrics.ts test/evaluation/scifact-metrics.test.ts
-git commit -m "feat(eval): calculate SciFact retrieval metrics"
+git add src/evaluation/scifact-metrics.ts test/evaluation/scifact-metrics.test.ts
+git commit -m "feat(eval): invoke SciFact metrics adapter"
 ```
 
 ---
 
-### Task 6: Produce one retrieval run
+### Task 8: Produce one retrieval run
 
 **Single unit:** Cost-gated claim evaluation and the two required output files.
 
@@ -474,7 +585,7 @@ git commit -m "feat(eval): calculate SciFact retrieval metrics"
 - Create: `src/evaluation/scifact-retrieval.ts`
 - Create: `test/evaluation/scifact-retrieval.test.ts`
 
-**Consumes:** Tasks 1–5.
+**Consumes:** Tasks 1–7.
 
 **Produces:**
 
@@ -512,19 +623,25 @@ await expect(runSciFactRetrieval(input)).rejects.toThrow(/already exists/u);
 expect(denseCalls).toBe(0);
 ```
 
-- [ ] **Step 3: Implement the claim loop and output**
+- [ ] **Step 3: Verify the retrieval tests fail**
+
+Run: `npx vitest --run test/evaluation/scifact-retrieval.test.ts`
+
+Expected: FAIL because `scifact-retrieval.ts` does not exist.
+
+- [ ] **Step 4: Implement the claim loop and output**
 
 Before embedding, require the output path not to exist, call `assertSameFingerprint(await registry.readFingerprint(), denseRetrieval.fingerprint)`, compare all active versions with `matchSciFactCorpus(..., true)`, and honor the confirmation gate. For eligible claims, measure from immediately before `denseRetrieval.search(query.text, 100)` through `rankSciFactDocuments(..., 10)`. Keep all rows in memory, calculate metrics, then create the output directory and write newline-terminated `run.jsonl` plus formatted `metrics.json`.
 
 Calculate P50 and P95 with the nearest-rank index `Math.ceil(percentile * count) - 1` over sorted eligible latencies. Use `denseRetrieval.fingerprint.value`, provider, and model in the summary. Do not include query text or hit text in serialized objects.
 
-- [ ] **Step 4: Verify retrieval output**
+- [ ] **Step 5: Verify retrieval output**
 
 Run: `npx vitest --run test/evaluation/scifact-retrieval.test.ts && npm run typecheck`
 
 Expected: PASS with fake embeddings and no provider calls.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add src/evaluation/scifact-retrieval.ts test/evaluation/scifact-retrieval.test.ts
@@ -533,7 +650,7 @@ git commit -m "feat(eval): run SciFact retrieval evaluation"
 
 ---
 
-### Task 7: Add the retrieval CLI and essential documentation
+### Task 9: Add the retrieval CLI and essential documentation
 
 **Single unit:** Operator-facing invocation of the tested retrieval service.
 
@@ -543,6 +660,8 @@ git commit -m "feat(eval): run SciFact retrieval evaluation"
 - Create: `test/scripts/evaluate-scifact-retrieval.test.ts`
 - Modify: `package.json`
 - Modify: `README.md`
+
+**Consumes:** `runSciFactRetrieval()` from Task 8 plus source loading and the dedicated-home guard from Tasks 1–2.
 
 - [ ] **Step 1: Write failing CLI tests**
 
@@ -607,11 +726,9 @@ git commit -m "feat(eval): expose SciFact retrieval command"
 
 ---
 
-### Task 8: Run final verification
+## Final Verification
 
-**Single unit:** Verify the complete evaluator without paid operations.
-
-**Files:** No planned source changes.
+This is a project check, not an implementation task. It makes no source change.
 
 - [ ] Run `npm run test:scifact-metrics`; expect all Python metric tests PASS.
 - [ ] Run `npx vitest --run test/evaluation test/retrieval/dense-retrieval-service.test.ts test/scripts/setup-scifact-eval.test.ts test/scripts/evaluate-scifact-retrieval.test.ts`; expect all focused tests PASS.
