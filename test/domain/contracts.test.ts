@@ -309,8 +309,8 @@ describe("import bounds", () => {
 	it.each([
 		[0, false],
 		[1, true],
-		[50, true],
-		[51, false],
+		[250, true],
+		[251, false],
 	] as const)("validates %i paths as %s", (pathCount, expected) => {
 		expect(
 			Value.Check(ImportRequestSchema, {
