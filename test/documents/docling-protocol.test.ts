@@ -46,6 +46,22 @@ it("returns exact validated candidates from a successful worker response", () =>
 	]);
 });
 
+it("accepts empty heading labels from the worker", () => {
+	const response = successResponse({
+		candidates: [candidate({ headingPath: [""] })],
+	});
+
+	expect(parseWorkerResponse(response, requestId)).toEqual([
+		{
+			sourceText: "Body.",
+			embeddingText: "Title\nBody.",
+			headingPath: [""],
+			docItemRefs: ["#/texts/1"],
+			tokenCount: 4,
+		},
+	]);
+});
+
 it("rejects an explicit worker error response", () => {
 	expect(() => parseWorkerResponse(errorResponse(), requestId)).toThrow();
 });

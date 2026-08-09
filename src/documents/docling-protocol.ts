@@ -7,7 +7,7 @@ const DoclingChunkCandidateSchema = Type.Object(
 	{
 		sourceText: Type.String({ minLength: 1 }),
 		embeddingText: Type.String({ minLength: 1 }),
-		headingPath: Type.Array(Type.String({ minLength: 1 })),
+		headingPath: Type.Array(Type.String()),
 		docItemRefs: Type.Array(Type.String({ pattern: "^#/" })),
 		tokenCount: Type.Integer({ minimum: 1 }),
 	},
