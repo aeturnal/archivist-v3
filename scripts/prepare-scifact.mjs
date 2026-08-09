@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { access, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 const maximumBatchBytes = 100 * 1024 * 1024;
 const smokeSeed = "archivist-scifact-smoke-v1";
 
 function decimalId(value, label) {
-	if (!Number.isInteger(value) || value < 0) {
+	if (!Number.isSafeInteger(value) || value < 0) {
 		throw new Error(`Invalid ${label} ID: ${value}`);
 	}
 	return String(value);
@@ -16,7 +16,11 @@ function evidenceDocumentId(value) {
 	if (!/^(?:0|[1-9]\d*)$/u.test(value)) {
 		throw new Error(`Invalid evidence document ID: ${value}`);
 	}
-	return decimalId(Number(value), "evidence document");
+	const numericDocumentId = Number(value);
+	if (!Number.isSafeInteger(numericDocumentId) || String(numericDocumentId) !== value) {
+		throw new Error(`Invalid evidence document ID: ${value}`);
+	}
+	return value;
 }
 
 function requiredString(row, key, label) {
@@ -135,7 +139,10 @@ function convertClaims(claimRows, documents, claimIds) {
 		const claim = requiredString(row, "claim", "claim");
 		if (!Array.isArray(row.cited_doc_ids)) throw new Error("Invalid claim field: cited_doc_ids");
 		const citedDocumentIds = row.cited_doc_ids.map((documentId) => decimalId(documentId, "cited document"));
+		const citedDocumentIdSet = new Set();
 		for (const documentId of citedDocumentIds) {
+			if (citedDocumentIdSet.has(documentId)) throw new Error(`Duplicate cited document ID: ${documentId}`);
+			citedDocumentIdSet.add(documentId);
 			if (!documentsById.has(documentId)) throw new Error(`Unknown cited document ID: ${documentId}`);
 		}
 
@@ -242,13 +249,6 @@ export async function prepareSciFact({
 		});
 	}
 
-	try {
-		await access(destination);
-		throw new Error(`Destination already exists: ${destination}`);
-	} catch (error) {
-		if (!(error && typeof error === "object" && error.code === "ENOENT")) throw error;
-	}
-
 	await mkdir(dirname(destination), { recursive: true });
 	const temporary = await mkdtemp(`${destination}.tmp-`);
 	try {
@@ -268,10 +268,20 @@ export async function prepareSciFact({
 			writeEvaluation(temporary, "dev", dev),
 			writeEvaluation(temporary, "smoke", smoke),
 		]);
-		await rename(temporary, destination);
-	} catch (error) {
+		try {
+			await cp(temporary, destination, { recursive: true, force: false, errorOnExist: true });
+		} catch (error) {
+			if (error && typeof error === "object" && (
+				error.code === "EEXIST" || error.code === "EISDIR"
+				|| error.code === "ERR_FS_CP_EEXIST" || error.code === "ERR_FS_CP_EISDIR"
+				|| error.code === "ERR_FS_CP_DIR_TO_NON_DIR"
+			)) {
+				throw new Error(`Destination already exists: ${destination}`);
+			}
+			throw error;
+		}
+	} finally {
 		await rm(temporary, { recursive: true, force: true });
-		throw error;
 	}
 
 	return actualCounts;

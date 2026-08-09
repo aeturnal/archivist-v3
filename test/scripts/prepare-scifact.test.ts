@@ -1,4 +1,4 @@
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { temporaryDirectory } from "../helpers.js";
@@ -34,23 +34,27 @@ const supportClaim = {
 	cited_doc_ids: [10],
 };
 
-function smokeClaim(id: number, label: "SUPPORT" | "CONTRADICT" | "NOINFO") {
+function smokeClaim(id: number, label: "SUPPORT" | "CONTRADICT" | "NOINFO", documentId = 10) {
 	return {
 		id,
 		claim: `Claim ${id}`,
 		evidence: label === "NOINFO" ? {} : {
-			"10": [{ label, sentences: [0] }],
+			[String(documentId)]: [{ label, sentences: [0] }],
 		},
-		cited_doc_ids: label === "NOINFO" ? [] : [10],
+		cited_doc_ids: label === "NOINFO" ? [] : [documentId],
 	};
 }
 
-function completeTrainClaims() {
+function completeTrainClaims(documentId = 10) {
 	return [
-		supportClaim,
-		...Array.from({ length: 19 }, (_, index) => smokeClaim(index + 2, "SUPPORT")),
-		...Array.from({ length: 15 }, (_, index) => smokeClaim(index + 21, "CONTRADICT")),
-		...Array.from({ length: 15 }, (_, index) => smokeClaim(index + 36, "NOINFO")),
+		documentId === 10 ? supportClaim : {
+			...supportClaim,
+			evidence: { [String(documentId)]: [{ label: "SUPPORT", sentences: [0, 1] }] },
+			cited_doc_ids: [documentId],
+		},
+		...Array.from({ length: 19 }, (_, index) => smokeClaim(index + 2, "SUPPORT", documentId)),
+		...Array.from({ length: 15 }, (_, index) => smokeClaim(index + 21, "CONTRADICT", documentId)),
+		...Array.from({ length: 15 }, (_, index) => smokeClaim(index + 36, "NOINFO", documentId)),
 	];
 }
 
@@ -138,6 +142,91 @@ it("rejects out-of-range rationale indices without publishing a destination", as
 	await expect(readdir(root)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("accepts the maximum safe source ID without changing an evidence key", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	const documentId = Number.MAX_SAFE_INTEGER;
+	await prepareSciFact({
+		destination: root,
+		corpusRows: [{ ...corpusRows[0], doc_id: documentId }],
+		trainClaims: completeTrainClaims(documentId),
+		devClaims: [],
+		expectedCounts: { corpus: 1, train: 50, dev: 0 },
+	});
+
+	const manifest = await readFile(join(root, "manifest.jsonl"), "utf8");
+	expect(manifest).toBe(`{"source_id":"${documentId}","path":"corpus/${documentId}.md"}\n`);
+});
+
+it("rejects source IDs beyond the safe-integer boundary", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await expect(prepareSciFact({
+		destination: root,
+		corpusRows: [...corpusRows, { ...corpusRows[0], doc_id: Number.MAX_SAFE_INTEGER + 1 }],
+		trainClaims: completeTrainClaims(),
+		devClaims: [],
+		expectedCounts: { corpus: 4, train: 50, dev: 0 },
+	})).rejects.toThrow(`Invalid corpus document ID: ${Number.MAX_SAFE_INTEGER + 1}`);
+});
+
+it("rejects unsafe numeric claim IDs", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	const unsafeId = Number.MAX_SAFE_INTEGER + 1;
+	const trainClaims = completeTrainClaims();
+	trainClaims[0] = { ...trainClaims[0], id: unsafeId };
+	await expect(prepareSciFact({
+		destination: root,
+		corpusRows,
+		trainClaims,
+		devClaims: [],
+		expectedCounts: { corpus: 3, train: 50, dev: 0 },
+	})).rejects.toThrow(`Invalid claim ID: ${unsafeId}`);
+});
+
+it("rejects unsafe numeric cited document IDs", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	const unsafeId = Number.MAX_SAFE_INTEGER + 1;
+	await expect(prepareSciFact({
+		destination: root,
+		corpusRows: [corpusRows[0]],
+		trainClaims: [{ ...supportClaim, cited_doc_ids: [unsafeId] }],
+		devClaims: [],
+		expectedCounts: { corpus: 1, train: 1, dev: 0 },
+	})).rejects.toThrow(`Invalid cited document ID: ${unsafeId}`);
+});
+
+it("rejects evidence keys that cannot round trip as exact decimal IDs", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await expect(prepareSciFact({
+		destination: root,
+		corpusRows: [corpusRows[0]],
+		trainClaims: [{ ...supportClaim, evidence: { "9007199254740993": [{ label: "SUPPORT", sentences: [0] }] } }],
+		devClaims: [],
+		expectedCounts: { corpus: 1, train: 1, dev: 0 },
+	})).rejects.toThrow("Invalid evidence document ID: 9007199254740993");
+});
+
+it.each(["01", "1.0", "1e1", "-1"])("rejects malformed evidence key %s", async (evidenceKey) => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await expect(prepareSciFact({
+		destination: root,
+		corpusRows: [corpusRows[0]],
+		trainClaims: [{ ...supportClaim, evidence: { [evidenceKey]: [{ label: "SUPPORT", sentences: [0] }] } }],
+		devClaims: [],
+		expectedCounts: { corpus: 1, train: 1, dev: 0 },
+	})).rejects.toThrow(`Invalid evidence document ID: ${evidenceKey}`);
+});
+
+it("rejects duplicate cited document IDs", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await expect(prepareSciFact({
+		destination: root,
+		corpusRows: [corpusRows[0]],
+		trainClaims: [{ ...supportClaim, cited_doc_ids: [10, 10] }],
+		devClaims: [],
+		expectedCounts: { corpus: 1, train: 1, dev: 0 },
+	})).rejects.toThrow("Duplicate cited document ID: 10");
+});
+
 it("leaves a pre-existing temporary-looking sibling untouched", async () => {
 	const root = join(await temporaryDirectory(), "scifact");
 	const sibling = `${root}.tmp-${process.pid}`;
@@ -170,6 +259,21 @@ it("leaves an existing completed destination untouched", async () => {
 	})).rejects.toThrow(`Destination already exists: ${root}`);
 
 	expect(await readFile(root, "utf8")).toBe("completed destination");
+});
+
+it("leaves an existing empty destination directory untouched", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await mkdir(root);
+
+	await expect(prepareSciFact({
+		destination: root,
+		corpusRows: [corpusRows[0]],
+		trainClaims: completeTrainClaims(),
+		devClaims: [],
+		expectedCounts: { corpus: 1, train: 50, dev: 0 },
+	})).rejects.toThrow(`Destination already exists: ${root}`);
+
+	expect(await readdir(root)).toEqual([]);
 });
 
 it("selects a deterministic 20/15/15 smoke suite", () => {
