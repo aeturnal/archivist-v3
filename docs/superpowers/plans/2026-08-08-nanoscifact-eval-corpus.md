@@ -11,7 +11,7 @@
 ## Global Constraints
 
 - Generated dataset files live only under `~/Documents/Archivist/nanoscifact/` and are not committed.
-- Pin `sentence-transformers/NanoBEIR-en` to revision `beb106fbcfaa599c508c667041bf8c85fd78736b`.
+- Pin `zeta-alpha-ai/NanoSciFact` to revision `309f1d1ae3ae2e092444a8a0c25bed59b82318bc`.
 - Require exactly 2,919 corpus rows, 50 query rows, and 56 qrel rows.
 - Keep the 100 MiB operation limit and confirmation requirement above 10 files unchanged.
 - Markdown files contain only the original document text followed by one final newline.
@@ -249,9 +249,9 @@ import { fileURLToPath } from "node:url";
 import { asyncBufferFromUrl, parquetReadObjects } from "hyparquet";
 import { compressors } from "hyparquet-compressors";
 
-const repository = "sentence-transformers/NanoBEIR-en";
-const revision = "beb106fbcfaa599c508c667041bf8c85fd78736b";
-const split = "NanoSciFact";
+const repository = "zeta-alpha-ai/NanoSciFact";
+const revision = "309f1d1ae3ae2e092444a8a0c25bed59b82318bc";
+const split = "train";
 const productionCounts = { corpus: 2919, queries: 50, qrels: 56 };
 const defaultDestination = join(homedir(), "Documents", "Archivist", "nanoscifact");
 const maximumBatchBytes = 100 * 1024 * 1024;
@@ -294,7 +294,7 @@ ${command}
 
 Import each group in \`import-batches.json\` separately with batch confirmation. Do not pass the whole \`corpus/\` directory in one operation.
 
-The selected NanoBEIR dataset metadata does not declare a clear license. Review the [NanoBEIR source](https://huggingface.co/datasets/${repository}), [BEIR SciFact](https://huggingface.co/datasets/BeIR/scifact), and [upstream SciFact licensing](https://github.com/allenai/scifact/blob/master/LICENSE.md) before sharing or reusing the data. This conversion grants no new rights.
+The [NanoSciFact dataset card](https://huggingface.co/datasets/${repository}) declares CC BY 4.0. Review it and [upstream SciFact licensing](https://github.com/allenai/scifact/blob/master/LICENSE.md) before sharing or reusing the data. This conversion grants no new rights.
 
 Prepared directory: \`${destination}\`.
 `;

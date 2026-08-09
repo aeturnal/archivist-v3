@@ -29,19 +29,19 @@ Tests must prove that exactly 250 files are accepted and 251 files are rejected,
 
 ## Dataset source and reproducibility
 
-Download the full NanoSciFact configuration from the `sentence-transformers/NanoBEIR-en` dataset on Hugging Face. Pin the download to repository revision `beb106fbcfaa599c508c667041bf8c85fd78736b` rather than reading a moving branch.
+Download the dedicated `zeta-alpha-ai/NanoSciFact` dataset from Hugging Face. Pin the download to repository revision `309f1d1ae3ae2e092444a8a0c25bed59b82318bc` rather than reading a moving branch.
 
 The prepared source must contain exactly:
 
-- 2,919 corpus documents from the `corpus` configuration and `NanoSciFact` split;
-- 50 queries from the `queries` configuration and `NanoSciFact` split; and
-- 56 relevant query-document pairs from the `qrels` configuration and `NanoSciFact` split.
+- 2,919 corpus documents from the `corpus` configuration and `train` split;
+- 50 queries from the `queries` configuration and `train` split; and
+- 56 relevant query-document pairs from the `qrels` configuration and `train` split.
 
 A mismatch is a validation failure.
 
 Add a committed preparation script at `scripts/prepare-nanoscifact.mjs`. It downloads, converts, and validates the pinned dataset, writing generated data only to `~/Documents/Archivist/nanoscifact/`. The generated README must document the exact command needed to reproduce the setup. Generated dataset files must not be committed to the Archivist repository.
 
-The generated README must record the Hugging Face repository, configuration and split names, pinned revision, expected record counts, and links to available NanoBEIR and upstream SciFact or BEIR licensing information. It must state when the selected dataset metadata does not provide a clear license. The conversion must not claim to grant new rights.
+The generated README must record the Hugging Face repository, configuration and split names, pinned revision, expected record counts, the dataset card's declared CC BY 4.0 license, and a link to upstream SciFact licensing information. The conversion must not claim to grant new rights.
 
 ## External directory layout
 
