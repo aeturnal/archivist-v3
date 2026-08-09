@@ -83,7 +83,7 @@ it("case-folds NFC basenames and requires confirmation for changed replacements"
 	).toEqual({ outcome: "replacement_confirmation_required" });
 	await expect(
 		selectImportFiles({
-			paths: Array.from({ length: 51 }, (_, index) => `/tmp/${index}.md`),
+			paths: Array.from({ length: 251 }, (_, index) => `/tmp/${index}.md`),
 			confirmReplacement: false,
 		}),
 	).rejects.toMatchObject({ code: "ARCHIVIST_IMPORT_PATH_LIMIT" });
@@ -111,24 +111,24 @@ it("validates the strict TypeBox request before any filesystem access", async ()
 	expect(fileSystemProbe.lstatCalls).toBe(0);
 });
 
-it("accepts exactly one and exactly fifty selected files", async () => {
+it("accepts exactly one and exactly two hundred fifty selected files", async () => {
 	const root = await temporaryDirectory();
 	const paths = await Promise.all(
-		Array.from({ length: 50 }, (_, index) =>
-			writeFixture(root, `notes-${String(index).padStart(2, "0")}.md`, "x"),
+		Array.from({ length: 250 }, (_, index) =>
+			writeFixture(root, `notes-${String(index).padStart(3, "0")}.md`, "x"),
 		),
 	);
 
 	expect(await selectImportFiles(request([paths[0] as string]))).toHaveLength(
 		1,
 	);
-	expect(await selectImportFiles(request(paths, true))).toHaveLength(50);
+	expect(await selectImportFiles(request(paths, true))).toHaveLength(250);
 });
 
-it("rejects more than fifty files produced by directory expansion", async () => {
+it("rejects more than two hundred fifty files produced by directory expansion", async () => {
 	const root = await temporaryDirectory();
 	await Promise.all(
-		Array.from({ length: 51 }, (_, index) =>
+		Array.from({ length: 251 }, (_, index) =>
 			writeFixture(root, `expanded-${index}.txt`, "x"),
 		),
 	);

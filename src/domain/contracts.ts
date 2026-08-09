@@ -389,7 +389,7 @@ export const ImportRequestSchema = Type.Object(
 	{
 		paths: Type.Array(Type.String({ minLength: 1 }), {
 			minItems: 1,
-			maxItems: 50,
+			maxItems: 250,
 		}),
 		confirmReplacement: Type.Boolean(),
 		confirmBatch: Type.Optional(Type.Boolean()),

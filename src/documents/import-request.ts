@@ -31,7 +31,7 @@ interface HashedFile {
 	readonly contentHash: string;
 }
 
-const maximumSelectedFiles = 50;
+const maximumSelectedFiles = 250;
 const batchConfirmationThreshold = 10;
 const maximumSelectedBytes = 100 * 1024 * 1024;
 const readBufferBytes = 64 * 1024;
@@ -58,7 +58,7 @@ function fail(code: string, message: string): never {
 function failPathLimit(): never {
 	fail(
 		"ARCHIVIST_IMPORT_PATH_LIMIT",
-		"An import cannot select more than 50 files.",
+		"An import cannot select more than 250 files.",
 	);
 }
 

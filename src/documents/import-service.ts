@@ -115,7 +115,7 @@ function isStableError(error: unknown): error is StableError {
 const publicImportFailures: Readonly<Record<string, StableError>> = {
 	ARCHIVIST_IMPORT_PATH_LIMIT: {
 		code: "ARCHIVIST_IMPORT_PATH_LIMIT",
-		message: "An import cannot select more than 50 files.",
+		message: "An import cannot select more than 250 files.",
 	},
 	ARCHIVIST_IMPORT_SOURCE_INVALID: {
 		code: "ARCHIVIST_IMPORT_SOURCE_INVALID",
