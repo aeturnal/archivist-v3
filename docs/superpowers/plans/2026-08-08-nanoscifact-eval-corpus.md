@@ -161,7 +161,7 @@ Expected: `package.json` and `package-lock.json` contain the two pinned developm
 Create `test/scripts/prepare-nanoscifact.test.ts` with tests that call the intended export using small rows and an override batch size:
 
 ```ts
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { temporaryDirectory } from "../helpers.js";
@@ -206,6 +206,37 @@ it("rejects dangling qrels without publishing a destination", async () => {
   })).rejects.toThrow("Unknown qrel corpus ID: missing");
   await expect(readdir(root)).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it("leaves a pre-existing temporary-looking sibling untouched", async () => {
+  const root = join(await temporaryDirectory(), "nanoscifact");
+  const sibling = `${root}.tmp-${process.pid}`;
+  await writeFile(sibling, "pre-existing sibling", "utf8");
+
+  await prepareNanoSciFact({
+    destination: root,
+    corpusRows: [{ _id: "10", text: "Abstract." }],
+    queryRows: [{ _id: "q1", text: "Claim" }],
+    qrelRows: [{ "query-id": "q1", "corpus-id": "10" }],
+    expectedCounts: { corpus: 1, queries: 1, qrels: 1 },
+  });
+
+  expect(await readFile(sibling, "utf8")).toBe("pre-existing sibling");
+});
+
+it("leaves an existing completed destination untouched", async () => {
+  const root = join(await temporaryDirectory(), "nanoscifact");
+  await writeFile(root, "completed destination", "utf8");
+
+  await expect(prepareNanoSciFact({
+    destination: root,
+    corpusRows: [{ _id: "10", text: "Abstract." }],
+    queryRows: [{ _id: "q1", text: "Claim" }],
+    qrelRows: [{ "query-id": "q1", "corpus-id": "10" }],
+    expectedCounts: { corpus: 1, queries: 1, qrels: 1 },
+  })).rejects.toThrow(`Destination already exists: ${root}`);
+
+  expect(await readFile(root, "utf8")).toBe("completed destination");
+});
 ```
 
 Add the filename-collision test:
@@ -242,7 +273,7 @@ Expected: FAIL because `scripts/prepare-nanoscifact.mjs` does not exist.
 Create `scripts/prepare-nanoscifact.mjs`. Implement these exact data rules:
 
 ```js
-import { access, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -269,15 +300,16 @@ function requiredString(row, key, label) {
 }
 
 function compareCodeUnits(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
 }
 
 function jsonLines(rows) {
   return `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
 }
 
-function readme(destination, counts) {
-  const command = `node ${resolve(fileURLToPath(import.meta.url))}`;
+function readme(counts) {
   return `# NanoSciFact for Archivist
 
 Prepared from https://huggingface.co/datasets/${repository} at revision \`${revision}\`.
@@ -286,17 +318,16 @@ Prepared from https://huggingface.co/datasets/${repository} at revision \`${revi
 - Query configuration/split: \`queries/${split}\` (${counts.queries} queries)
 - Qrel configuration/split: \`qrels/${split}\` (${counts.qrels} pairs)
 
-Regenerate with:
+Run this command from the repository root:
 
 \`\`\`sh
-${command}
+node scripts/prepare-nanoscifact.mjs
 \`\`\`
 
 Import each group in \`import-batches.json\` separately with batch confirmation. Do not pass the whole \`corpus/\` directory in one operation.
 
 The [NanoSciFact dataset card](https://huggingface.co/datasets/${repository}) declares CC BY 4.0. Review it and [upstream SciFact licensing](https://github.com/allenai/scifact/blob/master/LICENSE.md) before sharing or reusing the data. This conversion grants no new rights.
 
-Prepared directory: \`${destination}\`.
 `;
 }
 
@@ -375,11 +406,11 @@ export async function prepareNanoSciFact({
     if (!(error && typeof error === "object" && error.code === "ENOENT")) throw error;
   }
 
-  const temporary = `${destination}.tmp-${process.pid}`;
   await mkdir(dirname(destination), { recursive: true });
-  await mkdir(join(temporary, "corpus"), { recursive: true });
-  await mkdir(join(temporary, "eval"), { recursive: true });
+  const temporary = await mkdtemp(`${destination}.tmp-`);
   try {
+    await mkdir(join(temporary, "corpus"));
+    await mkdir(join(temporary, "eval"));
     await Promise.all(documents.map((document) =>
       writeFile(join(temporary, "corpus", document.filename), document.text, "utf8")
     ));
@@ -391,7 +422,7 @@ export async function prepareNanoSciFact({
       writeFile(join(temporary, "eval", "queries.jsonl"), jsonLines(queries), "utf8"),
       writeFile(join(temporary, "eval", "qrels.jsonl"), jsonLines(qrels), "utf8"),
       writeFile(join(temporary, "import-batches.json"), `${JSON.stringify({ batch_size: batchSize, batches }, null, 2)}\n`, "utf8"),
-      writeFile(join(temporary, "README.md"), readme(destination, actualCounts), "utf8"),
+      writeFile(join(temporary, "README.md"), readme(actualCounts), "utf8"),
     ]);
     await rename(temporary, destination);
   } catch (error) {
@@ -436,7 +467,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 }
 ```
 
-On any error, remove only the temporary sibling directory. Never remove or overwrite an existing completed destination.
+Create the temporary sibling with `mkdtemp`, then remove it only after `mkdtemp` has succeeded. Never remove a pre-existing sibling or overwrite an existing completed destination.
 
 - [ ] **Step 5: Run fixture tests and project checks**
 

@@ -1,4 +1,4 @@
-import { access, readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { temporaryDirectory } from "../helpers.js";
@@ -22,6 +22,11 @@ it("writes source-only Markdown, mappings, qrels, and bounded batches", async ()
 	expect(await readdir(join(root, "corpus"))).toHaveLength(3);
 	expect(await readFile(join(root, "corpus", "10.md"), "utf8")).toBe("First abstract.\n");
 	expect(await readFile(join(root, "corpus", "2.md"), "utf8")).toBe("Second abstract.\n");
+	const generatedReadme = await readFile(join(root, "README.md"), "utf8");
+	expect(generatedReadme).toContain(
+		"Run this command from the repository root:\n\n```sh\nnode scripts/prepare-nanoscifact.mjs\n```",
+	);
+	expect(generatedReadme).not.toContain(process.cwd());
 
 	const manifest = (await readFile(join(root, "manifest.jsonl"), "utf8"))
 		.trim().split("\n").map((line) => JSON.parse(line));
@@ -44,10 +49,27 @@ it("rejects dangling qrels without publishing a destination", async () => {
 	await expect(readdir(root)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it("removes a failed temporary setup without publishing the destination", async () => {
+it("leaves a pre-existing temporary-looking sibling untouched", async () => {
 	const root = join(await temporaryDirectory(), "nanoscifact");
-	const temporary = `${root}.tmp-${process.pid}`;
-	await writeFile(temporary, "temporary setup blocker", "utf8");
+	const sibling = `${root}.tmp-${process.pid}`;
+	await writeFile(sibling, "pre-existing sibling", "utf8");
+
+	await prepareNanoSciFact({
+		destination: root,
+		corpusRows: [{ _id: "10", text: "Abstract." }],
+		queryRows: [{ _id: "q1", text: "Claim" }],
+		qrelRows: [{ "query-id": "q1", "corpus-id": "10" }],
+		expectedCounts: { corpus: 1, queries: 1, qrels: 1 },
+		batchSize: 250,
+	});
+
+	expect(await readFile(sibling, "utf8")).toBe("pre-existing sibling");
+	expect(await readFile(join(root, "corpus", "10.md"), "utf8")).toBe("Abstract.\n");
+});
+
+it("leaves an existing completed destination untouched", async () => {
+	const root = join(await temporaryDirectory(), "nanoscifact");
+	await writeFile(root, "completed destination", "utf8");
 
 	await expect(prepareNanoSciFact({
 		destination: root,
@@ -56,10 +78,9 @@ it("removes a failed temporary setup without publishing the destination", async 
 		qrelRows: [{ "query-id": "q1", "corpus-id": "10" }],
 		expectedCounts: { corpus: 1, queries: 1, qrels: 1 },
 		batchSize: 250,
-	})).rejects.toBeDefined();
+	})).rejects.toThrow(`Destination already exists: ${root}`);
 
-	await expect(access(temporary)).rejects.toMatchObject({ code: "ENOENT" });
-	await expect(access(root)).rejects.toMatchObject({ code: "ENOENT" });
+	expect(await readFile(root, "utf8")).toBe("completed destination");
 });
 
 it("rejects case-insensitive filename collisions", async () => {

@@ -125,6 +125,17 @@ it("accepts exactly one and exactly two hundred fifty selected files", async () 
 	expect(await selectImportFiles(request(paths, true))).toHaveLength(250);
 });
 
+it("accepts exactly two hundred fifty supported files produced by directory expansion", async () => {
+	const root = await temporaryDirectory();
+	await Promise.all(
+		Array.from({ length: 250 }, (_, index) =>
+			writeFixture(root, `expanded-${index}.md`, "x"),
+		),
+	);
+
+	expect(await selectImportFiles(request([root], true))).toHaveLength(250);
+});
+
 it("rejects more than two hundred fifty files produced by directory expansion", async () => {
 	const root = await temporaryDirectory();
 	await Promise.all(

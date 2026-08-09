@@ -1,4 +1,4 @@
-import { access, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,15 +25,16 @@ function requiredString(row, key, label) {
 }
 
 function compareCodeUnits(left, right) {
-	return left < right ? -1 : left > right ? 1 : 0;
+	if (left < right) return -1;
+	if (left > right) return 1;
+	return 0;
 }
 
 function jsonLines(rows) {
 	return `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
 }
 
-function readme(destination, counts) {
-	const command = `node ${resolve(fileURLToPath(import.meta.url))}`;
+function readme(counts) {
 	return `# NanoSciFact for Archivist
 
 Prepared from https://huggingface.co/datasets/${repository} at revision \`${revision}\`.
@@ -42,17 +43,16 @@ Prepared from https://huggingface.co/datasets/${repository} at revision \`${revi
 - Query configuration/split: \`queries/${split}\` (${counts.queries} queries)
 - Qrel configuration/split: \`qrels/${split}\` (${counts.qrels} pairs)
 
-Regenerate with:
+Run this command from the repository root:
 
 \`\`\`sh
-${command}
+node scripts/prepare-nanoscifact.mjs
 \`\`\`
 
 Import each group in \`import-batches.json\` separately with batch confirmation. Do not pass the whole \`corpus/\` directory in one operation.
 
 The [NanoSciFact dataset card](https://huggingface.co/datasets/${repository}) declares CC BY 4.0. Review it and [upstream SciFact licensing](https://github.com/allenai/scifact/blob/master/LICENSE.md) before sharing or reusing the data. This conversion grants no new rights.
 
-Prepared directory: \`${destination}\`.
 `;
 }
 
@@ -131,10 +131,9 @@ export async function prepareNanoSciFact({
 		if (!(error && typeof error === "object" && error.code === "ENOENT")) throw error;
 	}
 
-	const temporary = `${destination}.tmp-${process.pid}`;
+	await mkdir(dirname(destination), { recursive: true });
+	const temporary = await mkdtemp(`${destination}.tmp-`);
 	try {
-		await mkdir(dirname(destination), { recursive: true });
-		await mkdir(temporary);
 		await mkdir(join(temporary, "corpus"));
 		await mkdir(join(temporary, "eval"));
 		await Promise.all(documents.map((document) =>
@@ -148,7 +147,7 @@ export async function prepareNanoSciFact({
 			writeFile(join(temporary, "eval", "queries.jsonl"), jsonLines(queries), "utf8"),
 			writeFile(join(temporary, "eval", "qrels.jsonl"), jsonLines(qrels), "utf8"),
 			writeFile(join(temporary, "import-batches.json"), `${JSON.stringify({ batch_size: batchSize, batches }, null, 2)}\n`, "utf8"),
-			writeFile(join(temporary, "README.md"), readme(destination, actualCounts), "utf8"),
+			writeFile(join(temporary, "README.md"), readme(actualCounts), "utf8"),
 		]);
 		await rename(temporary, destination);
 	} catch (error) {
