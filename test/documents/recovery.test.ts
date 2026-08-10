@@ -3,7 +3,6 @@ import { link, symlink, unlink } from "node:fs/promises";
 import { createArchivistContainer } from "../../src/app/container.js";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
 import {
 	RECOVERY_ITEM_LIMIT,
@@ -18,6 +17,7 @@ import type {
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import {
 	createSchema1InterruptedCorpusFixture,
+	fixedFixtureChunks,
 	expectedIdentity,
 	indexedChunk,
 	makeLayer2Container,
@@ -102,7 +102,7 @@ function expectedIdentitiesFromChunks(
 	fingerprintValue: string,
 ): readonly { chunkId: string; rowId: string; payloadDigest: string }[] {
 	const contentHash = createHash("sha256").update(contents).digest("hex");
-	return chunkMarkdownAtomicV2(contents, versionId).map((chunk) => ({
+	return fixedFixtureChunks(contents, versionId).map((chunk) => ({
 		chunkId: chunk.chunkId,
 		rowId: `${versionId}_${chunk.chunkId}`,
 		payloadDigest: nonVectorChunkPayloadDigest({
@@ -117,7 +117,7 @@ function expectedIdentitiesFromChunks(
 			lineStart: chunk.lineStart,
 			lineEnd: chunk.lineEnd,
 			contentHash,
-			chunkingVersion: chunk.chunkingVersion,
+			chunkingVersion: fingerprintValue as "markdown-atomic-v2",
 			indexFingerprint: fingerprintValue,
 		}),
 	}));
@@ -477,7 +477,7 @@ it("fails recovery verification when raw Lance heading metadata differs from the
 	const app = await makeLayer2Container();
 	const contents = "# Heading\nsource";
 	const work = await seedIndexedNeverActive(app, "heading-corruption.md", contents);
-	const draft = chunkMarkdownAtomicV2(contents, work.versionId)[0];
+	const draft = fixedFixtureChunks(contents, work.versionId)[0];
 	if (draft === undefined) throw new Error("Expected one chunk.");
 	const bytes = await app.sources.readStaged(work.documentId, work.versionId);
 	const original = {

@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
 import { ImportService } from "../../src/documents/import-service.js";
 import type { DocumentChunker } from "../../src/documents/docling-worker-client.js";
@@ -14,7 +13,7 @@ import type {
 } from "../../src/domain/contracts.js";
 import type { MnemonicIdentity } from "../../src/identity/mnemonic.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
-import { makeLayer2Container, replaceLanceChunk, writeFixture } from "../helpers.js";
+import { fixedFixtureChunks, makeLayer2Container, replaceLanceChunk, writeFixture } from "../helpers.js";
 
 function failOnce<Target extends object>(target: Target, method: PropertyKey): Target {
 	let failed = false;
@@ -40,7 +39,7 @@ function expectedChunkIdentities(
 	oldContents: string,
 ): readonly { chunkId: string; rowId: string; payloadDigest: string }[] {
 	const contentHash = createHash("sha256").update(oldContents).digest("hex");
-	return chunkMarkdownAtomicV2(oldContents, activeVersionId).map((chunk) => ({
+	return fixedFixtureChunks(oldContents, activeVersionId).map((chunk) => ({
 		chunkId: chunk.chunkId,
 		rowId: `${activeVersionId}_${chunk.chunkId}`,
 		payloadDigest: nonVectorChunkPayloadDigest({
@@ -55,7 +54,7 @@ function expectedChunkIdentities(
 			lineStart: chunk.lineStart,
 			lineEnd: chunk.lineEnd,
 			contentHash,
-			chunkingVersion: chunk.chunkingVersion,
+			chunkingVersion: app.layout.fingerprint.chunkingVersion,
 			indexFingerprint: app.layout.fingerprint.value,
 		}),
 	}));

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { expect, it } from "vitest";
-import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
 import { ImportService } from "../../src/documents/import-service.js";
 import type {
@@ -17,7 +16,7 @@ import type {
 } from "../../src/documents/docling-worker-client.js";
 import type { DoclingChunkDraft } from "../../src/documents/docling-chunks.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
-import { makeOfflineImportService, replaceLanceChunk, writeFixture } from "../helpers.js";
+import { fixedFixtureChunks, makeOfflineImportService, replaceLanceChunk, writeFixture } from "../helpers.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
 import { nonVectorChunkPayloadDigest } from "../../src/storage/chunk-payload.js";
 
@@ -158,7 +157,7 @@ function expectedIdentitiesFromChunks(
 	fingerprintValue: string,
 ): readonly { chunkId: string; rowId: string; payloadDigest: string }[] {
 	const contentHash = createHash("sha256").update(contents).digest("hex");
-	return chunkMarkdownAtomicV2(contents, versionId).map((chunk) => ({
+	return fixedFixtureChunks(contents, versionId).map((chunk) => ({
 		chunkId: chunk.chunkId,
 		rowId: `${versionId}_${chunk.chunkId}`,
 		payloadDigest: nonVectorChunkPayloadDigest({
@@ -173,7 +172,7 @@ function expectedIdentitiesFromChunks(
 			lineStart: chunk.lineStart,
 			lineEnd: chunk.lineEnd,
 			contentHash,
-			chunkingVersion: chunk.chunkingVersion,
+			chunkingVersion: fingerprintValue as "markdown-atomic-v2",
 			indexFingerprint: fingerprintValue,
 		}),
 	}));
