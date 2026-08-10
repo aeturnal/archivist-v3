@@ -7,6 +7,7 @@ export interface DoclingChunkDraft {
 	readonly versionId: VersionId;
 	readonly text: string;
 	readonly embeddingText: string;
+	readonly tokenCount: number;
 	readonly headingPath: readonly string[];
 	readonly characterStart: number;
 	readonly characterEnd: number;
@@ -36,6 +37,7 @@ export function buildChunkDrafts(
 			versionId,
 			text: candidate.sourceText,
 			embeddingText: candidate.embeddingText,
+			tokenCount: candidate.tokenCount,
 			headingPath: candidate.headingPath,
 			characterStart,
 			characterEnd,

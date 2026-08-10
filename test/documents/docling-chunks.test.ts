@@ -41,6 +41,7 @@ it("builds stable IDs from version, ordinal, and source text", () => {
 
 	expect(draft?.chunkId).toBe(expectedChunkId(versionId, 0, "First"));
 	expect(draft?.versionId).toBe(versionId);
+	expect(draft?.tokenCount).toBe(1);
 });
 
 it("uses the ordinal to distinguish duplicate source text", () => {
@@ -85,6 +86,13 @@ it("assigns multiline coordinates in the virtual canonical stream", () => {
 
 it("returns no drafts for empty candidates", () => {
 	expect(buildChunkDrafts([], versionId, 10)).toEqual([]);
+});
+
+it("preserves each candidate's validated contextualized token count", () => {
+	expect(
+		buildChunkDrafts([candidate("First", 2), candidate("Second", 3)], versionId, 10)
+			.map((draft) => draft.tokenCount),
+	).toEqual([2, 3]);
 });
 
 it("rejects candidates above the token limit", () => {
