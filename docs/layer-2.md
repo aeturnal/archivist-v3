@@ -4,7 +4,7 @@ Layer 2 adds durable corpus lifecycle management while keeping Layer 1 retrieval
 
 ## Docling ingestion operations
 
-Run `npm run docling:sync` once to perform the one-time Docling sync. The runtime is offline. Canonical citations may normalize Markdown whitespace, links, and tables. Original files remain inspectable. Existing corpora require manual removal and re-import.
+Run `npm run docling:sync` once to perform the one-time Docling sync. The runtime is offline. Stock Docling `chunk.text` is the canonical citable text/source for citations; canonical citations may normalize Markdown whitespace, links, and tables. Original files remain inspectable. Existing corpora require manual removal and re-import.
 
 ## Offline verification
 
