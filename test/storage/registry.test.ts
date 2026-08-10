@@ -9,7 +9,10 @@ import type {
 	NewDocumentVersion,
 	VersionId,
 } from "../../src/domain/contracts.js";
-import { createLayer2Fingerprint } from "../../src/config/fingerprint.js";
+import {
+	createLayer1Fingerprint,
+	createLayer2Fingerprint,
+} from "../../src/config/fingerprint.js";
 import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
 import { mnemonicIdentity, temporaryDirectory, temporaryLayout } from "../helpers.js";
 
@@ -501,6 +504,74 @@ it("opens an existing valid registry with a different initial fingerprint", asyn
 	);
 	expect(await reopened.readFingerprint()).toEqual(layout.fingerprint);
 });
+
+it("round-trips the exact Docling fingerprint while preserving Layer 1 reading", async () => {
+	const legacyLayout = await temporaryLayout();
+	const legacy = await openRegistry(
+		legacyLayout.registryPath,
+		createLayer1Fingerprint(),
+	);
+	const doclingLayout = await temporaryLayout();
+	const doclingFingerprint = createLayer2Fingerprint();
+	const docling = await openRegistry(doclingLayout.registryPath, doclingFingerprint);
+
+	for (const [registry, path, fingerprint] of [
+		[legacy, legacyLayout.registryPath, createLayer1Fingerprint()],
+		[docling, doclingLayout.registryPath, doclingFingerprint],
+	] as const) {
+		expect(await registry.readFingerprint()).toEqual(fingerprint);
+		const database = new DatabaseSync(path);
+		try {
+			expect(
+				JSON.parse((database.prepare("SELECT fingerprint_json FROM profile_fingerprint WHERE id = 1").get() as { fingerprint_json: string }).fingerprint_json),
+			).toEqual(fingerprint);
+		} finally {
+			database.close();
+		}
+	}
+});
+
+const invalidPersistedDoclingFingerprints: readonly [string, Record<string, unknown>][] = [
+	["a missing Docling field", (() => {
+		const { doclingVersion: _doclingVersion, ...fingerprint } = createLayer2Fingerprint();
+		return fingerprint;
+	})()],
+	["an extra field", { ...createLayer2Fingerprint(), untrusted: true }],
+	["a changed Docling field", { ...createLayer2Fingerprint(), doclingVersion: "2.118.2" }],
+	["the former Layer 2 JSON", {
+		value: "eb6de14a4cf1d3f515624edfff69a49fff4574b2737b3a091d8670c11972397f",
+		provider: "openai",
+		model: "text-embedding-3-small",
+		dimensions: 1536,
+		normalization: "l2-v1",
+		metric: "cosine",
+		embeddingImplementation: "openai-v1",
+		chunkingVersion: "markdown-atomic-v2",
+		targetChunkCharacters: 1800,
+		overlapCharacters: 0,
+		schemaVersion: 2,
+	}],
+];
+
+it.each(invalidPersistedDoclingFingerprints)(
+	"rejects persisted Layer 2 JSON with %s",
+	async (_name, fingerprint) => {
+		const layout = await temporaryLayout();
+		const registry = await openRegistry(layout.registryPath, createLayer2Fingerprint());
+		const database = new DatabaseSync(layout.registryPath);
+		try {
+			database.prepare("UPDATE profile_fingerprint SET fingerprint_json = ? WHERE id = 1")
+				.run(JSON.stringify(fingerprint));
+		} finally {
+			database.close();
+		}
+
+		await expect(registry.readFingerprint()).rejects.toEqual({
+			code: "ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN",
+			message: "The corpus fingerprint could not be verified.",
+		});
+	},
+);
 
 it("rolls back createPending and sanitizes SQLite errors", async () => {
 	const layout = await temporaryLayout();

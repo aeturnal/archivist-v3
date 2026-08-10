@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
 	createLayer1Fingerprint,
 	createLayer2Fingerprint,
@@ -780,6 +780,7 @@ it("keeps the rebuild fence through registry completion and removes it only afte
 	});
 	const finalizable = app.registry as unknown as {
 		finishRebuild(operationId: string, fingerprint: ReturnType<typeof createLayer2Fingerprint>): Promise<void>;
+		profileFingerprint(): ReturnType<typeof createLayer2Fingerprint>;
 	};
 	await expect(finalizable.finishRebuild("wrong-operation", createLayer2Fingerprint())).rejects.toMatchObject({
 		code: "ARCHIVIST_REGISTRY_ERROR",
@@ -791,6 +792,16 @@ it("keeps the rebuild fence through registry completion and removes it only afte
 		operationId: operation.operationId,
 		state: "running",
 	});
+	const changedProfile = vi.spyOn(finalizable, "profileFingerprint").mockReturnValue({
+		...createLayer2Fingerprint(),
+		doclingVersion: "2.118.2",
+	} as never);
+	try {
+		await expect(finalizable.finishRebuild(operation.operationId, createLayer2Fingerprint()))
+			.rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
+	} finally {
+		changedProfile.mockRestore();
+	}
 	await finalizable.finishRebuild(operation.operationId, createLayer2Fingerprint());
 	await expect(app.registry.readRebuildOperation()).resolves.toBeUndefined();
 	expect(await app.registry.expectedChunks(ready.versionId)).toEqual([

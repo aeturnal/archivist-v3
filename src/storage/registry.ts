@@ -155,8 +155,11 @@ function parseV2Fingerprint(value: string): IndexFingerprintV2 {
 function sameV2Fingerprint(first: IndexFingerprintV2, second: IndexFingerprintV2): boolean {
 	return [
 		"value", "provider", "model", "dimensions", "normalization", "metric",
-		"embeddingImplementation", "chunkingVersion", "targetChunkCharacters",
-		"overlapCharacters", "schemaVersion",
+		"embeddingImplementation", "chunkingVersion", "workerProtocolVersion",
+		"conversionVersion", "doclingVersion", "doclingCoreVersion", "tiktokenVersion",
+		"semchunkVersion", "tokenizerEncoding", "maxChunkTokens", "mergePeers",
+		"repeatTableHeader", "omitHeaderOnOverflow", "alwaysEmitHeadings", "overlapTokens",
+		"contextualizationVersion", "canonicalStreamSeparator", "schemaVersion",
 	].every((field) => first[field as keyof IndexFingerprintV2] === second[field as keyof IndexFingerprintV2]);
 }
 function canAdvanceCleanup(from: CleanupStep, to: CleanupStep): boolean {
