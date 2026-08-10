@@ -11,6 +11,7 @@ import type { ArchivistLayout } from "../config/layout.js";
 import {
 	RebuildRequestSchema,
 	RemovalRequestSchema,
+	type ChunkingVersion,
 	type CorpusAdminServiceLike,
 	type CorpusHealthServiceLike,
 	type CorpusRegistry,
@@ -26,7 +27,11 @@ import {
 	type VectorIndex,
 } from "../domain/contracts.js";
 import type { CleanupServiceLike } from "./cleanup-service.js";
-import { chunkMarkdownAtomicV2, type ChunkDraft } from "./chunker.js";
+import type { DoclingChunkDraft } from "./docling-chunks.js";
+import type {
+	ChunkingSession,
+	DocumentChunker,
+} from "./docling-worker-client.js";
 import type { ManagedSourceOperations } from "./import-service.js";
 import { normalizeText } from "./text.js";
 import { nonVectorChunkPayloadDigest } from "../storage/chunk-payload.js";
@@ -50,7 +55,7 @@ export interface CorpusAdminServiceDependencies {
 	>;
 	readonly index: Pick<VectorIndex, "index" | "verify" | "readFingerprint" | "resetForConfirmedRebuild">;
 	readonly rebuildGate?: SearchRebuildGate;
-	readonly chunk?: typeof chunkMarkdownAtomicV2;
+	readonly chunker: DocumentChunker;
 	readonly replaceProfile?: typeof replaceCorpusProfileForConfirmedRebuild;
 	readonly sources: Pick<ManagedSourceOperations, "readFinal">;
 	readonly embeddings: EmbeddingProvider;
@@ -91,12 +96,10 @@ function assertHash(bytes: Uint8Array, expected: string): void {
 
 export class CorpusAdminService implements CorpusAdminServiceLike {
 	private readonly rebuildGate: SearchRebuildGate;
-	private readonly chunk: typeof chunkMarkdownAtomicV2;
 	private readonly replaceProfile: typeof replaceCorpusProfileForConfirmedRebuild;
 
 	public constructor(private readonly dependencies: CorpusAdminServiceDependencies) {
 		this.rebuildGate = dependencies.rebuildGate ?? new SearchRebuildGate();
-		this.chunk = dependencies.chunk ?? chunkMarkdownAtomicV2;
 		this.replaceProfile = dependencies.replaceProfile ?? replaceCorpusProfileForConfirmedRebuild;
 	}
 
@@ -224,37 +227,48 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 				expected: readonly ExpectedChunkIdentity[];
 				actualChunkCount: number;
 			}[];
-			for (const version of active) {
-				const bytes = await this.dependencies.sources.readFinal(version.documentId, version.versionId);
-				assertHash(bytes, version.contentHash);
-				if (this.dependencies.mnemonics.fromContentHash(version.contentHash) !== version.mnemonic) {
-					throw {
-						code: "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR",
-						message: "The document mnemonic could not be verified.",
-					};
+			let session: ChunkingSession | undefined;
+			try {
+				for (const version of active) {
+					const bytes = await this.dependencies.sources.readFinal(version.documentId, version.versionId);
+					assertHash(bytes, version.contentHash);
+					if (this.dependencies.mnemonics.fromContentHash(version.contentHash) !== version.mnemonic) {
+						throw {
+							code: "ARCHIVIST_MNEMONIC_INTEGRITY_ERROR",
+							message: "The document mnemonic could not be verified.",
+						};
+					}
+					session ??= this.dependencies.chunker.openSession();
+					const chunks = await session.chunk({
+						text: normalizeText(bytes).text,
+						mediaType: version.mediaType,
+						versionId: version.versionId,
+						maxTokens: 1024,
+					});
+					if (chunks.length === 0) throw new Error("Managed source produced no chunks.");
+					const indexed = await this.embedChunks(chunks, version, target.value, target.chunkingVersion);
+					const expected = indexed.map(({ vector: _vector, ...chunk }) => ({
+						chunkId: chunk.chunkId,
+						rowId: chunk.rowId,
+						payloadDigest: nonVectorChunkPayloadDigest(chunk),
+					}));
+					await this.dependencies.index.index(indexed);
+					const confirmation = await this.dependencies.index.verify(
+						version.versionId,
+						expected,
+						target,
+					);
+					if (
+						confirmation.versionId !== version.versionId ||
+						confirmation.expectedChunkCount !== expected.length ||
+						confirmation.actualChunkCount !== expected.length
+					) {
+						throw new Error("Rebuild index verification failed.");
+					}
+					verified.push({ versionId: version.versionId, expected, actualChunkCount: expected.length });
 				}
-				const chunks = this.chunk(normalizeText(bytes).text, version.versionId);
-				if (chunks.length === 0) throw new Error("Managed source produced no chunks.");
-				const indexed = await this.embedChunks(chunks, version, target.value);
-				const expected = indexed.map(({ vector: _vector, ...chunk }) => ({
-					chunkId: chunk.chunkId,
-					rowId: chunk.rowId,
-					payloadDigest: nonVectorChunkPayloadDigest(chunk),
-				}));
-				await this.dependencies.index.index(indexed);
-				const confirmation = await this.dependencies.index.verify(
-					version.versionId,
-					expected,
-					target,
-				);
-				if (
-					confirmation.versionId !== version.versionId ||
-					confirmation.expectedChunkCount !== expected.length ||
-					confirmation.actualChunkCount !== expected.length
-				) {
-					throw new Error("Rebuild index verification failed.");
-				}
-				verified.push({ versionId: version.versionId, expected, actualChunkCount: expected.length });
+			} finally {
+				await session?.close();
 			}
 			await this.replaceProfile(
 				this.dependencies.layout,
@@ -292,14 +306,15 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 	}
 
 	private async embedChunks(
-		chunks: readonly ChunkDraft[],
+		chunks: readonly DoclingChunkDraft[],
 		version: ReadyDocumentVersion,
 		fingerprint: string,
+		chunkingVersion: ChunkingVersion,
 	): Promise<readonly IndexedChunk[]> {
 		const indexed: IndexedChunk[] = [];
 		for (let start = 0; start < chunks.length; start += 32) {
 			const batch = chunks.slice(start, start + 32);
-			const vectors = await this.dependencies.embeddings.embed(batch.map((chunk) => chunk.text));
+			const vectors = await this.dependencies.embeddings.embed(batch.map((chunk) => chunk.embeddingText));
 			if (vectors.length !== batch.length) throw new Error("Embedding count mismatch.");
 			for (let offset = 0; offset < batch.length; offset += 1) {
 				const chunk = batch[offset];
@@ -318,7 +333,7 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 					lineStart: chunk.lineStart,
 					lineEnd: chunk.lineEnd,
 					contentHash: version.contentHash,
-					chunkingVersion: chunk.chunkingVersion,
+					chunkingVersion,
 					indexFingerprint: fingerprint,
 				});
 			}

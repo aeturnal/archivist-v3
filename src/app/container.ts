@@ -295,6 +295,7 @@ export async function createArchivistContainer(
 			index,
 			sources,
 			embeddings,
+			chunker,
 			health,
 			cleanup,
 			rebuildGate,

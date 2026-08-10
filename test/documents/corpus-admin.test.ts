@@ -9,7 +9,17 @@ import { CorpusHealthService } from "../../src/app/corpus-health.js";
 import { CorpusAdminService } from "../../src/documents/corpus-admin-service.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
-import type { CorpusAdminServiceLike, IndexedChunk } from "../../src/domain/contracts.js";
+import type {
+	ChunkId,
+	CorpusAdminServiceLike,
+	EmbeddingProvider,
+	IndexedChunk,
+} from "../../src/domain/contracts.js";
+import type {
+	ChunkingInput,
+	DocumentChunker,
+} from "../../src/documents/docling-worker-client.js";
+import type { DoclingChunkDraft } from "../../src/documents/docling-chunks.js";
 import {
 	CountingFakeEmbeddingProvider,
 	makeLayer2Container,
@@ -21,6 +31,54 @@ import {
 type CorpusContainer = {
 	readonly corpus: CorpusAdminServiceLike;
 };
+
+class RecordingRebuildChunker implements DocumentChunker {
+	readonly inputs: ChunkingInput[] = [];
+	openCalls = 0;
+	closeCalls = 0;
+
+	public constructor(
+		private readonly chunk: (input: ChunkingInput) => Promise<readonly DoclingChunkDraft[]> =
+			async (input) => [{
+				chunkId: "docling-rebuild-chunk" as ChunkId,
+				versionId: input.versionId,
+				text: "Canonical Docling body.",
+				embeddingText: "Document heading\nCanonical Docling body.",
+				tokenCount: 7,
+				headingPath: ["Document heading"],
+				characterStart: 0,
+				characterEnd: 23,
+				lineStart: 1,
+				lineEnd: 1,
+			}],
+	) {}
+
+	openSession() {
+		this.openCalls += 1;
+		return {
+			chunk: async (input: ChunkingInput): Promise<readonly DoclingChunkDraft[]> => {
+				this.inputs.push(input);
+				return this.chunk(input);
+			},
+			close: async (): Promise<void> => {
+				this.closeCalls += 1;
+			},
+		};
+	}
+}
+
+class RecordingEmbeddingProvider implements EmbeddingProvider {
+	readonly provider = "fake" as const;
+	readonly model = "recording-fake";
+	readonly dimensions: 1536 = 1536;
+	readonly inputs: string[][] = [];
+	private readonly fake = new DeterministicFakeEmbeddingProvider();
+
+	async embed(texts: readonly string[]): Promise<Float32Array[]> {
+		this.inputs.push([...texts]);
+		return this.fake.embed(texts);
+	}
+}
 
 async function seedLegacyNeverActive(
 	app: Awaited<ReturnType<typeof makeLegacyLayer1Container>>,
@@ -88,6 +146,86 @@ it("does not spend on an unconfirmed rebuild", async () => {
 	expect(await app.registry.readFingerprint()).toEqual(beforeFingerprint);
 });
 
+it("uses one Docling session only for a confirmed rebuild and indexes canonical Docling text", async () => {
+	const chunker = new RecordingRebuildChunker();
+	const embeddings = new RecordingEmbeddingProvider();
+	const app = await makeLegacyLayer1Container({ documentChunker: chunker, embeddings });
+	const guide = await app.seedLegacyActive("guide.md", "# Guide\r\nSource.");
+	await app.seedLegacyActive("notes.md", "# Notes\nMore source.");
+	embeddings.inputs.length = 0;
+
+	expect(await app.corpus.rebuild({ confirmed: false })).toMatchObject({
+		outcome: "confirmation_required",
+		documentCount: 2,
+	});
+	expect(chunker.openCalls).toBe(0);
+
+	expect(await app.corpus.rebuild({ confirmed: true })).toMatchObject({
+		outcome: "rebuilt",
+		documentCount: 2,
+	});
+	expect(chunker.openCalls).toBe(1);
+	expect(chunker.closeCalls).toBe(1);
+	expect(chunker.inputs).toEqual([
+		{
+			text: "# Guide\nSource.",
+			mediaType: "text/markdown",
+			versionId: guide.versionId,
+			maxTokens: 1024,
+		},
+		{
+			text: "# Notes\nMore source.",
+			mediaType: "text/markdown",
+			versionId: expect.any(String),
+			maxTokens: 1024,
+		},
+	]);
+	expect(embeddings.inputs).toEqual([
+		["Document heading\nCanonical Docling body."],
+		["Document heading\nCanonical Docling body."],
+	]);
+	const [vector] = await new DeterministicFakeEmbeddingProvider().embed([
+		"Document heading\nCanonical Docling body.",
+	]);
+	if (vector === undefined) throw new Error("Expected a deterministic vector.");
+	const [hit] = await app.index.search(vector, 1);
+	expect(hit).toMatchObject({
+		text: "Canonical Docling body.",
+		chunkingVersion: createLayer2Fingerprint().chunkingVersion,
+	});
+
+	expect(await app.corpus.remove({ mnemonics: [guide.mnemonic], confirmed: true })).toMatchObject({
+		outcome: "removed",
+	});
+	expect(chunker.openCalls).toBe(1);
+});
+
+it("closes the Docling session and preserves the rebuild failure fence on chunking failure", async () => {
+	const chunker = new RecordingRebuildChunker(async () => {
+		throw new Error("private Docling worker failure");
+	});
+	const app = await makeLegacyLayer1Container({ documentChunker: chunker });
+	const active = await app.seedLegacyActive("guide.md", "# Guide\nSource.");
+
+	expect(await app.corpus.rebuild({ confirmed: true })).toEqual({
+		outcome: "failed",
+		documentCount: 1,
+		errors: [{
+			code: "ARCHIVIST_REBUILD_FAILED",
+			message: "The corpus rebuild failed.",
+		}],
+		legacyIncompleteCount: 0,
+	});
+	expect(chunker.openCalls).toBe(1);
+	expect(chunker.closeCalls).toBe(1);
+	expect(await app.registry.readRebuildOperation()).toMatchObject({
+		state: "failed",
+		stableErrorCode: "ARCHIVIST_REBUILD_FAILED",
+	});
+	expect(await app.sources.exists(active.documentId, active.versionId)).toBe(true);
+	expect(await app.health.status()).toMatchObject({ health: "blocked" });
+});
+
 it("uses only the safe rebuild preview for an unconfirmed rebuild", async () => {
 	const app = await makeLegacyLayer1Container();
 	const corpus = new CorpusAdminService({
@@ -104,6 +242,7 @@ it("uses only the safe rebuild preview for an unconfirmed rebuild", async () => 
 		index: (app as unknown as { readonly index: LanceChunkIndex }).index,
 		sources: app.sources,
 		embeddings: new DeterministicFakeEmbeddingProvider(),
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 	});
@@ -182,6 +321,7 @@ it("reports committed removal truthfully when external cleanup fails", async () 
 		index: app.index,
 		sources: app.sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: new Proxy(app.cleanup, {
 			get(target, property, receiver) {
@@ -246,6 +386,7 @@ it.each([
 		index,
 		sources: app.sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 	});
@@ -291,6 +432,7 @@ it("fails rebuild before replacing index rows when service mnemonic verification
 		index: app.index,
 		sources: app.sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 	});
@@ -426,6 +568,7 @@ it("does not start rebuild target work or replace an oversized malformed profile
 		index: app.index,
 		sources: app.sources,
 		embeddings,
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 		replaceProfile,
@@ -466,6 +609,7 @@ it("preserves a missing profile when target verification fails before replacemen
 		index,
 		sources: app.sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 	});
@@ -531,6 +675,7 @@ it("keeps a failed rebuild blocked until a fresh confirmation restarts from mana
 			},
 		},
 		embeddings: new DeterministicFakeEmbeddingProvider(),
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 	});
@@ -561,6 +706,7 @@ it("keeps a failed rebuild blocked until a fresh confirmation restarts from mana
 		index: (app as unknown as { readonly index: LanceChunkIndex }).index,
 		sources: app.sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 	});
@@ -588,6 +734,7 @@ it("leaves legacy stores unchanged when rebuild operation creation fails", async
 		index: (app as unknown as { readonly index: LanceChunkIndex }).index,
 		sources: app.sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 	});
@@ -657,9 +804,11 @@ it.each([
 		index,
 		sources,
 		embeddings,
+		chunker: stage === "chunk"
+			? new RecordingRebuildChunker(async () => [])
+			: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
-		...(stage === "chunk" ? { chunk: () => [] } : {}),
 		...(stage === "profile" ? {
 			replaceProfile: async () => { throw new Error("private profile failure"); },
 		} : {}),
@@ -697,6 +846,7 @@ it("keeps import and removal behind a running confirmed rebuild", async () => {
 			},
 		},
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 	});
@@ -736,6 +886,7 @@ it("returns a redacted failure when a removal preview cannot read active documen
 		index: app.index,
 		sources: app.sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 	});
@@ -766,6 +917,7 @@ it("returns a redacted failure when a rebuild preview cannot count documents", a
 		index: (app as unknown as { readonly index: LanceChunkIndex }).index,
 		sources: app.sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 	});
@@ -795,6 +947,7 @@ it("begins a confirmed rebuild before any preview count", async () => {
 		index: (app as unknown as { readonly index: LanceChunkIndex }).index,
 		sources: app.sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 	});
@@ -817,6 +970,7 @@ it("keeps the failed rebuild fence when the final fingerprint agreement check fa
 		index: (app as unknown as { readonly index: LanceChunkIndex }).index,
 		sources: app.sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 	});
@@ -846,6 +1000,7 @@ it("keeps the rebuild fence when a post-completion fingerprint differs despite s
 		}),
 		sources: app.sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		health: app.health,
 		cleanup: app.cleanup,
 	});
@@ -878,6 +1033,7 @@ it("keeps the durable fence when another health integrity blocker remains after 
 		index: app.index,
 		sources: app.sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		health,
 		cleanup: app.cleanup,
 	});

@@ -534,6 +534,7 @@ export async function makeLegacyLayer1Container(options: {
 } = {}): Promise<ArchivistContainer & {
 	readonly index: LanceChunkIndex;
 	readonly embeddings: EmbeddingProvider;
+	readonly chunker: DocumentChunker;
 	readonly sources: ManagedSourceStore;
 	seedLegacyActive(name: string, contents: string): Promise<ReadyDocumentVersion>;
 }> {
@@ -546,10 +547,11 @@ export async function makeLegacyLayer1Container(options: {
 	registry.close();
 	index.close();
 	const embeddings = options.embeddings ?? new DeterministicFakeEmbeddingProvider();
+	const chunker = options.documentChunker ?? new AtomicMarkdownTestChunker();
 	const app = await createArchivistContainer({
 		home: layout.home,
 		embeddingProvider: embeddings,
-		documentChunker: options.documentChunker ?? new AtomicMarkdownTestChunker(),
+		documentChunker: chunker,
 	});
 	const sources = new ManagedSourceStore(layout.sourcesDir);
 	const activeIndex = (app as unknown as { readonly index: LanceChunkIndex }).index;
@@ -558,6 +560,7 @@ export async function makeLegacyLayer1Container(options: {
 		sources,
 		index: activeIndex,
 		embeddings,
+		chunker,
 		async seedLegacyActive(name: string, contents: string): Promise<ReadyDocumentVersion> {
 			seed += 1;
 			const documentId = `doc_legacy_${seed}`;
@@ -790,6 +793,7 @@ export async function makeLayer2Container(options: {
 		index,
 		sources,
 		embeddings,
+		chunker,
 		health,
 		cleanup,
 		rebuildGate,
