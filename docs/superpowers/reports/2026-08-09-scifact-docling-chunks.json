@@ -1,5 +1,1 @@
-
-> archivist@0.1.0 analyze:scifact-chunks
-> tsx scripts/analyze-scifact-chunks.ts --corpus /Users/aeturnal/Documents/Archivist/scifact/corpus --expected-documents 5183
-
 [{"maxTokens":512,"documentCount":5183,"workerFailures":0,"chunkCount":5606,"singleChunkDocuments":4804,"tokenP50":290,"tokenP90":454,"tokenP99":507,"tokenMax":512,"chunksBelow64Tokens":37,"chunksBelow128Tokens":307},{"maxTokens":768,"documentCount":5183,"workerFailures":0,"chunkCount":5240,"singleChunkDocuments":5131,"tokenP50":298,"tokenP90":481,"tokenP99":712,"tokenMax":768,"chunksBelow64Tokens":5,"chunksBelow128Tokens":146},{"maxTokens":1024,"documentCount":5183,"workerFailures":0,"chunkCount":5196,"singleChunkDocuments":5171,"tokenP50":298,"tokenP90":481,"tokenP99":773,"tokenMax":1024,"chunksBelow64Tokens":0,"chunksBelow128Tokens":133},{"maxTokens":1536,"documentCount":5183,"workerFailures":0,"chunkCount":5187,"singleChunkDocuments":5179,"tokenP50":298,"tokenP90":481,"tokenP99":766,"tokenMax":1517,"chunksBelow64Tokens":0,"chunksBelow128Tokens":131}]
