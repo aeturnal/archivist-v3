@@ -1,5 +1,9 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { chunkMarkdownAtomicV2, type ChunkDraft } from "./chunker.js";
+import type { DoclingChunkDraft } from "./docling-chunks.js";
+import type {
+	ChunkingSession,
+	DocumentChunker,
+} from "./docling-worker-client.js";
 import {
 	decideImport,
 	selectImportFiles,
@@ -70,6 +74,7 @@ export interface ImportServiceDependencies {
 	readonly registry: CorpusRegistry;
 	readonly sources: ManagedSourceOperations;
 	readonly embeddings: EmbeddingProvider;
+	readonly chunker: DocumentChunker;
 	readonly index: VectorIndex;
 	readonly fingerprint: IndexFingerprint;
 	readonly health: CorpusHealthServiceLike;
@@ -221,12 +226,20 @@ export class ImportService {
 
 		try {
 			const files = await selectImportFiles(request);
-			const items: ImportItem[] = [];
-
-			for (const file of files) {
-				items.push(await this.importFile(file, request.confirmReplacement));
+			const session = this.dependencies.chunker.openSession();
+			try {
+				const items: ImportItem[] = [];
+				for (const file of files) {
+					items.push(await this.importFile(
+						file,
+						request.confirmReplacement,
+						session,
+					));
+				}
+				return { items };
+			} finally {
+				await session.close();
 			}
-			return { items };
 		} finally {
 			release?.();
 		}
@@ -235,6 +248,7 @@ export class ImportService {
 	private async importFile(
 		file: SelectedImportFile,
 		confirmed: boolean,
+		session: ChunkingSession,
 	): Promise<ImportItem> {
 		let identity: OpaqueIdentity | undefined;
 		let staged = false;
@@ -318,7 +332,12 @@ export class ImportService {
 				),
 			).text;
 			await this.dependencies.registry.markState(created.versionId, "chunking");
-			const chunks = chunkMarkdownAtomicV2(normalized, created.versionId);
+			const chunks = await session.chunk({
+				text: normalized,
+				mediaType: file.mediaType,
+				versionId: created.versionId,
+				maxTokens: 1024,
+			});
 			if (chunks.length === 0) {
 				throw new ImportServiceError(zeroChunksFailure());
 			}
@@ -415,7 +434,7 @@ export class ImportService {
 	}
 
 	private async embedChunks(
-		chunks: readonly ChunkDraft[],
+		chunks: readonly DoclingChunkDraft[],
 		pending: OpaqueIdentity,
 		contentHash: string,
 	): Promise<readonly IndexedChunk[]> {
@@ -423,7 +442,7 @@ export class ImportService {
 		for (let start = 0; start < chunks.length; start += EMBEDDING_BATCH_SIZE) {
 			const batch = chunks.slice(start, start + EMBEDDING_BATCH_SIZE);
 			const vectors = await this.dependencies.embeddings.embed(
-				batch.map((chunk) => chunk.text),
+				batch.map((chunk) => chunk.embeddingText),
 			);
 			if (vectors.length !== batch.length) {
 				throw new ImportServiceError(importFailure());
@@ -447,7 +466,7 @@ export class ImportService {
 					lineStart: chunk.lineStart,
 					lineEnd: chunk.lineEnd,
 					contentHash,
-					chunkingVersion: chunk.chunkingVersion,
+					chunkingVersion: this.dependencies.fingerprint.chunkingVersion,
 					indexFingerprint: this.dependencies.fingerprint.value,
 				});
 			}

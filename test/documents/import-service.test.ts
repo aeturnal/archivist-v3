@@ -5,11 +5,17 @@ import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
 import { ImportService } from "../../src/documents/import-service.js";
 import type {
+	ChunkId,
 	EmbeddingProvider,
 	IndexedChunk,
 	VersionId,
 	DocumentId,
 } from "../../src/domain/contracts.js";
+import type {
+	ChunkingInput,
+	DocumentChunker,
+} from "../../src/documents/docling-worker-client.js";
+import type { DoclingChunkDraft } from "../../src/documents/docling-chunks.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import { makeOfflineImportService, replaceLanceChunk, writeFixture } from "../helpers.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
@@ -20,11 +26,67 @@ class RecordingEmbeddingProvider implements EmbeddingProvider {
 	readonly model = "recording-fake";
 	readonly dimensions: 1536 = 1536;
 	readonly batches: number[] = [];
+	readonly inputs: string[][] = [];
 	private readonly fake = new DeterministicFakeEmbeddingProvider();
 
 	async embed(texts: readonly string[]): Promise<Float32Array[]> {
 		this.batches.push(texts.length);
+		this.inputs.push([...texts]);
 		return this.fake.embed(texts);
+	}
+}
+
+function doclingDraft(
+	input: ChunkingInput,
+	ordinal: number,
+	overrides: Partial<DoclingChunkDraft> = {},
+): DoclingChunkDraft {
+	const text = overrides.text ?? input.text;
+	return {
+		chunkId: `docling-chunk-${ordinal}` as ChunkId,
+		versionId: input.versionId,
+		text,
+		embeddingText: `Context ${ordinal}\n${text}`,
+		tokenCount: 4,
+		headingPath: [`Heading ${ordinal}`],
+		characterStart: 0,
+		characterEnd: text.length,
+		lineStart: 1,
+		lineEnd: text.split("\n").length,
+		...overrides,
+	};
+}
+
+class RecordingDocumentChunker implements DocumentChunker {
+	readonly inputs: ChunkingInput[] = [];
+	readonly events: string[] = [];
+	openCalls = 0;
+	closeCalls = 0;
+
+	constructor(
+		private readonly handle: (
+			input: ChunkingInput,
+			ordinal: number,
+		) => Promise<readonly DoclingChunkDraft[]> = async (input, ordinal) => [
+			doclingDraft(input, ordinal),
+		],
+	) {}
+
+	openSession() {
+		this.openCalls += 1;
+		this.events.push("open");
+		return {
+			chunk: async (input: ChunkingInput): Promise<readonly DoclingChunkDraft[]> => {
+				const ordinal = this.inputs.length;
+				this.inputs.push(input);
+				this.events.push(`chunk:${input.mediaType}`);
+				return this.handle(input, ordinal);
+			},
+			close: async (): Promise<void> => {
+				this.closeCalls += 1;
+				this.events.push("close");
+			},
+		};
 	}
 }
 
@@ -296,6 +358,7 @@ function importsWithFailure(
 		registry,
 		sources,
 		embeddings,
+		chunker: app.chunker,
 		index,
 		fingerprint: app.layout.fingerprint,
 		health,
@@ -345,12 +408,162 @@ function importsWithCleanupFailure(
 		registry,
 		sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		index,
 		fingerprint: app.layout.fingerprint,
 		health: app.health,
 		cleanup: new CleanupService({ registry, index, sources }),
 	});
 }
+
+it("shares one session across selected Markdown and text files and closes it after success", async () => {
+	const chunker = new RecordingDocumentChunker();
+	const app = await makeOfflineImportService({ documentChunker: chunker });
+	const markdown = await writeFixture(
+		app.layout.home,
+		"guide.md",
+		"# Guide\r\nMarkdown body.",
+	);
+	const text = await writeFixture(
+		app.layout.home,
+		"notes.txt",
+		"Plain\rtext.",
+	);
+
+	const report = await app.imports.import({
+		paths: [text, markdown],
+		confirmReplacement: false,
+	});
+
+	expect(report.items.map((item) => item.outcome)).toEqual(["imported", "imported"]);
+	expect(chunker.openCalls).toBe(1);
+	expect(chunker.inputs).toEqual([
+		{
+			text: "# Guide\nMarkdown body.",
+			mediaType: "text/markdown",
+			versionId: expect.any(String),
+			maxTokens: 1024,
+		},
+		{
+			text: "Plain\ntext.",
+			mediaType: "text/plain",
+			versionId: expect.any(String),
+			maxTokens: 1024,
+		},
+	]);
+	expect(chunker.events).toEqual([
+		"open",
+		"chunk:text/markdown",
+		"chunk:text/plain",
+		"close",
+	]);
+	expect(chunker.closeCalls).toBe(1);
+});
+
+it("closes after a worker failure, cleans that item, and continues the selected batch", async () => {
+	const chunker = new RecordingDocumentChunker(async (input, ordinal) => {
+		if (ordinal === 0) throw new Error("private worker failure");
+		return [doclingDraft(input, ordinal)];
+	});
+	const app = await makeOfflineImportService({ documentChunker: chunker });
+	const failed = await writeFixture(app.layout.home, "alpha.md", "# Alpha\nFail.");
+	const continued = await writeFixture(app.layout.home, "beta.txt", "Continue.");
+
+	const report = await app.imports.import({
+		paths: [continued, failed],
+		confirmReplacement: false,
+	});
+
+	expect(report).toEqual({
+		items: [
+			{
+				normalizedName: "alpha.md",
+				outcome: "failed",
+				error: {
+					code: "ARCHIVIST_IMPORT_FAILED",
+					message: "The document import could not be completed.",
+				},
+			},
+			{
+				normalizedName: "beta.txt",
+				mnemonic: expect.any(String),
+				outcome: "imported",
+			},
+		],
+	});
+	expect(chunker.events).toEqual([
+		"open",
+		"chunk:text/markdown",
+		"chunk:text/plain",
+		"close",
+	]);
+	expect(await app.registry.findByNormalizedName("alpha.md")).toBeUndefined();
+	expect(await app.registry.listIncomplete(10)).toEqual([]);
+	expect(await app.registry.listPendingCleanup(10)).toEqual([]);
+	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
+});
+
+it("fails zero worker candidates before requesting embeddings", async () => {
+	const chunker = new RecordingDocumentChunker(async () => []);
+	const embeddings = new RecordingEmbeddingProvider();
+	const app = await makeOfflineImportService({
+		documentChunker: chunker,
+		embeddings,
+	});
+	const original = await writeFixture(app.layout.home, "empty.md", "Not empty.");
+
+	const report = await app.imports.import({
+		paths: [original],
+		confirmReplacement: false,
+	});
+
+	expect(report).toEqual({
+		items: [{
+			normalizedName: "empty.md",
+			outcome: "failed",
+			error: {
+				code: "ARCHIVIST_ZERO_CHUNKS",
+				message: "The document did not produce any indexable chunks.",
+			},
+		}],
+	});
+	expect(embeddings.inputs).toEqual([]);
+	expect(chunker.closeCalls).toBe(1);
+	expect(await app.registry.findByNormalizedName("empty.md")).toBeUndefined();
+});
+
+it("embeds contextual text while Lance stores canonical text with the injected chunking version", async () => {
+	const canonicalText = "Canonical Docling body.";
+	const embeddingText = "Document heading\nCanonical Docling body.";
+	const chunker = new RecordingDocumentChunker(async (input, ordinal) => [
+		doclingDraft(input, ordinal, {
+			text: canonicalText,
+			embeddingText,
+			tokenCount: 7,
+		}),
+	]);
+	const embeddings = new RecordingEmbeddingProvider();
+	const app = await makeOfflineImportService({
+		documentChunker: chunker,
+		embeddings,
+	});
+	const original = await writeFixture(app.layout.home, "canonical.md", "Original input.");
+
+	await app.imports.import({ paths: [original], confirmReplacement: false });
+	const [queryVector] = await new DeterministicFakeEmbeddingProvider().embed([
+		embeddingText,
+	]);
+	if (queryVector === undefined) throw new Error("Expected a deterministic query vector.");
+	const [hit] = await app.index.search(queryVector, 1);
+
+	expect(embeddings.inputs).toEqual([[embeddingText]]);
+	expect(hit).toMatchObject({
+		text: canonicalText,
+		chunkingVersion: app.layout.fingerprint.chunkingVersion,
+	});
+	expect(hit).not.toHaveProperty("embeddingText");
+	expect(hit).not.toHaveProperty("tokenCount");
+});
 
 it("imports a new version, skips identical content, and preserves changed active content", async () => {
 	const app = await makeOfflineImportService();
@@ -434,6 +647,7 @@ it("imports and skips concurrent identical content without duplicate artifacts",
 		registry: app.registry,
 		sources,
 		embeddings,
+		chunker: app.chunker,
 		index: app.index,
 		fingerprint: app.layout.fingerprint,
 		health: app.health,
@@ -718,6 +932,7 @@ it("fails activation with a redacted result when raw Lance text differs from the
 		registry: app.registry,
 		sources: app.sources,
 		embeddings: app.embeddings,
+		chunker: app.chunker,
 		index: corruptAfterIndex(app, { text: "corrupted text" }),
 		fingerprint: app.layout.fingerprint,
 		health: app.health,
@@ -966,6 +1181,7 @@ it.each([
 			dimensions: 1536,
 			embed: async () => { throw failure; },
 		},
+		chunker: app.chunker,
 		index: app.index,
 		fingerprint: app.layout.fingerprint,
 		health: app.health,

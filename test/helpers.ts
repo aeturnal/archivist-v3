@@ -37,6 +37,11 @@ import { CleanupService } from "../src/documents/cleanup-service.js";
 import { chunkMarkdown, chunkMarkdownAtomicV2 } from "../src/documents/chunker.js";
 import { CorpusAdminService } from "../src/documents/corpus-admin-service.js";
 import { ImportService } from "../src/documents/import-service.js";
+import type { DoclingChunkDraft } from "../src/documents/docling-chunks.js";
+import type {
+	ChunkingSession,
+	DocumentChunker,
+} from "../src/documents/docling-worker-client.js";
 import { RecoveryService } from "../src/documents/recovery-service.js";
 import { ManagedSourceStore } from "../src/documents/managed-source.js";
 import { DeterministicFakeEmbeddingProvider } from "../src/embeddings/fake.js";
@@ -497,6 +502,23 @@ export async function seedReadyVersion(
 	return "ready" in activated ? activated.ready : activated;
 }
 
+class AtomicMarkdownTestChunker implements DocumentChunker {
+	openSession(): ChunkingSession {
+		return {
+			chunk: async (input): Promise<readonly DoclingChunkDraft[]> =>
+				chunkMarkdownAtomicV2(input.text, input.versionId).map((chunk) => {
+					const { chunkingVersion: _chunkingVersion, ...draft } = chunk;
+					return {
+						...draft,
+						embeddingText: chunk.text,
+						tokenCount: 1,
+					};
+				}),
+			close: async () => undefined,
+		};
+	}
+}
+
 export class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
 	calls = 0;
 
@@ -508,6 +530,7 @@ export class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingPro
 
 export async function makeLegacyLayer1Container(options: {
 	readonly embeddings?: EmbeddingProvider;
+	readonly documentChunker?: DocumentChunker;
 } = {}): Promise<ArchivistContainer & {
 	readonly index: LanceChunkIndex;
 	readonly embeddings: EmbeddingProvider;
@@ -523,7 +546,11 @@ export async function makeLegacyLayer1Container(options: {
 	registry.close();
 	index.close();
 	const embeddings = options.embeddings ?? new DeterministicFakeEmbeddingProvider();
-	const app = await createArchivistContainer({ home: layout.home, embeddingProvider: embeddings });
+	const app = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: embeddings,
+		documentChunker: options.documentChunker ?? new AtomicMarkdownTestChunker(),
+	});
 	const sources = new ManagedSourceStore(layout.sourcesDir);
 	const activeIndex = (app as unknown as { readonly index: LanceChunkIndex }).index;
 	let seed = 0;
@@ -587,12 +614,15 @@ export async function makeLegacyLayer1Container(options: {
 
 export async function makeOfflineContainer(options: {
 	readonly embeddings?: EmbeddingProvider;
+	readonly documentChunker?: DocumentChunker;
 } = {}): Promise<ArchivistContainer> {
 	const layout = await temporaryLayout();
 	const app = await createArchivistContainer({
 		home: layout.home,
 		embeddingProvider:
 			options.embeddings ?? new DeterministicFakeEmbeddingProvider(),
+		documentChunker:
+			options.documentChunker ?? new AtomicMarkdownTestChunker(),
 	});
 	onTestFinished(() => app.dispose());
 	return app;
@@ -604,6 +634,7 @@ export interface OfflineImportService {
 	readonly registry: SqliteCorpusRegistry;
 	readonly sources: ManagedSourceStore;
 	readonly embeddings: EmbeddingProvider;
+	readonly chunker: DocumentChunker;
 	readonly index: LanceChunkIndex;
 	readonly health: CorpusHealthService;
 	readonly cleanup: CleanupService;
@@ -613,6 +644,7 @@ export interface OfflineImportService {
 export async function makeOfflineImportService(options: {
 	readonly embeddings?: EmbeddingProvider;
 	readonly mnemonics?: MnemonicIdentity;
+	readonly documentChunker?: DocumentChunker;
 } = {}): Promise<OfflineImportService> {
 	const base = await temporaryLayout();
 	const layout = Object.assign(base, { fingerprint: createLayer2Fingerprint() });
@@ -625,6 +657,7 @@ export async function makeOfflineImportService(options: {
 	);
 	const sources = new ManagedSourceStore(layout.sourcesDir);
 	const embeddings = options.embeddings ?? new DeterministicFakeEmbeddingProvider();
+	const chunker = options.documentChunker ?? new AtomicMarkdownTestChunker();
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
 	const health = new CorpusHealthService({ layout, registry, index });
 	const cleanup = new CleanupService({ registry, index, sources });
@@ -633,6 +666,7 @@ export async function makeOfflineImportService(options: {
 		registry,
 		sources,
 		embeddings,
+		chunker,
 		index,
 		fingerprint: layout.fingerprint,
 		health,
@@ -642,7 +676,18 @@ export async function makeOfflineImportService(options: {
 		index.close();
 		registry.close();
 	});
-	return { mnemonics, layout, registry, sources, embeddings, index, health, cleanup, imports };
+	return {
+		mnemonics,
+		layout,
+		registry,
+		sources,
+		embeddings,
+		chunker,
+		index,
+		health,
+		cleanup,
+		imports,
+	};
 }
 
 export interface Layer2ImportService {
@@ -651,6 +696,7 @@ export interface Layer2ImportService {
 	readonly registry: SqliteCorpusRegistry;
 	readonly sources: ManagedSourceStore;
 	readonly embeddings: EmbeddingProvider;
+	readonly chunker: DocumentChunker;
 	readonly index: LanceChunkIndex;
 	readonly health: CorpusHealthService;
 	readonly cleanup: CleanupService;
@@ -723,6 +769,7 @@ export async function seedIndexedNeverActive(
 export async function makeLayer2Container(options: {
 	readonly embeddings?: EmbeddingProvider;
 	readonly mnemonics?: MnemonicIdentity;
+	readonly documentChunker?: DocumentChunker;
 } = {}): Promise<Layer2ImportService> {
 	const base = await temporaryLayout();
 	const layout = Object.assign(base, { fingerprint: createLayer2Fingerprint() });
@@ -731,6 +778,7 @@ export async function makeLayer2Container(options: {
 	const registry = await SqliteCorpusRegistry.open(layout.registryPath, mnemonics, layout.fingerprint);
 	const sources = new ManagedSourceStore(layout.sourcesDir);
 	const embeddings = options.embeddings ?? new DeterministicFakeEmbeddingProvider();
+	const chunker = options.documentChunker ?? new AtomicMarkdownTestChunker();
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
 	const health = new CorpusHealthService({ layout, registry, index });
 	const cleanup = new CleanupService({ registry, index, sources });
@@ -754,6 +802,7 @@ export async function makeLayer2Container(options: {
 		registry,
 		sources,
 		embeddings,
+		chunker,
 		index,
 		fingerprint: layout.fingerprint,
 		health,
@@ -791,6 +840,7 @@ export async function makeLayer2Container(options: {
 		registry,
 		sources,
 		embeddings,
+		chunker,
 		index,
 		health,
 		cleanup,

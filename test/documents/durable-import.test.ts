@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import { chunkMarkdownAtomicV2 } from "../../src/documents/chunker.js";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
 import { ImportService } from "../../src/documents/import-service.js";
+import type { DocumentChunker } from "../../src/documents/docling-worker-client.js";
 import { nonVectorChunkPayloadDigest } from "../../src/storage/chunk-payload.js";
 import type {
 	DocumentId,
@@ -475,6 +476,44 @@ it("cleans finalized artifacts when persistence returns a mismatched mnemonic", 
 		withFileTypes: true,
 	});
 	expect(sourceEntries.filter((entry) => entry.isFile())).toHaveLength(0);
+});
+
+it("keeps old evidence authoritative and cleans the pending replacement after worker failure", async () => {
+	const app = await makeLayer2Container();
+	const first = await writeFixture(app.layout.home, "old/guide.md", "# Guide\nold evidence");
+	const changed = await writeFixture(app.layout.home, "new/guide.md", "# Guide\nnew evidence");
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	const old = (await app.registry.listActive())[0];
+	if (old === undefined) throw new Error("Expected an active document.");
+	let closeCalls = 0;
+	const chunker: DocumentChunker = {
+		openSession: () => ({
+			chunk: async () => {
+				throw new Error("private worker failure");
+			},
+			close: async () => {
+				closeCalls += 1;
+			},
+		}),
+	};
+
+	const report = await app.makeImportService({ chunker }).import({
+		paths: [changed],
+		confirmReplacement: true,
+	});
+
+	expect(report.items[0]).toMatchObject({
+		normalizedName: "guide.md",
+		outcome: "failed",
+		error: {
+			code: "ARCHIVIST_IMPORT_FAILED",
+			message: "The document import could not be completed.",
+		},
+	});
+	expect(closeCalls).toBe(1);
+	expect(await app.registry.listIncomplete(10)).toEqual([]);
+	expect(await app.registry.listPendingCleanup(10)).toEqual([]);
+	await expectOldEvidenceToRemain(app, old);
 });
 
 it("keeps old active evidence until the replacement verifies and activates", async () => {

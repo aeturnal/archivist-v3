@@ -17,6 +17,10 @@ import { SearchRebuildGate } from "./search-rebuild-gate.js";
 import { CleanupService } from "../documents/cleanup-service.js";
 import { CorpusAdminService } from "../documents/corpus-admin-service.js";
 import { ImportService } from "../documents/import-service.js";
+import {
+	DoclingWorkerChunker,
+	type DocumentChunker,
+} from "../documents/docling-worker-client.js";
 import { RecoveryService } from "../documents/recovery-service.js";
 import { ManagedSourceStore } from "../documents/managed-source.js";
 import {
@@ -39,6 +43,7 @@ import {
 export interface ContainerOptions {
 	readonly home?: string;
 	readonly embeddingProvider?: EmbeddingProvider;
+	readonly documentChunker?: DocumentChunker;
 }
 
 export type HealthStatus = "ready" | "unavailable";
@@ -273,6 +278,7 @@ export async function createArchivistContainer(
 		index = await openLanceIndex(layout.lanceDbDir, profileFingerprint);
 		const embeddings =
 			options.embeddingProvider ?? new DeferredOpenAiEmbeddingProvider(layout.piAuth);
+		const chunker = options.documentChunker ?? new DoclingWorkerChunker();
 		const sources = new ManagedSourceStore(layout.sourcesDir);
 		const health = new CorpusHealthService({
 			layout,
@@ -307,6 +313,7 @@ export async function createArchivistContainer(
 			registry,
 			sources,
 			embeddings,
+			chunker,
 			index,
 			fingerprint: currentFingerprint,
 			health,

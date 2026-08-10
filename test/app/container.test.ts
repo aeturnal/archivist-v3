@@ -17,7 +17,13 @@ import {
 	createLayer2Fingerprint,
 } from "../../src/config/fingerprint.js";
 import { ensureCorpusProfile } from "../../src/config/profile.js";
-import type { EmbeddingProvider } from "../../src/domain/contracts.js";
+import type { ChunkId, EmbeddingProvider } from "../../src/domain/contracts.js";
+import type {
+	ChunkingInput,
+	DocumentChunker,
+} from "../../src/documents/docling-worker-client.js";
+import { DoclingWorkerChunker } from "../../src/documents/docling-worker-client.js";
+import type { DoclingChunkDraft } from "../../src/documents/docling-chunks.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import { RECOVERY_ITEM_LIMIT } from "../../src/documents/recovery-service.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
@@ -95,6 +101,21 @@ class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
 		this.calls += 1;
 		return super.embed(texts);
 	}
+}
+
+function containerChunk(input: ChunkingInput): DoclingChunkDraft {
+	return {
+		chunkId: "container-docling-chunk" as ChunkId,
+		versionId: input.versionId,
+		text: input.text,
+		embeddingText: input.text,
+		tokenCount: 3,
+		headingPath: [],
+		characterStart: 0,
+		characterEnd: input.text.length,
+		lineStart: 1,
+		lineEnd: input.text.split("\n").length,
+	};
 }
 
 it("passes the shared mnemonic identity to startup recovery", async () => {
@@ -1029,6 +1050,68 @@ it("exposes the mnemonic identity shared by imports and rebuilds", async () => {
 		outcome: "rebuilt",
 		documentCount: 1,
 	});
+	await app.dispose();
+});
+
+it("passes an injected document chunker to imports", async () => {
+	const layout = await temporaryLayout();
+	const inputs: ChunkingInput[] = [];
+	let closeCalls = 0;
+	const documentChunker: DocumentChunker = {
+		openSession: () => ({
+			chunk: async (input) => {
+				inputs.push(input);
+				return [containerChunk(input)];
+			},
+			close: async () => {
+				closeCalls += 1;
+			},
+		}),
+	};
+	const app = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+		documentChunker,
+	});
+	const source = await writeFixture(layout.home, "injected.md", "Injected chunker.");
+
+	const report = await app.imports.import({
+		paths: [source],
+		confirmReplacement: false,
+	});
+
+	expect(report.items[0]?.outcome).toBe("imported");
+	expect(inputs).toMatchObject([{
+		text: "Injected chunker.",
+		mediaType: "text/markdown",
+		maxTokens: 1024,
+	}]);
+	expect(closeCalls).toBe(1);
+	await app.dispose();
+});
+
+it("constructs the production Docling chunker for imports when none is injected", async () => {
+	const layout = await temporaryLayout();
+	const openSession = vi
+		.spyOn(DoclingWorkerChunker.prototype, "openSession")
+		.mockImplementation(() => ({
+			chunk: async (input) => [containerChunk(input)],
+			close: async () => undefined,
+		}));
+	const app = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+	});
+	const source = await writeFixture(layout.home, "production.md", "Production chunker.");
+
+	const report = await app.imports.import({
+		paths: [source],
+		confirmReplacement: false,
+	});
+
+	expect(report.items[0]?.outcome).toBe("imported");
+	expect(openSession).toHaveBeenCalledTimes(1);
+	openSession.mockRestore();
 	await app.dispose();
 });
 
