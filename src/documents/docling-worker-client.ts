@@ -285,10 +285,15 @@ class WorkerSession implements ChunkingSession {
 			}
 			if (newline === -1) return;
 
-			const line = Buffer.concat(
-				this.responseChunks,
-				this.responseBytes,
-			).toString("utf8");
+			let line: string;
+			try {
+				line = new TextDecoder("utf-8", { fatal: true }).decode(
+					Buffer.concat(this.responseChunks, this.responseBytes),
+				);
+			} catch {
+				this.poison(new Error("Docling worker returned invalid UTF-8."));
+				return;
+			}
 			this.responseChunks = [];
 			this.responseBytes = 0;
 			this.handleResponseLine(line);

@@ -193,6 +193,33 @@ it("rejects malformed JSON and poisons the session", async () => {
 	await session.close();
 });
 
+it("rejects malformed UTF-8 and poisons the session", async () => {
+	const child = new FakeChild((request, worker) => {
+		const response = JSON.stringify(successfulResponse(request));
+		const sourceText = `"sourceText":"${request.sourceText as string}"`;
+		const [before, after] = response.split(sourceText);
+		worker.stdout.write(
+			Buffer.concat([
+				Buffer.from(`${before}"sourceText":"`),
+				Buffer.from([0xc3, 0x28]),
+				Buffer.from(`"${after}\n`),
+			]),
+		);
+	});
+	spawn.mockReturnValue(child.asChildProcess());
+	const session = new DoclingWorkerChunker({ command: "fake-worker", args: [] }).openSession();
+
+	await expect(session.chunk(chunkInput())).rejects.toThrow(
+		"Docling worker returned invalid UTF-8.",
+	);
+	await expect(session.chunk(chunkInput("Later."))).rejects.toThrow(
+		"Docling worker returned invalid UTF-8.",
+	);
+	expect(child.requests).toHaveLength(1);
+	expect(spawn).toHaveBeenCalledTimes(1);
+	await session.close();
+});
+
 it("rejects a wrong request ID and poisons the session", async () => {
 	const child = new FakeChild((_request, worker) => {
 		worker.stdout.write(
