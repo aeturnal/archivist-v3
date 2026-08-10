@@ -7,34 +7,51 @@ import type {
 	StableError,
 } from "../domain/contracts.js";
 
-const structuralFields = [
-	"provider",
-	"model",
-	"dimensions",
-	"normalization",
-	"metric",
-	"embeddingImplementation",
-	"chunkingVersion",
-	"targetChunkCharacters",
-	"overlapCharacters",
-	"schemaVersion",
-] as const;
-
-type StructuralFingerprint = Omit<IndexFingerprint, "value">;
+type StructuralFingerprint =
+	| Omit<IndexFingerprintV1, "value">
+	| Omit<IndexFingerprintV2, "value">;
 type FingerprintComparable = StructuralFingerprint & { readonly value: string };
 
 function canonicalFingerprint(fingerprint: StructuralFingerprint): string {
+	if (fingerprint.schemaVersion === 1) {
+		return JSON.stringify({
+			chunkingVersion: fingerprint.chunkingVersion,
+			dimensions: fingerprint.dimensions,
+			embeddingImplementation: fingerprint.embeddingImplementation,
+			metric: fingerprint.metric,
+			model: fingerprint.model,
+			normalization: fingerprint.normalization,
+			overlapCharacters: fingerprint.overlapCharacters,
+			provider: fingerprint.provider,
+			schemaVersion: fingerprint.schemaVersion,
+			targetChunkCharacters: fingerprint.targetChunkCharacters,
+		});
+	}
+
 	return JSON.stringify({
+		alwaysEmitHeadings: fingerprint.alwaysEmitHeadings,
+		canonicalStreamSeparator: fingerprint.canonicalStreamSeparator,
 		chunkingVersion: fingerprint.chunkingVersion,
+		contextualizationVersion: fingerprint.contextualizationVersion,
+		conversionVersion: fingerprint.conversionVersion,
 		dimensions: fingerprint.dimensions,
+		doclingCoreVersion: fingerprint.doclingCoreVersion,
+		doclingVersion: fingerprint.doclingVersion,
 		embeddingImplementation: fingerprint.embeddingImplementation,
+		maxChunkTokens: fingerprint.maxChunkTokens,
+		mergePeers: fingerprint.mergePeers,
 		metric: fingerprint.metric,
 		model: fingerprint.model,
 		normalization: fingerprint.normalization,
-		overlapCharacters: fingerprint.overlapCharacters,
+		omitHeaderOnOverflow: fingerprint.omitHeaderOnOverflow,
+		overlapTokens: fingerprint.overlapTokens,
 		provider: fingerprint.provider,
+		repeatTableHeader: fingerprint.repeatTableHeader,
 		schemaVersion: fingerprint.schemaVersion,
-		targetChunkCharacters: fingerprint.targetChunkCharacters,
+		semchunkVersion: fingerprint.semchunkVersion,
+		tiktokenVersion: fingerprint.tiktokenVersion,
+		tokenizerEncoding: fingerprint.tokenizerEncoding,
+		workerProtocolVersion: fingerprint.workerProtocolVersion,
 	});
 }
 
@@ -86,9 +103,22 @@ export function createLayer2Fingerprint(): IndexFingerprintV2 {
 		normalization: "l2-v1",
 		metric: "cosine",
 		embeddingImplementation: "openai-v1",
-		chunkingVersion: "markdown-atomic-v2",
-		targetChunkCharacters: 1800,
-		overlapCharacters: 0,
+		chunkingVersion: "docling-hybrid-v1",
+		workerProtocolVersion: "archivist-docling-v1",
+		conversionVersion: "docling-markdown-v1",
+		doclingVersion: "2.118.1",
+		doclingCoreVersion: "2.91.0",
+		tiktokenVersion: "0.12.0",
+		semchunkVersion: "3.2.5",
+		tokenizerEncoding: "cl100k_base",
+		maxChunkTokens: 1024,
+		mergePeers: true,
+		repeatTableHeader: true,
+		omitHeaderOnOverflow: false,
+		alwaysEmitHeadings: false,
+		overlapTokens: 0,
+		contextualizationVersion: "docling-stock-contextualize-v1",
+		canonicalStreamSeparator: "\n\n",
 		schemaVersion: 2,
 	}) as IndexFingerprintV2;
 }
@@ -116,7 +146,7 @@ export function assertSameFingerprint(
 ): void {
 	if (
 		actual.value !== expected.value ||
-		structuralFields.some((field) => actual[field] !== expected[field])
+		canonicalFingerprint(actual) !== canonicalFingerprint(expected)
 	) {
 		throw fingerprintMismatch();
 	}

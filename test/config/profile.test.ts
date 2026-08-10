@@ -58,6 +58,47 @@ import {
 } from "../../src/config/profile.js";
 import { temporaryDirectory, temporaryLayout } from "../helpers.js";
 
+const EXPECTED_LAYER_1_PROFILE = {
+	value: "ce83bf9c99fdd02ebceb9cbee3f873c8599d480e92fed0849f066323375cbdff",
+	provider: "openai",
+	model: "text-embedding-3-small",
+	dimensions: 1536,
+	normalization: "l2-v1",
+	metric: "cosine",
+	embeddingImplementation: "openai-v1",
+	chunkingVersion: "heading-v1",
+	targetChunkCharacters: 1800,
+	overlapCharacters: 0,
+	schemaVersion: 1,
+} as const;
+
+const EXPECTED_LAYER_2_PROFILE = {
+	value: "606340c860d9b2f73a274d06eeeb911506bd2f60c448ff0eddaadfd9aed1c935",
+	provider: "openai",
+	model: "text-embedding-3-small",
+	dimensions: 1536,
+	normalization: "l2-v1",
+	metric: "cosine",
+	embeddingImplementation: "openai-v1",
+	chunkingVersion: "docling-hybrid-v1",
+	workerProtocolVersion: "archivist-docling-v1",
+	conversionVersion: "docling-markdown-v1",
+	doclingVersion: "2.118.1",
+	doclingCoreVersion: "2.91.0",
+	tiktokenVersion: "0.12.0",
+	semchunkVersion: "3.2.5",
+	tokenizerEncoding: "cl100k_base",
+	maxChunkTokens: 1024,
+	mergePeers: true,
+	repeatTableHeader: true,
+	omitHeaderOnOverflow: false,
+	alwaysEmitHeadings: false,
+	overlapTokens: 0,
+	contextualizationVersion: "docling-stock-contextualize-v1",
+	canonicalStreamSeparator: "\n\n",
+	schemaVersion: 2,
+} as const;
+
 afterEach(() => {
 	vi.restoreAllMocks();
 	profileLstat.profilePath = "";
@@ -126,17 +167,21 @@ async function monitorProfileReads(
 	return { requestedLengths };
 }
 
-it("initializes a fresh empty corpus with v2 and reads a valid v1 profile", async () => {
+it("initializes a fresh empty corpus with the Docling v2 profile and reads the stable v1 profile", async () => {
 	const fresh = await temporaryLayout();
 	const v2 = createLayer2Fingerprint();
-	await expect(ensureCorpusProfile(fresh, v2)).resolves.toEqual(v2);
+	await expect(ensureCorpusProfile(fresh, v2)).resolves.toEqual(
+		EXPECTED_LAYER_2_PROFILE,
+	);
+	await expect(readCorpusProfile(fresh)).resolves.toEqual(EXPECTED_LAYER_2_PROFILE);
 
 	const legacy = await temporaryLayout();
-	const v1 = createLayer1Fingerprint();
-	await writeFile(legacy.profilePath, `${JSON.stringify(v1, null, 2)}\n`, {
-		mode: 0o600,
-	});
-	await expect(readCorpusProfile(legacy)).resolves.toEqual(v1);
+	await writeFile(
+		legacy.profilePath,
+		`${JSON.stringify(EXPECTED_LAYER_1_PROFILE, null, 2)}\n`,
+		{ mode: 0o600 },
+	);
+	await expect(readCorpusProfile(legacy)).resolves.toEqual(EXPECTED_LAYER_1_PROFILE);
 });
 
 it("allows only an exact confirmed compare-and-replace profile write", async () => {

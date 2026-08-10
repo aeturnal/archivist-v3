@@ -27,9 +27,29 @@ it("creates the complete fingerprint from canonical bytes", () => {
 });
 
 const EXPECTED_LAYER_2_FINGERPRINT = {
-	...EXPECTED_FINGERPRINT,
-	value: "eb6de14a4cf1d3f515624edfff69a49fff4574b2737b3a091d8670c11972397f",
-	chunkingVersion: "markdown-atomic-v2",
+	value: "606340c860d9b2f73a274d06eeeb911506bd2f60c448ff0eddaadfd9aed1c935",
+	provider: "openai",
+	model: "text-embedding-3-small",
+	dimensions: 1536,
+	normalization: "l2-v1",
+	metric: "cosine",
+	embeddingImplementation: "openai-v1",
+	chunkingVersion: "docling-hybrid-v1",
+	workerProtocolVersion: "archivist-docling-v1",
+	conversionVersion: "docling-markdown-v1",
+	doclingVersion: "2.118.1",
+	doclingCoreVersion: "2.91.0",
+	tiktokenVersion: "0.12.0",
+	semchunkVersion: "3.2.5",
+	tokenizerEncoding: "cl100k_base",
+	maxChunkTokens: 1024,
+	mergePeers: true,
+	repeatTableHeader: true,
+	omitHeaderOnOverflow: false,
+	alwaysEmitHeadings: false,
+	overlapTokens: 0,
+	contextualizationVersion: "docling-stock-contextualize-v1",
+	canonicalStreamSeparator: "\n\n",
 	schemaVersion: 2,
 } as const;
 
@@ -65,15 +85,28 @@ const MISMATCHES = [
 	{ field: "metric", changedValue: "dot" },
 	{ field: "embeddingImplementation", changedValue: "openai-v2" },
 	{ field: "chunkingVersion", changedValue: "heading-v2" },
-	{ field: "targetChunkCharacters", changedValue: 2000 },
-	{ field: "overlapCharacters", changedValue: 100 },
-	{ field: "schemaVersion", changedValue: 2 },
+	{ field: "workerProtocolVersion", changedValue: "archivist-docling-v2" },
+	{ field: "conversionVersion", changedValue: "docling-markdown-v2" },
+	{ field: "doclingVersion", changedValue: "2.118.2" },
+	{ field: "doclingCoreVersion", changedValue: "2.91.1" },
+	{ field: "tiktokenVersion", changedValue: "0.12.1" },
+	{ field: "semchunkVersion", changedValue: "3.2.6" },
+	{ field: "tokenizerEncoding", changedValue: "o200k_base" },
+	{ field: "maxChunkTokens", changedValue: 1025 },
+	{ field: "mergePeers", changedValue: false },
+	{ field: "repeatTableHeader", changedValue: false },
+	{ field: "omitHeaderOnOverflow", changedValue: true },
+	{ field: "alwaysEmitHeadings", changedValue: true },
+	{ field: "overlapTokens", changedValue: 1 },
+	{ field: "contextualizationVersion", changedValue: "docling-stock-contextualize-v2" },
+	{ field: "canonicalStreamSeparator", changedValue: "\n" },
+	{ field: "schemaVersion", changedValue: 3 },
 ] as const;
 
 it.each(MISMATCHES)(
 	"rejects a changed $field with the exact redacted error",
 	({ field, changedValue }) => {
-		const expected = createFingerprint();
+		const expected = createLayer2Fingerprint();
 		const actual = { ...expected };
 		Reflect.set(actual, field, changedValue);
 

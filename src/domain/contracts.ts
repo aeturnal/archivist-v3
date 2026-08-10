@@ -452,16 +452,29 @@ export type IndexFingerprintV1 = Static<typeof IndexFingerprintV1Schema>;
 
 export const IndexFingerprintV2Schema = Type.Object(
 	{
-		value: Type.Literal("eb6de14a4cf1d3f515624edfff69a49fff4574b2737b3a091d8670c11972397f"),
+		value: Type.Literal("606340c860d9b2f73a274d06eeeb911506bd2f60c448ff0eddaadfd9aed1c935"),
 		provider: Type.Literal("openai"),
 		model: Type.Literal("text-embedding-3-small"),
 		dimensions: Type.Literal(1536),
 		normalization: Type.Literal("l2-v1"),
 		metric: Type.Literal("cosine"),
 		embeddingImplementation: Type.Literal("openai-v1"),
-		chunkingVersion: Type.Literal("markdown-atomic-v2"),
-		targetChunkCharacters: Type.Literal(1800),
-		overlapCharacters: Type.Literal(0),
+		chunkingVersion: Type.Literal("docling-hybrid-v1"),
+		workerProtocolVersion: Type.Literal("archivist-docling-v1"),
+		conversionVersion: Type.Literal("docling-markdown-v1"),
+		doclingVersion: Type.Literal("2.118.1"),
+		doclingCoreVersion: Type.Literal("2.91.0"),
+		tiktokenVersion: Type.Literal("0.12.0"),
+		semchunkVersion: Type.Literal("3.2.5"),
+		tokenizerEncoding: Type.Literal("cl100k_base"),
+		maxChunkTokens: Type.Literal(1024),
+		mergePeers: Type.Literal(true),
+		repeatTableHeader: Type.Literal(true),
+		omitHeaderOnOverflow: Type.Literal(false),
+		alwaysEmitHeadings: Type.Literal(false),
+		overlapTokens: Type.Literal(0),
+		contextualizationVersion: Type.Literal("docling-stock-contextualize-v1"),
+		canonicalStreamSeparator: Type.Literal("\n\n"),
 		schemaVersion: Type.Literal(2),
 	},
 	{ additionalProperties: false },
@@ -473,7 +486,9 @@ export const IndexFingerprintSchema = Type.Union([
 	IndexFingerprintV2Schema,
 ]);
 export type IndexFingerprint = Static<typeof IndexFingerprintSchema>;
-export type ChunkingVersion = IndexFingerprint["chunkingVersion"];
+export type ChunkingVersion =
+	| IndexFingerprint["chunkingVersion"]
+	| "markdown-atomic-v2";
 
 export const StableErrorSchema = Type.Object(
 	{
