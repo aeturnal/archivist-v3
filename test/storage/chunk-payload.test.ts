@@ -8,7 +8,7 @@ it("hashes every non-vector indexed field with a fixed canonical encoding", () =
 		versionId: "ver_1",
 		chunkId: "chunk_1",
 		contentHash: "content_hash_1",
-		chunkingVersion: "markdown-atomic-v2" as const,
+		chunkingVersion: "docling-hybrid-v1" as const,
 		indexFingerprint: "fingerprint_1",
 		headingPath: ["Guide", "Part"],
 		text: "Hello\nworld",
@@ -19,7 +19,7 @@ it("hashes every non-vector indexed field with a fixed canonical encoding", () =
 	};
 
 	expect(nonVectorChunkPayloadDigest(payload)).toBe(
-		"5efbb9ac5cee1ac80f8d401ad3e6be0ed8b934ead912c3881c85893cc38e75f3",
+		"6aaa3d515f429c0c2d7fa988ca183baa53b9337aa52106bf2d8c8bde4b51d82f",
 	);
 	expect(nonVectorChunkPayloadDigest({ ...payload, text: "Changed" })).not.toBe(
 		nonVectorChunkPayloadDigest(payload),
@@ -47,7 +47,7 @@ it.each([
 		versionId: "ver_1",
 		chunkId: "chunk_1",
 		contentHash: "content_hash_1",
-		chunkingVersion: "markdown-atomic-v2" as const,
+		chunkingVersion: "docling-hybrid-v1" as const,
 		indexFingerprint: "fingerprint_1",
 		headingPath: ["Guide", "Part"],
 		text: "Hello\nworld",

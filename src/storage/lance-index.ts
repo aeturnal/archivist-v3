@@ -380,7 +380,7 @@ function readStoredChunk(value: unknown): StoredChunk {
 	const chunkingVersion = requiredString(value, "chunking_version");
 	if (
 		chunkingVersion !== "heading-v1" &&
-		chunkingVersion !== "markdown-atomic-v2"
+		chunkingVersion !== "docling-hybrid-v1"
 	) {
 		throw indexError();
 	}

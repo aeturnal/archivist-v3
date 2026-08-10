@@ -8,6 +8,7 @@ import {
 	Utf8,
 } from "apache-arrow";
 import { expect, it } from "vitest";
+import { createLayer2Fingerprint } from "../../src/config/fingerprint.js";
 import type {
 	IndexedChunk,
 	IndexFingerprint,
@@ -515,6 +516,67 @@ it("rejects a persisted row fingerprint mismatch during verify and search", asyn
 			expect(JSON.stringify(error)).not.toContain(layout.lanceDbDir);
 			expect(JSON.stringify(error)).not.toContain("private fingerprint text");
 			expect(JSON.stringify(error)).not.toContain("private-fingerprint-hash");
+		}
+	} finally {
+		index.close();
+	}
+});
+
+it("rejects retired markdown-atomic stored rows during verify and search", async () => {
+	const layout = await temporaryLayout();
+	const fingerprint = createLayer2Fingerprint();
+	const initialized = await LanceChunkIndex.open(
+		layout.lanceDbDir,
+		fingerprint,
+	);
+	initialized.close();
+	const connection = await connect(layout.lanceDbDir);
+	try {
+		const table = await connection.openTable("chunks");
+		try {
+			await table.add([
+				{
+					row_id: "row_retired",
+					document_id: "doc_retired",
+					version_id: "ver_retired",
+					chunk_id: "chunk_retired",
+					text: "retired markdown text",
+					vector: Array.from(vector([0, 1])),
+					heading_path_json: JSON.stringify(["Retired"]),
+					character_start: 0,
+					character_end: 21,
+					line_start: 1,
+					line_end: 1,
+					content_hash: "retired-markdown-hash",
+					chunking_version: "markdown-atomic-v2",
+					index_fingerprint: fingerprint.value,
+				},
+			]);
+		} finally {
+			table.close();
+		}
+	} finally {
+		connection.close();
+	}
+
+	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
+	try {
+		for (const operation of [
+			() =>
+				index.verify(
+					"ver_retired",
+					[{ chunkId: "chunk_retired", rowId: "row_retired" }],
+					fingerprint,
+				),
+			() => index.search(vector([0, 1]), 1),
+		]) {
+			const error = await captureRejection(operation());
+			expect(error).toEqual({
+				code: "ARCHIVIST_LANCE_INDEX_ERROR",
+				message: "The embedded chunk index operation failed.",
+			});
+			expect(JSON.stringify(error)).not.toContain(layout.lanceDbDir);
+			expect(JSON.stringify(error)).not.toContain("retired");
 		}
 	} finally {
 		index.close();

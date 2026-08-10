@@ -13,6 +13,20 @@ import {
 } from "../../src/config/fingerprint.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
 
+it("accepts current Docling rows during exact verification", async () => {
+	const app = await makeLanceFixture(createLayer2Fingerprint());
+	const chunk = indexedChunk(app.fingerprint, "ver_docling", "docling");
+	await app.index.index([chunk]);
+
+	await expect(
+		app.index.verify(chunk.versionId, [expectedIdentity(chunk)], app.fingerprint),
+	).resolves.toEqual({
+		versionId: chunk.versionId,
+		expectedChunkCount: 1,
+		actualChunkCount: 1,
+	});
+});
+
 it("rejects missing, duplicate, extra, or wrong row identities", async () => {
 	const app = await makeLanceFixture(createLayer2Fingerprint());
 	const chunk = indexedChunk(app.fingerprint, "ver_a", "a");
@@ -66,7 +80,7 @@ it.each([
 				line_start: corrupted.lineStart,
 				line_end: corrupted.lineEnd,
 				content_hash: corrupted.contentHash,
-				chunking_version: corrupted.chunkingVersion,
+				chunking_version: "docling-hybrid-v1",
 				index_fingerprint: corrupted.indexFingerprint,
 			}]);
 		} finally {
