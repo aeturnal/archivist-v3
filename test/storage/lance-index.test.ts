@@ -565,7 +565,11 @@ it("rejects retired markdown-atomic stored rows during verify and search", async
 			() =>
 				index.verify(
 					"ver_retired",
-					[{ chunkId: "chunk_retired", rowId: "row_retired" }],
+					[{
+						chunkId: "chunk_retired",
+						rowId: "row_retired",
+						payloadDigest: "0".repeat(64),
+					}],
 					fingerprint,
 				),
 			() => index.search(vector([0, 1]), 1),

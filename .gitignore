@@ -3,4 +3,5 @@
 node_modules/
 dist/
 python/docling-worker/.venv/
+python/docling-worker/__pycache__/
 .superpowers/

@@ -68,9 +68,9 @@ it("issues no partial evidence when one bounded active candidate fails verificat
 		health: app.health,
 		evidence: {
 			begin: evidence.begin.bind(evidence),
-			issue(queryRunId, hit, displayName) {
+			issue(queryRunId, hit, displayName, mnemonic) {
 				issued += 1;
-				return evidence.issue(queryRunId, hit, displayName);
+				return evidence.issue(queryRunId, hit, displayName, mnemonic);
 			},
 		},
 		traces,
@@ -120,9 +120,9 @@ it.each([
 			health: app.health,
 			evidence: {
 				begin: evidence.begin.bind(evidence),
-				issue(queryRunId, candidate, displayName) {
+				issue(queryRunId, candidate, displayName, mnemonic) {
 					issued += 1;
-					return evidence.issue(queryRunId, candidate, displayName);
+					return evidence.issue(queryRunId, candidate, displayName, mnemonic);
 				},
 			},
 			traces,
