@@ -82,7 +82,8 @@ export class DoclingWorkerChunker implements DocumentChunker {
 
 class WorkerSession implements ChunkingSession {
 	private child: ChildProcessWithoutNullStreams | undefined;
-	private responseBuffer = Buffer.alloc(0);
+	private responseChunks: Buffer[] = [];
+	private responseBytes = 0;
 	private stderrBytes = 0;
 	private requestNumber = 0;
 	private childClosed = false;
@@ -92,11 +93,12 @@ class WorkerSession implements ChunkingSession {
 		this.handleStdoutData(chunk);
 	};
 	private readonly onStdoutEnd = (): void => {
-		if (this.pending !== undefined && this.responseBuffer.length > 0) {
-			this.poison(
-				new Error("Docling worker response ended before a newline."),
-			);
-		}
+		if (this.closePromise !== undefined) return;
+		const error =
+			this.responseBytes > 0
+				? new Error("Docling worker response ended before a newline.")
+				: new Error("Docling worker stdout ended unexpectedly.");
+		this.poison(error);
 	};
 	private readonly onStdoutError = (): void => {
 		this.poison(new Error("Docling worker stdout failed."));
@@ -120,7 +122,7 @@ class WorkerSession implements ChunkingSession {
 		this.childClosed = true;
 		if (!expectedClose) {
 			const error =
-				this.responseBuffer.length > 0
+				this.responseBytes > 0
 					? new Error("Docling worker response ended before a newline.")
 					: new Error("Docling worker exited before responding.");
 			this.poison(error);
@@ -258,27 +260,40 @@ class WorkerSession implements ChunkingSession {
 	private handleStdoutData(chunk: Buffer | string): void {
 		if (this.poisonError !== undefined) return;
 		const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-		this.responseBuffer = Buffer.concat([this.responseBuffer, bytes]);
+		let offset = 0;
 
-		let newline = this.responseBuffer.indexOf(0x0a);
-		while (newline !== -1) {
-			if (newline > this.responseLimitBytes) {
+		while (offset < bytes.length) {
+			if (this.pending === undefined && this.responseBytes === 0) {
+				this.poison(
+					new Error("Docling worker returned an unexpected response."),
+				);
+				return;
+			}
+
+			const newline = bytes.indexOf(0x0a, offset);
+			const end = newline === -1 ? bytes.length : newline;
+			const segmentLength = end - offset;
+			if (this.responseBytes + segmentLength > this.responseLimitBytes) {
 				this.poison(
 					new Error("Docling worker response exceeded the byte limit."),
 				);
 				return;
 			}
-			const line = this.responseBuffer.subarray(0, newline).toString("utf8");
-			this.responseBuffer = this.responseBuffer.subarray(newline + 1);
+			if (segmentLength > 0) {
+				this.responseChunks.push(bytes.subarray(offset, end));
+				this.responseBytes += segmentLength;
+			}
+			if (newline === -1) return;
+
+			const line = Buffer.concat(
+				this.responseChunks,
+				this.responseBytes,
+			).toString("utf8");
+			this.responseChunks = [];
+			this.responseBytes = 0;
 			this.handleResponseLine(line);
 			if (this.poisonError !== undefined) return;
-			newline = this.responseBuffer.indexOf(0x0a);
-		}
-
-		if (this.responseBuffer.length > this.responseLimitBytes) {
-			this.poison(
-				new Error("Docling worker response exceeded the byte limit."),
-			);
+			offset = newline + 1;
 		}
 	}
 
@@ -296,7 +311,12 @@ class WorkerSession implements ChunkingSession {
 
 	private handleResponseLine(line: string): void {
 		const pending = this.pending;
-		if (pending === undefined) return;
+		if (pending === undefined) {
+			this.poison(
+				new Error("Docling worker returned an unexpected response."),
+			);
+			return;
+		}
 
 		let response: unknown;
 		try {

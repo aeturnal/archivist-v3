@@ -48,23 +48,25 @@ class FakeChild extends EventEmitter {
 	}
 }
 
+function successfulResponse(request: Request): Record<string, unknown> {
+	return {
+		protocolVersion: "archivist-docling-v1",
+		requestId: request.requestId,
+		ok: true,
+		candidates: [
+			{
+				sourceText: request.sourceText,
+				embeddingText: `Heading\n${request.sourceText as string}`,
+				headingPath: ["Heading"],
+				docItemRefs: ["#/texts/1"],
+				tokenCount: 1,
+			},
+		],
+	};
+}
+
 function respondSuccessfully(request: Request, child: FakeChild): void {
-	child.stdout.write(
-		`${JSON.stringify({
-			protocolVersion: "archivist-docling-v1",
-			requestId: request.requestId,
-			ok: true,
-			candidates: [
-				{
-					sourceText: request.sourceText,
-					embeddingText: `Heading\n${request.sourceText as string}`,
-					headingPath: ["Heading"],
-					docItemRefs: ["#/texts/1"],
-					tokenCount: 1,
-				},
-			],
-		})}\n`,
-	);
+	child.stdout.write(`${JSON.stringify(successfulResponse(request))}\n`);
 }
 
 function chunkInput(text = "Body.") {
@@ -78,6 +80,7 @@ function chunkInput(text = "Body.") {
 
 afterEach(() => {
 	vi.useRealTimers();
+	vi.restoreAllMocks();
 	vi.clearAllMocks();
 });
 
@@ -236,6 +239,30 @@ it("rejects a protocol failure and poisons the session", async () => {
 	await session.close();
 });
 
+it("poisons the session on an extra response line in the same stdout chunk", async () => {
+	let requestCount = 0;
+	const child = new FakeChild((request, worker) => {
+		requestCount += 1;
+		if (requestCount === 1) {
+			worker.stdout.write(
+				`${JSON.stringify(successfulResponse(request))}\n{}\n`,
+			);
+			return;
+		}
+		respondSuccessfully(request, worker);
+	});
+	spawn.mockReturnValue(child.asChildProcess());
+	const session = new DoclingWorkerChunker({ command: "fake-worker", args: [] }).openSession();
+
+	await expect(session.chunk(chunkInput())).resolves.toHaveLength(1);
+	await expect(session.chunk(chunkInput("Later."))).rejects.toThrow(
+		"Docling worker returned an unexpected response.",
+	);
+	expect(child.requests).toHaveLength(1);
+	expect(spawn).toHaveBeenCalledTimes(1);
+	await session.close();
+});
+
 it("rejects a response over the byte limit and poisons the session", async () => {
 	const child = new FakeChild((_request, worker) => {
 		worker.stdout.write("123456789\n");
@@ -279,6 +306,22 @@ it("rejects stderr over the byte limit and poisons the session", async () => {
 	await session.close();
 });
 
+it("assembles a valid response line from many stdout chunks", async () => {
+	const child = new FakeChild((request, worker) => {
+		const response = Buffer.from(
+			`${JSON.stringify(successfulResponse(request))}\n`,
+		);
+		for (const byte of response) worker.stdout.write(Buffer.from([byte]));
+	});
+	spawn.mockReturnValue(child.asChildProcess());
+	const concat = vi.spyOn(Buffer, "concat");
+	const session = new DoclingWorkerChunker({ command: "fake-worker", args: [] }).openSession();
+
+	await expect(session.chunk(chunkInput())).resolves.toHaveLength(1);
+	await session.close();
+	expect(concat).toHaveBeenCalledTimes(1);
+});
+
 it("rejects a worker spawn failure and poisons the session", async () => {
 	spawn.mockImplementationOnce(() => {
 		throw new Error("spawn ENOENT");
@@ -314,6 +357,59 @@ it("rejects an early worker exit and poisons the session", async () => {
 	await expect(session.chunk(chunkInput("Later."))).rejects.toThrow(
 		"Docling worker exited before responding.",
 	);
+	expect(spawn).toHaveBeenCalledTimes(1);
+	await session.close();
+});
+
+it("rejects empty stdout termination during a pending request immediately", async () => {
+	const child = new FakeChild((_request, worker) => {
+		worker.stdout.end();
+	});
+	spawn.mockReturnValue(child.asChildProcess());
+	const session = new DoclingWorkerChunker({ command: "fake-worker", args: [] }).openSession();
+	const request = session.chunk(chunkInput());
+	let settled = false;
+	void request.catch(() => {
+		settled = true;
+	});
+
+	await new Promise<void>((resolve) => setImmediate(resolve));
+
+	expect(settled).toBe(true);
+	await expect(request).rejects.toThrow(
+		"Docling worker stdout ended unexpectedly.",
+	);
+	await expect(session.chunk(chunkInput("Later."))).rejects.toThrow(
+		"Docling worker stdout ended unexpectedly.",
+	);
+	expect(spawn).toHaveBeenCalledTimes(1);
+	await session.close();
+});
+
+it("poisons the session when stdout ends while idle", async () => {
+	let requestCount = 0;
+	const child = new FakeChild((request, worker) => {
+		requestCount += 1;
+		if (requestCount === 1) respondSuccessfully(request, worker);
+	});
+	spawn.mockReturnValue(child.asChildProcess());
+	const session = new DoclingWorkerChunker({ command: "fake-worker", args: [] }).openSession();
+	await session.chunk(chunkInput());
+
+	child.stdout.end();
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	const later = session.chunk(chunkInput("Later."));
+	let settled = false;
+	void later.catch(() => {
+		settled = true;
+	});
+	await new Promise<void>((resolve) => setImmediate(resolve));
+
+	expect(settled).toBe(true);
+	await expect(later).rejects.toThrow(
+		"Docling worker stdout ended unexpectedly.",
+	);
+	expect(child.requests).toHaveLength(1);
 	expect(spawn).toHaveBeenCalledTimes(1);
 	await session.close();
 });
