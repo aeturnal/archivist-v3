@@ -278,7 +278,9 @@ it("packs only the release runtime allowlist without creating a tarball", async 
 	for (const path of paths) {
 		expect(
 		path === "package.json" || path === "README.md" || path === "docs/layer-1.md" ||
-			path === "docs/layer-2.md" || path.startsWith("dist/") || path.startsWith("resources/"),
+			path === "docs/layer-2.md" || path.startsWith("dist/") || path.startsWith("resources/") ||
+			path === "python/docling-worker/pyproject.toml" || path === "python/docling-worker/uv.lock" ||
+			path === "python/docling-worker/docling_pipeline.py" || path === "python/docling-worker/worker.py",
 		).toBe(true);
 		expect(path).not.toMatch(/(^|\/)(src|test|\.pi|\.superpowers)(\/|$)/);
 		expect(path).not.toMatch(/(^|\/)(auth|settings|session|data|secret)[^/]*/i);

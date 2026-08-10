@@ -14,7 +14,11 @@
     "resources",
     "README.md",
     "docs/layer-1.md",
-    "docs/layer-2.md"
+    "docs/layer-2.md",
+    "python/docling-worker/pyproject.toml",
+    "python/docling-worker/uv.lock",
+    "python/docling-worker/docling_pipeline.py",
+    "python/docling-worker/worker.py"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-resources.mjs",
