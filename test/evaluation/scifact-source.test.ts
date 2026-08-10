@@ -1,0 +1,163 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { temporaryDirectory } from "../helpers.js";
+import {
+	loadSciFactCorpus,
+	loadSciFactSplit,
+	parseSciFactSplit,
+} from "../../src/evaluation/scifact-source.js";
+
+const manifestText = [
+	'{"source_id":"10","path":"corpus/10.md"}',
+	'{"source_id":"2","path":"corpus/2.md"}',
+	'{"source_id":"30","path":"corpus/30.md"}',
+].join("\n") + "\n";
+
+const queriesText = [
+	'{"query_id":"1","text":"Supported claim"}',
+	'{"query_id":"2","text":"No evidence claim"}',
+].join("\n") + "\n";
+
+const qrelsText = '{"query_id":"1","corpus_id":"10"}\n';
+
+async function writeFixture(root: string, {
+	manifest = manifestText,
+	queries = queriesText,
+	qrels = qrelsText,
+	batches,
+}: {
+	manifest?: string;
+	queries?: string;
+	qrels?: string;
+	batches?: readonly (readonly string[])[];
+} = {}) {
+	const corpusDirectory = join(root, "corpus");
+	const splitDirectory = join(root, "eval", "smoke");
+	await mkdir(corpusDirectory, { recursive: true });
+	await mkdir(splitDirectory, { recursive: true });
+	await Promise.all([
+		writeFile(join(corpusDirectory, "2.md"), "Second document.\n", "utf8"),
+		writeFile(join(corpusDirectory, "10.md"), "Tenth document.\n", "utf8"),
+		writeFile(join(corpusDirectory, "30.md"), "Thirtieth document.\n", "utf8"),
+		writeFile(join(root, "manifest.jsonl"), manifest, "utf8"),
+		writeFile(join(splitDirectory, "queries.jsonl"), queries, "utf8"),
+		writeFile(join(splitDirectory, "qrels.jsonl"), qrels, "utf8"),
+	]);
+	const paths = batches ?? [[
+		join(root, "corpus", "10.md"),
+		join(root, "corpus", "2.md"),
+	], [join(root, "corpus", "30.md")]];
+	await writeFile(join(root, "import-batches.json"), `${JSON.stringify({
+		batch_size: 2,
+		batches: paths.map((batch, index) => ({ number: index + 1, paths: batch })),
+	}, null, 2)}\n`, "utf8");
+}
+
+it("loads a validated corpus and smoke split with canonical IDs and hashes", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await writeFixture(root);
+
+	const corpus = await loadSciFactCorpus(root);
+	const split = await loadSciFactSplit(corpus, "smoke");
+
+	expect(corpus.root).toBe(root);
+	expect(corpus.documents).toEqual([
+		{
+			sourceId: "2",
+			normalizedName: "2.md",
+			absolutePath: join(root, "corpus", "2.md"),
+			contentHash: "4a24297a67535a112bbda5d81bd2ba126423b5d2ed9e8b3470ee8cb3f2ae83c1",
+		},
+		{
+			sourceId: "10",
+			normalizedName: "10.md",
+			absolutePath: join(root, "corpus", "10.md"),
+			contentHash: "5239c0fcf2850638362647af76735e52e641af313afb011f92c4a0ba72bb9c8b",
+		},
+		{
+			sourceId: "30",
+			normalizedName: "30.md",
+			absolutePath: join(root, "corpus", "30.md"),
+			contentHash: "18cb30cfdd6849da76bf30d674c4fd1c6370462b40dc135152f0ee8e3433b255",
+		},
+	]);
+	expect(corpus.batches).toEqual([
+		[join(root, "corpus", "10.md"), join(root, "corpus", "2.md")],
+		[join(root, "corpus", "30.md")],
+	]);
+	expect(corpus.manifestSha256).toBe("76596fbbc80f337f8bb2f3ec8dc29a1409d38243e69beda71302a4a11fbecefa");
+	expect(split).toEqual({
+		split: "smoke",
+		queries: [
+			{ queryId: "1", text: "Supported claim", relevantDocumentIds: ["10"] },
+			{ queryId: "2", text: "No evidence claim", relevantDocumentIds: [] },
+		],
+		queriesSha256: "f607b685b2c5ddfc0d6fc4bd74419f453e3f7f78fbb90c2e2754042330a8fe1c",
+		qrelsSha256: "9bf3b0dbef81e982ae829b3eb1f4c4dbcc21f3da7080c7f426d971bdad503fdc",
+	});
+});
+
+it("rejects unsupported split names", () => {
+	expect(() => parseSciFactSplit("development")).toThrow();
+});
+
+it("rejects duplicate manifest IDs", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await writeFixture(root, {
+		manifest: `${manifestText}{"source_id":"2","path":"corpus/2.md"}\n`,
+	});
+
+	await expect(loadSciFactCorpus(root)).rejects.toThrow();
+});
+
+it("rejects malformed manifest paths", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await writeFixture(root, {
+		manifest: manifestText.replace("corpus/10.md", "corpus/other.md"),
+	});
+
+	await expect(loadSciFactCorpus(root)).rejects.toThrow();
+});
+
+it("rejects batches that omit a manifest document", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await writeFixture(root, {
+		batches: [[join(root, "corpus", "10.md"), join(root, "corpus", "2.md")]],
+	});
+
+	await expect(loadSciFactCorpus(root)).rejects.toThrow();
+});
+
+it("rejects unknown qrel document references", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await writeFixture(root, {
+		qrels: '{"query_id":"1","corpus_id":"99"}\n',
+	});
+
+	const corpus = await loadSciFactCorpus(root);
+	await expect(loadSciFactSplit(corpus, "smoke")).rejects.toThrow();
+});
+
+it("rejects duplicate query IDs and qrel pairs", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await writeFixture(root, {
+		queries: `${queriesText}{"query_id":"1","text":"Repeated claim"}\n`,
+	});
+	const corpus = await loadSciFactCorpus(root);
+	await expect(loadSciFactSplit(corpus, "smoke")).rejects.toThrow();
+
+	const qrelRoot = join(await temporaryDirectory(), "scifact");
+	await writeFixture(qrelRoot, { qrels: `${qrelsText}${qrelsText}` });
+	const qrelCorpus = await loadSciFactCorpus(qrelRoot);
+	await expect(loadSciFactSplit(qrelCorpus, "smoke")).rejects.toThrow();
+});
+
+it("rejects prepared rows with unexpected object keys", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await writeFixture(root, {
+		queries: '{"query_id":"1","text":"Supported claim","extra":true}\n',
+	});
+	const corpus = await loadSciFactCorpus(root);
+	await expect(loadSciFactSplit(corpus, "smoke")).rejects.toThrow();
+});
