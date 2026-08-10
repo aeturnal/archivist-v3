@@ -130,13 +130,13 @@ it.each(["02", "9007199254740993"])("rejects invalid manifest source ID %s", asy
 		manifest: manifestText
 			.replace('"source_id":"10"', `"source_id":"${sourceId}"`)
 			.replace("corpus/10.md", `corpus/${sourceId}.md`),
-		batches: [[join(root, "corpus", sourceId), join(root, "corpus", "2.md")], [
+		batches: [[join(root, "corpus", `${sourceId}.md`), join(root, "corpus", "2.md")], [
 			join(root, "corpus", "30.md"),
 		]],
 	});
 	await writeFile(join(root, "corpus", `${sourceId}.md`), "Invalid ID fixture.\n", "utf8");
 
-	await expect(loadSciFactCorpus(root)).rejects.toThrow();
+	await expect(loadSciFactCorpus(root)).rejects.toThrow(`Invalid manifest source ID: ${sourceId}.`);
 });
 
 it("rejects batches that omit a manifest document", async () => {
