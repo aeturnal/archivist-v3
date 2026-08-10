@@ -186,6 +186,18 @@ it("documents exact Layer 1 limits, operations, recovery, and omissions", async 
 	expect(layerOne).toMatch(/ARCHIVIST_FINGERPRINT_MISMATCH[\s\S]*Stop indexing and searching[\s\S]*preserve the existing corpus state[\s\S]*compatible corpus or supported future recovery procedure/);
 });
 
+it("documents Docling ingestion operations and citation semantics", async () => {
+	const { readme, layerTwo } = await releaseText();
+	for (const document of [readme, layerTwo]) {
+		expect(document).toContain("npm run docling:sync");
+		expect(document).toContain("once to perform the one-time Docling sync");
+		expect(document).toContain("runtime is offline");
+		expect(document).toContain("Canonical citations may normalize Markdown whitespace, links, and tables");
+		expect(document).toContain("Original files remain inspectable");
+		expect(document).toContain("manual removal and re-import");
+	}
+});
+
 it("documents the offline Layer 2 lifecycle and bounded administration contract", async () => {
 	const { layerTwo } = await releaseText();
 

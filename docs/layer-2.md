@@ -2,6 +2,10 @@
 
 Layer 2 adds durable corpus lifecycle management while keeping Layer 1 retrieval behavior unchanged.
 
+## Docling ingestion operations
+
+Run `npm run docling:sync` once to perform the one-time Docling sync. The runtime is offline. Canonical citations may normalize Markdown whitespace, links, and tables. Original files remain inspectable. Existing corpora require manual removal and re-import.
+
 ## Offline verification
 
 All of these commands run offline:
