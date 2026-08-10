@@ -193,6 +193,7 @@ it("documents Docling ingestion operations and citation semantics", async () => 
 		expect(document).toContain("once to perform the one-time Docling sync");
 		expect(document).toContain("runtime is offline");
 		expect(document).toContain("Stock Docling `chunk.text` is the canonical citable text/source for citations");
+		expect(document).toContain("canonical citations may normalize Markdown whitespace, links, and tables");
 		expect(document).toContain("Original files remain inspectable");
 		expect(document).toContain("manual removal and re-import");
 	}
