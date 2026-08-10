@@ -306,6 +306,7 @@ export async function createArchivistContainer(
 			registry,
 			index,
 			sources,
+			chunker,
 			cleanup,
 		});
 		await recovery.recover();

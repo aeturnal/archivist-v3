@@ -458,7 +458,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		return this.database.prepare(`${this.versionSql()} WHERE v.state NOT IN ('ready', 'failed') ORDER BY v.created_at, v.version_id LIMIT ?`).all(limit).map((row) => {
 			const version = readPendingVersion(row as SqlRow); const fingerprint = fingerprintForValue(version.indexFingerprint);
 			const raw = row as SqlRow; const actual = raw.actual_chunk_count; const verified = raw.verification_completed_at;
-			const base = { documentId: version.documentId, versionId: version.versionId, mnemonic: version.mnemonic, state: version.state as IncompleteVersion["state"], contentHash: version.contentHash, verificationCompleted: typeof verified === "number" };
+			const base = { documentId: version.documentId, versionId: version.versionId, mnemonic: version.mnemonic, state: version.state as IncompleteVersion["state"], contentHash: version.contentHash, mediaType: version.mediaType, verificationCompleted: typeof verified === "number" };
 			let expected: readonly ExpectedChunkIdentity[] | undefined;
 			try {
 				expected = this.expectedFor(version.versionId);

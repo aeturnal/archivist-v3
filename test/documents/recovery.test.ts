@@ -9,7 +9,12 @@ import {
 	RECOVERY_ITEM_LIMIT,
 	RecoveryService,
 } from "../../src/documents/recovery-service.js";
-import type { DocumentId, VersionId } from "../../src/domain/contracts.js";
+import type { ChunkId, DocumentId, VersionId } from "../../src/domain/contracts.js";
+import type { DoclingChunkDraft } from "../../src/documents/docling-chunks.js";
+import type {
+	ChunkingInput,
+	DocumentChunker,
+} from "../../src/documents/docling-worker-client.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import {
 	createSchema1InterruptedCorpusFixture,
@@ -36,6 +41,53 @@ class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
 	override async embed(texts: readonly string[]): Promise<Float32Array[]> {
 		this.calls += 1;
 		return super.embed(texts);
+	}
+}
+
+function canonicalRecoveryChunks(input: ChunkingInput): readonly DoclingChunkDraft[] {
+	return [{
+		chunkId: `docling_${input.versionId}` as ChunkId,
+		versionId: input.versionId,
+		text: input.text,
+		embeddingText: `Context: ${input.text}`,
+		tokenCount: 3,
+		headingPath: [`Docling ${input.mediaType}`],
+		characterStart: 0,
+		characterEnd: input.text.length,
+		lineStart: 1,
+		lineEnd: input.text.split("\n").length,
+	}];
+}
+
+class RecordingRecoveryChunker implements DocumentChunker {
+	public openCalls = 0;
+	public closeCalls = 0;
+	public readonly inputs: ChunkingInput[] = [];
+
+	public constructor(
+		private readonly produce: (
+			input: ChunkingInput,
+		) => Promise<readonly DoclingChunkDraft[]> | readonly DoclingChunkDraft[] =
+			canonicalRecoveryChunks,
+	) {}
+
+	public openSession() {
+		this.openCalls += 1;
+		return {
+			chunk: async (input: ChunkingInput) => {
+				this.inputs.push(input);
+				return this.produce(input);
+			},
+			close: async () => {
+				this.closeCalls += 1;
+			},
+		};
+	}
+
+	public reset(): void {
+		this.openCalls = 0;
+		this.closeCalls = 0;
+		this.inputs.length = 0;
 	}
 }
 
@@ -98,6 +150,127 @@ it("processes at most 25 incomplete versions and makes no embedding call", async
 	expect(embeddings.calls).toBe(0);
 });
 
+it("does not open a chunking session for indexed work that is not resumable", async () => {
+	const embeddings = new CountingFakeEmbeddingProvider();
+	const chunker = new RecordingRecoveryChunker();
+	const app = await makeLayer2Container({ embeddings, documentChunker: chunker });
+	const work = await seedIndexedNeverActive(
+		app,
+		"not-resumable.md",
+		"# Not resumable\nsource",
+	);
+	const database = new DatabaseSync(app.layout.registryPath);
+	try {
+		database.prepare("UPDATE document_versions SET actual_chunk_count = 2 WHERE version_id = ?")
+			.run(work.versionId);
+	} finally {
+		database.close();
+	}
+	chunker.reset();
+
+	const report = await recoveryFor(app).recover();
+
+	expect(report).toMatchObject({
+		inspectedVersions: 1,
+		activatedVersions: 0,
+		failedVersions: 1,
+	});
+	expect(chunker.openCalls).toBe(0);
+	expect(chunker.closeCalls).toBe(0);
+	expect(embeddings.calls).toBe(0);
+});
+
+it("reuses one lazy session to reproduce canonical Markdown and text payloads without embedding", async () => {
+	const embeddings = new CountingFakeEmbeddingProvider();
+	const chunker = new RecordingRecoveryChunker();
+	const app = await makeLayer2Container({ embeddings, documentChunker: chunker });
+	const markdown = await seedIndexedNeverActive(
+		app,
+		"a-recovery.md",
+		"# Markdown\r\ncanonical source",
+	);
+	const plain = await seedIndexedNeverActive(
+		app,
+		"b-recovery.txt",
+		"Plain canonical source",
+		false,
+		"text/plain",
+	);
+	chunker.reset();
+
+	const report = await recoveryFor(app).recover();
+
+	expect(report).toMatchObject({
+		inspectedVersions: 2,
+		activatedVersions: 2,
+		failedVersions: 0,
+	});
+	expect(chunker.openCalls).toBe(1);
+	expect(chunker.closeCalls).toBe(1);
+	expect(chunker.inputs).toEqual([
+		{
+			text: "# Markdown\ncanonical source",
+			mediaType: "text/markdown",
+			versionId: markdown.versionId,
+			maxTokens: 1024,
+		},
+		{
+			text: "Plain canonical source",
+			mediaType: "text/plain",
+			versionId: plain.versionId,
+			maxTokens: 1024,
+		},
+	]);
+	expect(embeddings.calls).toBe(0);
+	expect((await app.registry.getActive(markdown.documentId))?.versionId)
+		.toBe(markdown.versionId);
+	expect((await app.registry.getActive(plain.documentId))?.versionId)
+		.toBe(plain.versionId);
+	await expect(app.index.verify(
+		plain.versionId,
+		await app.registry.expectedChunks(plain.versionId),
+		app.layout.fingerprint,
+	)).resolves.toMatchObject({ actualChunkCount: 1 });
+});
+
+it("closes the shared session and keeps failure cleanup when Docling reconstruction fails", async () => {
+	const embeddings = new CountingFakeEmbeddingProvider();
+	const app = await makeLayer2Container({ embeddings });
+	const work = await seedIndexedNeverActive(
+		app,
+		"worker-failure.md",
+		"# Worker failure\nsource",
+	);
+	const expected = await app.registry.expectedChunks(work.versionId);
+	const chunker = new RecordingRecoveryChunker(async () => {
+		throw new Error("injected Docling failure");
+	});
+	const recovery = new RecoveryService({
+		layout: app.layout,
+		mnemonics: app.mnemonics,
+		registry: app.registry,
+		index: app.index,
+		sources: app.sources,
+		chunker,
+		cleanup: app.cleanup,
+	});
+
+	const report = await recovery.recover();
+
+	expect(report).toMatchObject({
+		inspectedVersions: 1,
+		activatedVersions: 0,
+		failedVersions: 1,
+	});
+	expect(chunker.openCalls).toBe(1);
+	expect(chunker.closeCalls).toBe(1);
+	expect(embeddings.calls).toBe(0);
+	expect(await app.registry.getActive(work.documentId)).toBeUndefined();
+	expect(await app.sources.exists(work.documentId, work.versionId)).toBe(false);
+	await expect(app.index.verify(work.versionId, expected, app.layout.fingerprint))
+		.rejects.toMatchObject({ code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" });
+});
+
 it("fails a malformed incomplete fingerprint and continues later records", async () => {
 	const app = await makeLayer2Container();
 	for (const versionId of ["ver_a_malformed", "ver_z_valid"] as const) {
@@ -127,6 +300,7 @@ it("fails a malformed incomplete fingerprint and continues later records", async
 		registry: app.registry,
 		index: app.index,
 		sources: app.sources,
+		chunker: app.chunker,
 		cleanup: {
 			async run() {},
 			async runPending() {
@@ -204,6 +378,7 @@ it("isolates a SQL-corrupted uppercase expected digest, schedules cleanup, and a
 		registry: app.registry,
 		index: app.index,
 		sources: app.sources,
+		chunker: app.chunker,
 		cleanup: {
 			async run() {},
 			async runPending() {
@@ -258,6 +433,7 @@ it("leaves queued versions blocked when expected identity reads fail", async () 
 		registry: app.registry,
 		index: app.index,
 		sources: app.sources,
+		chunker: app.chunker,
 		cleanup: {
 			async run() {},
 			async runPending() {
@@ -333,6 +509,7 @@ it("fails recovery verification when raw Lance heading metadata differs from the
 			registry: app.registry,
 			index,
 			sources: app.sources,
+			chunker: app.chunker,
 			cleanup,
 		}).recover();
 		expect(report).toMatchObject({ activatedVersions: 0, failedVersions: 1 });
@@ -395,6 +572,7 @@ it("falls back to final recovery only for a typed staged-absent result", async (
 			async readFinal() { return bytes; },
 			finalize: app.sources.finalize.bind(app.sources),
 		},
+		chunker: app.chunker,
 		cleanup: app.cleanup,
 	});
 
@@ -524,6 +702,7 @@ it("persists each cleanup boundary and resumes after a source failure", async ()
 		registry: app.registry,
 		index: app.index,
 		sources: app.sources,
+		chunker: app.chunker,
 		cleanup,
 	}).recover();
 	expect(await app.registry.getCleanup(cleanupId)).toBeUndefined();
@@ -545,7 +724,15 @@ it("fails an interrupted rebuild without touching index data or calling embeddin
 	const cleanup = new CleanupService({ registry, index, sources });
 	await registry.beginRebuild(createLayer2Fingerprint());
 
-	const report = await new RecoveryService({ layout, mnemonics: await mnemonicIdentity, registry, index, sources, cleanup }).recover();
+	const report = await new RecoveryService({
+		layout,
+		mnemonics: await mnemonicIdentity,
+		registry,
+		index,
+		sources,
+		chunker: new RecordingRecoveryChunker(),
+		cleanup,
+	}).recover();
 
 	expect((await registry.readRebuildOperation())?.state).toBe("failed");
 	expect(report.inspectedVersions).toBe(0);

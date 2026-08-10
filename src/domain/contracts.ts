@@ -91,6 +91,7 @@ export interface IncompleteVersion {
 	readonly mnemonic: DocumentMnemonic;
 	readonly state: Exclude<DocumentVersionState, "ready" | "failed">;
 	readonly contentHash: string;
+	readonly mediaType: "text/markdown" | "text/plain";
 	readonly fingerprint?: IndexFingerprint;
 	readonly expected?: readonly ExpectedChunkIdentity[];
 	readonly actualChunkCount?: number;

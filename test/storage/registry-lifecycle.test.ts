@@ -75,6 +75,7 @@ it("persists a mnemonic through pending, indexed, and ready states", async () =>
 	expect((await app.registry.listIncomplete(1))[0]).toMatchObject({
 		versionId: input.versionId,
 		mnemonic: input.mnemonic,
+		mediaType: "text/markdown",
 		state: "indexed",
 	});
 	await app.registry.recordVerification(input.versionId, 1);

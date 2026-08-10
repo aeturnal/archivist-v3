@@ -14,7 +14,10 @@ import {
 	type CleanupServiceLike,
 } from "./cleanup-service.js";
 import type { ManagedSourceOperations } from "./import-service.js";
-import { chunkMarkdownAtomicV2 } from "./chunker.js";
+import type {
+	ChunkingSession,
+	DocumentChunker,
+} from "./docling-worker-client.js";
 import { isManagedSourceAbsentError } from "./managed-source.js";
 import { normalizeText } from "./text.js";
 import { nonVectorChunkPayloadDigest } from "../storage/chunk-payload.js";
@@ -53,6 +56,7 @@ export interface RecoveryServiceDependencies {
 		ManagedSourceOperations,
 		"readStaged" | "readFinal" | "finalize"
 	>;
+	readonly chunker: DocumentChunker;
 	readonly cleanup: CleanupServiceLike;
 }
 
@@ -71,35 +75,40 @@ function matchesHash(bytes: Uint8Array, expected: string): boolean {
 	);
 }
 
-function expectedFromSource(
+async function expectedFromSource(
 	version: IncompleteVersion,
 	bytes: Uint8Array,
 	fingerprint: IndexFingerprintV2,
+	session: ChunkingSession,
 ) {
-	return chunkMarkdownAtomicV2(normalizeText(bytes).text, version.versionId).map(
-		(chunk) => {
-			const rowId = `${version.versionId}_${chunk.chunkId}`;
-			return {
-				chunkId: chunk.chunkId,
+	const chunks = await session.chunk({
+		text: normalizeText(bytes).text,
+		mediaType: version.mediaType,
+		versionId: version.versionId,
+		maxTokens: 1024,
+	});
+	return chunks.map((chunk) => {
+		const rowId = `${version.versionId}_${chunk.chunkId}`;
+		return {
+			chunkId: chunk.chunkId,
+			rowId,
+			payloadDigest: nonVectorChunkPayloadDigest({
 				rowId,
-				payloadDigest: nonVectorChunkPayloadDigest({
-					rowId,
-					documentId: version.documentId,
-					versionId: version.versionId,
-					chunkId: chunk.chunkId,
-					text: chunk.text,
-					headingPath: chunk.headingPath,
-					characterStart: chunk.characterStart,
-					characterEnd: chunk.characterEnd,
-					lineStart: chunk.lineStart,
-					lineEnd: chunk.lineEnd,
-					contentHash: version.contentHash,
-					chunkingVersion: chunk.chunkingVersion,
-					indexFingerprint: fingerprint.value,
-				}),
-			};
-		},
-	);
+				documentId: version.documentId,
+				versionId: version.versionId,
+				chunkId: chunk.chunkId,
+				text: chunk.text,
+				headingPath: chunk.headingPath,
+				characterStart: chunk.characterStart,
+				characterEnd: chunk.characterEnd,
+				lineStart: chunk.lineStart,
+				lineEnd: chunk.lineEnd,
+				contentHash: version.contentHash,
+				chunkingVersion: fingerprint.chunkingVersion,
+				indexFingerprint: fingerprint.value,
+			}),
+		};
+	});
 }
 
 function sameExpected(
@@ -136,30 +145,42 @@ export class RecoveryService implements RecoveryServiceLike {
 			} catch {
 				// Counts below conservatively retain blocked/recovering status.
 			}
-			for (const version of incomplete) {
-				inspectedVersions += 1;
-				if (
-					version.fingerprint !== undefined &&
-					version.fingerprint.value === fingerprint.value &&
-					version.expected !== undefined &&
-					version.state === "indexed"
-				) {
+			let session: ChunkingSession | undefined;
+			try {
+				for (const version of incomplete) {
+					inspectedVersions += 1;
+					if (
+						version.fingerprint !== undefined &&
+						version.fingerprint.value === fingerprint.value &&
+						version.expected !== undefined &&
+						version.state === "indexed"
+					) {
+						try {
+							await this.resumeIndexed(version, fingerprint, () => {
+								session ??= this.dependencies.chunker.openSession();
+								return session;
+							});
+							activatedVersions += 1;
+							continue;
+						} catch {
+							// Unsafe local state is failed and cleaned below.
+						}
+					}
 					try {
-						await this.resumeIndexed(version, fingerprint);
-						activatedVersions += 1;
-						continue;
+						await this.dependencies.registry.failAndScheduleCleanup(
+							version.versionId,
+							recoveryFailure(),
+						);
+						failedVersions += 1;
 					} catch {
-						// Unsafe local state is failed and cleaned below.
+						// A failed transition remains incomplete and is reported by counts.
 					}
 				}
+			} finally {
 				try {
-					await this.dependencies.registry.failAndScheduleCleanup(
-						version.versionId,
-						recoveryFailure(),
-					);
-					failedVersions += 1;
+					await session?.close();
 				} catch {
-					// A failed transition remains incomplete and is reported by counts.
+					// Recovery and cleanup state remain authoritative if worker close fails.
 				}
 			}
 		}
@@ -207,6 +228,7 @@ export class RecoveryService implements RecoveryServiceLike {
 	private async resumeIndexed(
 		version: IncompleteVersion,
 		fingerprint: IndexFingerprintV2,
+		openSession: () => ChunkingSession,
 	): Promise<void> {
 		if (
 			version.expected === undefined ||
@@ -223,7 +245,12 @@ export class RecoveryService implements RecoveryServiceLike {
 				message: "The document mnemonic could not be verified.",
 			};
 		}
-		const expected = expectedFromSource(version, staged.bytes, fingerprint);
+		const expected = await expectedFromSource(
+			version,
+			staged.bytes,
+			fingerprint,
+			openSession(),
+		);
 		if (!sameExpected(expected, version.expected)) throw recoveryFailure();
 		const verification = await this.dependencies.index.verify(
 			version.versionId,

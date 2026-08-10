@@ -44,6 +44,7 @@ import type {
 } from "../src/documents/docling-worker-client.js";
 import { RecoveryService } from "../src/documents/recovery-service.js";
 import { ManagedSourceStore } from "../src/documents/managed-source.js";
+import { normalizeText } from "../src/documents/text.js";
 import { DeterministicFakeEmbeddingProvider } from "../src/embeddings/fake.js";
 import { AnswerPublicationService } from "../src/evidence/publication.js";
 import { RunEvidenceStore } from "../src/evidence/run-store.js";
@@ -716,6 +717,7 @@ export async function seedIndexedNeverActive(
 	name: string,
 	contents: string,
 	finalize = false,
+	mediaType: "text/markdown" | "text/plain" = "text/markdown",
 ): Promise<{ readonly documentId: string; readonly versionId: VersionId }> {
 	const documentId = `doc_${name.replace(/\W/g, "_")}`;
 	const versionId = `ver_${name.replace(/\W/g, "_")}` as VersionId;
@@ -724,7 +726,7 @@ export async function seedIndexedNeverActive(
 		originalPath: original,
 		documentId,
 		versionId,
-		mediaType: "text/markdown",
+		mediaType,
 	});
 	await app.registry.createPending({
 		documentId,
@@ -733,13 +735,24 @@ export async function seedIndexedNeverActive(
 		normalizedName: name,
 		displayName: name,
 		contentHash: copy.contentHash,
-		mediaType: "text/markdown",
+		mediaType,
 		expectedChunkCount: 0,
 		indexFingerprint: app.layout.fingerprint.value,
 	});
 	await app.registry.markState(versionId, "copied");
 	await app.registry.markState(versionId, "chunking");
-	const chunks = chunkMarkdownAtomicV2(contents, versionId);
+	const session = app.chunker.openSession();
+	let chunks: readonly DoclingChunkDraft[];
+	try {
+		chunks = await session.chunk({
+			text: normalizeText(await app.sources.readStaged(documentId, versionId)).text,
+			mediaType,
+			versionId,
+			maxTokens: 1024,
+		});
+	} finally {
+		await session.close();
+	}
 	const indexed = chunks.map((chunk) => ({
 		rowId: `${versionId}_${chunk.chunkId}`,
 		documentId,
@@ -753,7 +766,7 @@ export async function seedIndexedNeverActive(
 		lineStart: chunk.lineStart,
 		lineEnd: chunk.lineEnd,
 		contentHash: copy.contentHash,
-		chunkingVersion: chunk.chunkingVersion,
+		chunkingVersion: app.layout.fingerprint.chunkingVersion,
 		indexFingerprint: app.layout.fingerprint.value,
 	}));
 	const expected = indexed.map(({ vector: _vector, ...chunk }) => ({
@@ -798,7 +811,15 @@ export async function makeLayer2Container(options: {
 		cleanup,
 		rebuildGate,
 	});
-	const recovery = new RecoveryService({ layout, mnemonics, registry, index, sources, cleanup });
+	const recovery = new RecoveryService({
+		layout,
+		mnemonics,
+		registry,
+		index,
+		sources,
+		chunker,
+		cleanup,
+	});
 	const makeImportService = (
 		overrides: Partial<ConstructorParameters<typeof ImportService>[0]> = {},
 	): ImportService => new ImportService({

@@ -118,18 +118,50 @@ function containerChunk(input: ChunkingInput): DoclingChunkDraft {
 	};
 }
 
-it("passes the shared mnemonic identity to startup recovery", async () => {
-	const app = await makeLayer2Container();
-	const work = await seedIndexedNeverActive(app, "startup-recovery.md", "# Startup\nrecovery");
+it("passes the shared mnemonic identity and injected chunker to startup recovery", async () => {
+	const inputs: ChunkingInput[] = [];
+	let openCalls = 0;
+	let closeCalls = 0;
+	const documentChunker: DocumentChunker = {
+		openSession: () => {
+			openCalls += 1;
+			return {
+				chunk: async (input) => {
+					inputs.push(input);
+					return [containerChunk(input)];
+				},
+				close: async () => {
+					closeCalls += 1;
+				},
+			};
+		},
+	};
+	const app = await makeLayer2Container({ documentChunker });
+	const work = await seedIndexedNeverActive(
+		app,
+		"startup-recovery.md",
+		"# Startup\nrecovery",
+	);
+	inputs.length = 0;
+	openCalls = 0;
+	closeCalls = 0;
 	app.index.close();
 	app.registry.close();
 
 	const restarted = await createArchivistContainer({
 		home: app.layout.home,
 		embeddingProvider: new DeterministicFakeEmbeddingProvider(),
+		documentChunker,
 	});
 
 	expect((await restarted.registry.getActive(work.documentId))?.versionId).toBe(work.versionId);
+	expect(inputs).toMatchObject([{
+		text: "# Startup\nrecovery",
+		mediaType: "text/markdown",
+		maxTokens: 1024,
+	}]);
+	expect(openCalls).toBe(1);
+	expect(closeCalls).toBe(1);
 	await restarted.dispose();
 });
 
