@@ -645,15 +645,28 @@ it("embeds confirmed rebuild chunks in batches of at most 32", async () => {
 	}
 
 	const embeddings = new BatchingEmbeddings();
-	const app = await makeLegacyLayer1Container({ embeddings });
-	await app.seedLegacyActive(
-		"guide.md",
-		Array.from({ length: 33 }, (_, index) => `\`\`\`\n${`code ${index} `.repeat(225)}\n\`\`\``).join("\n\n"),
-	);
+	const chunker = new RecordingRebuildChunker(async (input) =>
+		Array.from({ length: 33 }, (_, index) => {
+			const text = `Rebuild chunk ${index}.`;
+			return {
+				chunkId: `rebuild-batch-chunk-${index}` as ChunkId,
+				versionId: input.versionId,
+				text,
+				embeddingText: `Rebuild heading\n${text}`,
+				tokenCount: 4,
+				headingPath: ["Rebuild heading"],
+				characterStart: index * 20,
+				characterEnd: index * 20 + text.length,
+				lineStart: index + 1,
+				lineEnd: index + 1,
+			};
+		}));
+	const app = await makeLegacyLayer1Container({ embeddings, documentChunker: chunker });
+	await app.seedLegacyActive("guide.md", "# Guide\nFixed rebuild batching source.");
 	embeddings.batchSizes.length = 0;
 
 	expect(await app.corpus.rebuild({ confirmed: true })).toMatchObject({ outcome: "rebuilt" });
-	expect(embeddings.batchSizes).toEqual([32, 23]);
+	expect(embeddings.batchSizes).toEqual([32, 1]);
 });
 
 it("keeps a failed rebuild blocked until a fresh confirmation restarts from managed sources", async () => {

@@ -38,6 +38,7 @@ import { CorpusAdminService } from "../src/documents/corpus-admin-service.js";
 import { ImportService } from "../src/documents/import-service.js";
 import type { DoclingChunkDraft } from "../src/documents/docling-chunks.js";
 import type {
+	ChunkingInput,
 	ChunkingSession,
 	DocumentChunker,
 } from "../src/documents/docling-worker-client.js";
@@ -502,55 +503,32 @@ export async function seedReadyVersion(
 	return "ready" in activated ? activated.ready : activated;
 }
 
-export function fixedFixtureChunks(
-	text: string,
-	versionId: VersionId,
-): readonly {
-	readonly chunkId: string;
-	readonly versionId: VersionId;
-	readonly text: string;
-	readonly headingPath: readonly string[];
-	readonly characterStart: number;
-	readonly characterEnd: number;
-	readonly lineStart: number;
-	readonly lineEnd: number;
-	readonly chunkingVersion: "heading-v1";
-}[] {
-	if (text.length === 0) return [];
-	const lines = text.split("\n");
-	const parts = lines.length > 10 ? lines : [text];
-	return parts.map((part, index) => {
-		const characterStart = lines.length > 10
-			? lines.slice(0, index).reduce((total, previous) => total + previous.length + 1, 0)
-			: 0;
-		return {
-			chunkId: createHash("sha256")
-				.update(`${versionId}\0${index}\0${part}`)
-				.digest("hex")
-				.slice(0, 32) as ChunkId,
-			versionId,
-			text: part,
-			headingPath: ["Fixture"],
-			characterStart,
-			characterEnd: characterStart + part.length,
-			lineStart: lines.length > 10 ? index + 1 : 1,
-			lineEnd: lines.length > 10 ? index + 1 : lines.length,
-			chunkingVersion: "heading-v1" as const,
-		};
-	});
+export function fixedDoclingDraft(
+	input: ChunkingInput,
+	overrides: Partial<DoclingChunkDraft> = {},
+): DoclingChunkDraft {
+	const text = overrides.text ?? input.text;
+	return {
+		chunkId: "fixture-docling-chunk" as DoclingChunkDraft["chunkId"],
+		versionId: input.versionId,
+		text,
+		embeddingText: text,
+		tokenCount: 1,
+		headingPath: ["Heading"],
+		characterStart: 0,
+		characterEnd: text.length,
+		lineStart: 1,
+		lineEnd: text.split("\n").length,
+		...overrides,
+	};
 }
 
-class AtomicMarkdownTestChunker implements DocumentChunker {
+class FixedDocumentChunker implements DocumentChunker {
 	openSession(): ChunkingSession {
 		return {
-			chunk: async (input): Promise<readonly DoclingChunkDraft[]> => fixedFixtureChunks(
-				input.text,
-				input.versionId,
-			).map(({ chunkingVersion: _chunkingVersion, ...chunk }) => ({
-				...chunk,
-				embeddingText: chunk.text,
-				tokenCount: 1,
-			})),
+			chunk: async (input): Promise<readonly DoclingChunkDraft[]> => [
+				fixedDoclingDraft(input),
+			],
 			close: async () => undefined,
 		};
 	}
@@ -584,7 +562,7 @@ export async function makeLegacyLayer1Container(options: {
 	registry.close();
 	index.close();
 	const embeddings = options.embeddings ?? new DeterministicFakeEmbeddingProvider();
-	const chunker = options.documentChunker ?? new AtomicMarkdownTestChunker();
+	const chunker = options.documentChunker ?? new FixedDocumentChunker();
 	const app = await createArchivistContainer({
 		home: layout.home,
 		embeddingProvider: embeddings,
@@ -622,7 +600,15 @@ export async function makeLegacyLayer1Container(options: {
 			});
 			await app.registry.markState(versionId, "copied");
 			await app.registry.markState(versionId, "chunking");
-			const chunks = fixedFixtureChunks(contents, versionId);
+			const chunks = [fixedDoclingDraft({
+				text: contents,
+				mediaType: "text/markdown",
+				versionId,
+				maxTokens: 1024,
+			}, {
+				chunkId: "legacy-fixture-chunk" as DoclingChunkDraft["chunkId"],
+				headingPath: ["Guide"],
+			})];
 			await app.registry.setExpectedChunkCount(versionId, chunks.length);
 			await app.registry.markState(versionId, "embedding");
 			const vectors = await embeddings.embed(chunks.map((chunk) => chunk.text));
@@ -639,7 +625,7 @@ export async function makeLegacyLayer1Container(options: {
 				lineStart: chunk.lineStart,
 				lineEnd: chunk.lineEnd,
 				contentHash: copy.contentHash,
-				chunkingVersion: chunk.chunkingVersion,
+				chunkingVersion: fingerprint.chunkingVersion,
 				indexFingerprint: fingerprint.value,
 			})));
 			await app.registry.markState(versionId, "indexed", { actualChunkCount: chunks.length });
@@ -662,7 +648,7 @@ export async function makeOfflineContainer(options: {
 		embeddingProvider:
 			options.embeddings ?? new DeterministicFakeEmbeddingProvider(),
 		documentChunker:
-			options.documentChunker ?? new AtomicMarkdownTestChunker(),
+			options.documentChunker ?? new FixedDocumentChunker(),
 	});
 	onTestFinished(() => app.dispose());
 	return app;
@@ -697,7 +683,7 @@ export async function makeOfflineImportService(options: {
 	);
 	const sources = new ManagedSourceStore(layout.sourcesDir);
 	const embeddings = options.embeddings ?? new DeterministicFakeEmbeddingProvider();
-	const chunker = options.documentChunker ?? new AtomicMarkdownTestChunker();
+	const chunker = options.documentChunker ?? new FixedDocumentChunker();
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
 	const health = new CorpusHealthService({ layout, registry, index });
 	const cleanup = new CleanupService({ registry, index, sources });
@@ -830,7 +816,7 @@ export async function makeLayer2Container(options: {
 	const registry = await SqliteCorpusRegistry.open(layout.registryPath, mnemonics, layout.fingerprint);
 	const sources = new ManagedSourceStore(layout.sourcesDir);
 	const embeddings = options.embeddings ?? new DeterministicFakeEmbeddingProvider();
-	const chunker = options.documentChunker ?? new AtomicMarkdownTestChunker();
+	const chunker = options.documentChunker ?? new FixedDocumentChunker();
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, layout.fingerprint);
 	const health = new CorpusHealthService({ layout, registry, index });
 	const cleanup = new CleanupService({ registry, index, sources });

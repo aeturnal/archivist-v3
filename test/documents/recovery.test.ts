@@ -8,7 +8,7 @@ import {
 	RECOVERY_ITEM_LIMIT,
 	RecoveryService,
 } from "../../src/documents/recovery-service.js";
-import type { ChunkId, DocumentId, VersionId } from "../../src/domain/contracts.js";
+import type { ChunkId, DocumentId, IndexFingerprint, VersionId } from "../../src/domain/contracts.js";
 import type { DoclingChunkDraft } from "../../src/documents/docling-chunks.js";
 import type {
 	ChunkingInput,
@@ -17,7 +17,7 @@ import type {
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import {
 	createSchema1InterruptedCorpusFixture,
-	fixedFixtureChunks,
+	fixedDoclingDraft,
 	expectedIdentity,
 	indexedChunk,
 	makeLayer2Container,
@@ -99,10 +99,11 @@ function expectedIdentitiesFromChunks(
 	contents: string,
 	documentId: DocumentId,
 	versionId: VersionId,
-	fingerprintValue: string,
+	fingerprint: IndexFingerprint,
+	chunks: readonly DoclingChunkDraft[],
 ): readonly { chunkId: string; rowId: string; payloadDigest: string }[] {
 	const contentHash = createHash("sha256").update(contents).digest("hex");
-	return fixedFixtureChunks(contents, versionId).map((chunk) => ({
+	return chunks.map((chunk) => ({
 		chunkId: chunk.chunkId,
 		rowId: `${versionId}_${chunk.chunkId}`,
 		payloadDigest: nonVectorChunkPayloadDigest({
@@ -117,8 +118,8 @@ function expectedIdentitiesFromChunks(
 			lineStart: chunk.lineStart,
 			lineEnd: chunk.lineEnd,
 			contentHash,
-			chunkingVersion: fingerprintValue as "markdown-atomic-v2",
-			indexFingerprint: fingerprintValue,
+			chunkingVersion: fingerprint.chunkingVersion,
+			indexFingerprint: fingerprint.value,
 		}),
 	}));
 }
@@ -477,8 +478,12 @@ it("fails recovery verification when raw Lance heading metadata differs from the
 	const app = await makeLayer2Container();
 	const contents = "# Heading\nsource";
 	const work = await seedIndexedNeverActive(app, "heading-corruption.md", contents);
-	const draft = fixedFixtureChunks(contents, work.versionId)[0];
-	if (draft === undefined) throw new Error("Expected one chunk.");
+	const draft = fixedDoclingDraft({
+		text: contents,
+		mediaType: "text/markdown",
+		versionId: work.versionId,
+		maxTokens: 1024,
+	});
 	const bytes = await app.sources.readStaged(work.documentId, work.versionId);
 	const original = {
 		rowId: `${work.versionId}_${draft.chunkId}`,
@@ -493,7 +498,7 @@ it("fails recovery verification when raw Lance heading metadata differs from the
 		lineStart: draft.lineStart,
 		lineEnd: draft.lineEnd,
 		contentHash: createHash("sha256").update(bytes).digest("hex"),
-		chunkingVersion: draft.chunkingVersion,
+		chunkingVersion: app.layout.fingerprint.chunkingVersion,
 		indexFingerprint: app.layout.fingerprint.value,
 	};
 	app.index.close();
@@ -627,7 +632,8 @@ it("processes no more than 25 cleanup records independently", async () => {
 });
 
 it("does not delete source or vectors for an active cleanup target", async () => {
-	const app = await makeLayer2Container();
+	const chunker = new RecordingRecoveryChunker();
+	const app = await makeLayer2Container({ documentChunker: chunker });
 	const contents = "# Active\nevidence";
 	await app.seedActive("active.md", contents);
 	const active = (await app.registry.listActive())[0];
@@ -652,7 +658,13 @@ it("does not delete source or vectors for an active cleanup target", async () =>
 		contents,
 		active.documentId,
 		active.activeVersionId,
-		app.layout.fingerprint.value,
+		app.layout.fingerprint,
+		canonicalRecoveryChunks({
+			text: contents,
+			mediaType: "text/markdown",
+			versionId: active.activeVersionId,
+			maxTokens: 1024,
+		}),
 	), app.layout.fingerprint)).resolves.toBeDefined();
 	expect(await app.registry.getCleanup(cleanupId)).toMatchObject({ step: "pending" });
 });

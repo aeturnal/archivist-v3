@@ -7,6 +7,7 @@ import type {
 	ChunkId,
 	EmbeddingProvider,
 	IndexedChunk,
+	IndexFingerprint,
 	VersionId,
 	DocumentId,
 } from "../../src/domain/contracts.js";
@@ -16,7 +17,7 @@ import type {
 } from "../../src/documents/docling-worker-client.js";
 import type { DoclingChunkDraft } from "../../src/documents/docling-chunks.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
-import { fixedFixtureChunks, makeOfflineImportService, replaceLanceChunk, writeFixture } from "../helpers.js";
+import { makeOfflineImportService, replaceLanceChunk, writeFixture } from "../helpers.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
 import { nonVectorChunkPayloadDigest } from "../../src/storage/chunk-payload.js";
 
@@ -154,10 +155,11 @@ function expectedIdentitiesFromChunks(
 	contents: string,
 	documentId: DocumentId,
 	versionId: VersionId,
-	fingerprintValue: string,
+	fingerprint: IndexFingerprint,
+	chunks: readonly DoclingChunkDraft[],
 ): readonly { chunkId: string; rowId: string; payloadDigest: string }[] {
 	const contentHash = createHash("sha256").update(contents).digest("hex");
-	return fixedFixtureChunks(contents, versionId).map((chunk) => ({
+	return chunks.map((chunk) => ({
 		chunkId: chunk.chunkId,
 		rowId: `${versionId}_${chunk.chunkId}`,
 		payloadDigest: nonVectorChunkPayloadDigest({
@@ -172,8 +174,8 @@ function expectedIdentitiesFromChunks(
 			lineStart: chunk.lineStart,
 			lineEnd: chunk.lineEnd,
 			contentHash,
-			chunkingVersion: fingerprintValue as "markdown-atomic-v2",
-			indexFingerprint: fingerprintValue,
+			chunkingVersion: fingerprint.chunkingVersion,
+			indexFingerprint: fingerprint.value,
 		}),
 	}));
 }
@@ -746,7 +748,8 @@ it("imports a selected uppercase extension through managed staging", async () =>
 });
 
 it("activates the staged managed copy with exact chunk IDs, count, and fingerprint", async () => {
-	const app = await makeOfflineImportService();
+	const chunker = new RecordingDocumentChunker();
+	const app = await makeOfflineImportService({ documentChunker: chunker });
 	const contents = "# Guide\nArchivist stores evidence.\n";
 	const original = await writeFixture(app.layout.home, "guide.md", contents);
 
@@ -782,12 +785,16 @@ it("activates the staged managed copy with exact chunk IDs, count, and fingerpri
 	if (activeVersionId === undefined || documentId === undefined) {
 		throw new Error("Expected an active version.");
 	}
+	const input = chunker.inputs[0];
+	if (input === undefined) throw new Error("Expected the fixed Docling input.");
 	const expected = expectedIdentitiesFromChunks(
 		contents,
 		documentId,
 		activeVersionId,
-		app.layout.fingerprint.value,
+		app.layout.fingerprint,
+		[doclingDraft(input, 0)],
 	);
+	expect(expected.map((chunk) => chunk.chunkId)).toEqual(["docling-chunk-0"]);
 	await expect(
 		app.index.verify(
 			activeVersionId,
@@ -897,7 +904,9 @@ it("replaces confirmed changed content under the existing document identity", as
 });
 
 it("compensates a zero-chunk first import so a same-name retry succeeds", async () => {
-	const app = await makeOfflineImportService();
+	const chunker = new RecordingDocumentChunker(async (input, ordinal) =>
+		ordinal === 0 ? [] : [doclingDraft(input, ordinal)]);
+	const app = await makeOfflineImportService({ documentChunker: chunker });
 	const empty = await writeFixture(app.layout.home, "one/guide.md", "");
 	const retry = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nRetry");
 
@@ -953,11 +962,24 @@ it("fails activation with a redacted result when raw Lance text differs from the
 
 it("embeds no more than 32 chunks per provider call", async () => {
 	const embeddings = new RecordingEmbeddingProvider();
-	const app = await makeOfflineImportService({ embeddings });
+	const chunker = new RecordingDocumentChunker(async (input) =>
+		Array.from({ length: 33 }, (_, index) => {
+			const text = `Batch chunk ${index}.`;
+			return doclingDraft(input, index, {
+				text,
+				embeddingText: `Batch heading\n${text}`,
+				headingPath: ["Batch heading"],
+				characterStart: index * 20,
+				characterEnd: index * 20 + text.length,
+				lineStart: index + 1,
+				lineEnd: index + 1,
+			});
+		}));
+	const app = await makeOfflineImportService({ embeddings, documentChunker: chunker });
 	const original = await writeFixture(
 		app.layout.home,
 		"many.md",
-		"x".repeat(1_800 * 33),
+		"# Many\nFixed batching source.",
 	);
 
 	await app.imports.import({ paths: [original], confirmReplacement: false });
@@ -982,11 +1004,34 @@ it.each([
 ] as const)(
 	"compensates only the new data and continues after a %s failure",
 	async (boundary) => {
-		const app = await makeOfflineImportService();
+		const siblingContents = "# Sibling\nKeep this active.";
+		const fixtureChunk = (input: ChunkingInput): DoclingChunkDraft => {
+			switch (input.text) {
+				case siblingContents:
+					return doclingDraft(input, 0, {
+						chunkId: "sibling-docling-chunk" as ChunkId,
+						headingPath: ["Sibling"],
+					});
+				case "# Alpha\nThis boundary fails.":
+					return doclingDraft(input, 0, {
+						chunkId: "alpha-docling-chunk" as ChunkId,
+						headingPath: ["Alpha"],
+					});
+				case "# Beta\nThis must still import.":
+					return doclingDraft(input, 0, {
+						chunkId: "beta-docling-chunk" as ChunkId,
+						headingPath: ["Beta"],
+					});
+				default:
+					throw new Error("Unexpected compensation fixture input.");
+			}
+		};
+		const chunker = new RecordingDocumentChunker(async (input) => [fixtureChunk(input)]);
+		const app = await makeOfflineImportService({ documentChunker: chunker });
 		const sibling = await writeFixture(
 			app.layout.home,
 			"sibling.md",
-			"# Sibling\nKeep this active.",
+			siblingContents,
 		);
 		await app.imports.import({ paths: [sibling], confirmReplacement: false });
 		const siblingSummary = await app.registry.findByNormalizedName("sibling.md");
@@ -1033,10 +1078,16 @@ it.each([
 			throw new Error("Expected an active sibling version.");
 		}
 		const expected = expectedIdentitiesFromChunks(
-			"# Sibling\nKeep this active.",
+			siblingContents,
 			activeSibling.documentId,
 			activeSiblingVersionId,
-			app.layout.fingerprint.value,
+			app.layout.fingerprint,
+			[fixtureChunk({
+				text: siblingContents,
+				mediaType: "text/markdown",
+				versionId: activeSiblingVersionId,
+				maxTokens: 1024,
+			})],
 		);
 		await expect(
 			app.index.verify(
@@ -1116,7 +1167,9 @@ it.each([
 );
 
 it("continues a sorted confirmed batch after one item fails", async () => {
-	const app = await makeOfflineImportService();
+	const chunker = new RecordingDocumentChunker(async (input, ordinal) =>
+		ordinal === 0 ? [] : [doclingDraft(input, ordinal)]);
+	const app = await makeOfflineImportService({ documentChunker: chunker });
 	const empty = await writeFixture(app.layout.home, "z/alpha.md", "");
 	const valid = await writeFixture(app.layout.home, "a/beta.md", "# Beta\nReady");
 
@@ -1136,7 +1189,8 @@ it("continues a sorted confirmed batch after one item fails", async () => {
 });
 
 it("returns reports and errors without source paths or content hashes", async () => {
-	const app = await makeOfflineImportService();
+	const chunker = new RecordingDocumentChunker(async () => []);
+	const app = await makeOfflineImportService({ documentChunker: chunker });
 	const empty = await writeFixture(app.layout.home, "private/guide.md", "");
 	const hash = createHash("sha256").update("").digest("hex");
 

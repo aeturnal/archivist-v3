@@ -13,7 +13,7 @@ import type {
 } from "../../src/domain/contracts.js";
 import type { MnemonicIdentity } from "../../src/identity/mnemonic.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
-import { fixedFixtureChunks, makeLayer2Container, replaceLanceChunk, writeFixture } from "../helpers.js";
+import { fixedDoclingDraft, makeLayer2Container, replaceLanceChunk, writeFixture } from "../helpers.js";
 
 function failOnce<Target extends object>(target: Target, method: PropertyKey): Target {
 	let failed = false;
@@ -39,7 +39,13 @@ function expectedChunkIdentities(
 	oldContents: string,
 ): readonly { chunkId: string; rowId: string; payloadDigest: string }[] {
 	const contentHash = createHash("sha256").update(oldContents).digest("hex");
-	return fixedFixtureChunks(oldContents, activeVersionId).map((chunk) => ({
+	const chunk = fixedDoclingDraft({
+		text: oldContents,
+		mediaType: "text/markdown",
+		versionId: activeVersionId,
+		maxTokens: 1024,
+	});
+	return [{
 		chunkId: chunk.chunkId,
 		rowId: `${activeVersionId}_${chunk.chunkId}`,
 		payloadDigest: nonVectorChunkPayloadDigest({
@@ -57,7 +63,7 @@ function expectedChunkIdentities(
 			chunkingVersion: app.layout.fingerprint.chunkingVersion,
 			indexFingerprint: app.layout.fingerprint.value,
 		}),
-	}));
+	}];
 }
 
 async function expectOldEvidenceToRemain(
