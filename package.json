@@ -21,7 +21,7 @@
     "python/docling-worker/worker.py"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-resources.mjs",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json && node scripts/copy-resources.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest --run",
     "e2e": "vitest --run test/e2e/secure-vertical-slice.test.ts",
