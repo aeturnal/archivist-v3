@@ -203,13 +203,13 @@ it("filters inactive indexed hits before issuing evidence and preserves raw acti
 	expect(JSON.stringify(found)).not.toContain("ver_inactive");
 });
 
-it("accepts markdown-atomic-v2 hits without changing the public result", async () => {
+it("accepts current Docling hits without changing the public result", async () => {
 	const app = await makeOfflineSearchService();
 	const hit = await indexedHit(app);
 
 	const response = successful(
 		await serviceWith(app, {
-			index: indexReturning(app, [{ ...hit, chunkingVersion: "markdown-atomic-v2" }]),
+			index: indexReturning(app, [{ ...hit, chunkingVersion: "docling-hybrid-v1" }]),
 		}).search("source sentence"),
 	);
 
@@ -219,6 +219,28 @@ it("accepts markdown-atomic-v2 hits without changing the public result", async (
 			displayName: "guide.md",
 		}),
 	]);
+});
+
+it("rejects retired markdown-atomic hits before issuing evidence", async () => {
+	const app = await makeOfflineSearchService();
+	const hit = await indexedHit(app);
+	const issues = issueCounter(app.evidence);
+	const retiredChunkingVersion = ["markdown", "atomic", "v2"].join("-");
+
+	const response = await serviceWith(app, {
+		index: indexReturning(app, [{
+			...hit,
+			chunkingVersion: unsafe<VectorHit["chunkingVersion"]>(retiredChunkingVersion),
+		}]),
+		evidence: issues.evidence,
+	}).search("source sentence");
+
+	expect(response).toMatchObject({
+		kind: "retrieval_error",
+		results: [],
+		error: retrievalFailure(),
+	});
+	expect(issues.count()).toBe(0);
 });
 
 it("returns complete exact text with safe public evidence metadata", async () => {

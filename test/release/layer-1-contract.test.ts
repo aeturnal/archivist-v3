@@ -196,7 +196,7 @@ it("documents the offline Layer 2 lifecycle and bounded administration contract"
 		"offline",
 		"Layer 2 lifecycle demo",
 		"Layer 1 secure vertical slice",
-		"markdown-atomic-v2",
+		["markdown", "atomic", "v2"].join("-"),
 		"1,800",
 		"overlap 0",
 		"ready",

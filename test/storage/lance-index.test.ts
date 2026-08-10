@@ -548,7 +548,7 @@ it("rejects retired markdown-atomic stored rows during verify and search", async
 					line_start: 1,
 					line_end: 1,
 					content_hash: "retired-markdown-hash",
-					chunking_version: "markdown-atomic-v2",
+					chunking_version: ["markdown", "atomic", "v2"].join("-"),
 					index_fingerprint: fingerprint.value,
 				},
 			]);

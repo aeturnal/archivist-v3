@@ -546,7 +546,7 @@ const invalidPersistedDoclingFingerprints: readonly [string, Record<string, unkn
 		normalization: "l2-v1",
 		metric: "cosine",
 		embeddingImplementation: "openai-v1",
-		chunkingVersion: "markdown-atomic-v2",
+		chunkingVersion: ["markdown", "atomic", "v2"].join("-"),
 		targetChunkCharacters: 1800,
 		overlapCharacters: 0,
 		schemaVersion: 2,

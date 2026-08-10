@@ -161,7 +161,7 @@ function isVectorHit(value: unknown): value is VectorHit {
 		isSafeIntegerAtLeast(lineEnd, lineStart) &&
 		isNonEmptyString(value.contentHash) &&
 		(value.chunkingVersion === "heading-v1" ||
-			value.chunkingVersion === "markdown-atomic-v2") &&
+			value.chunkingVersion === "docling-hybrid-v1") &&
 		isNonEmptyString(value.indexFingerprint) &&
 		typeof value.score === "number" &&
 		Number.isFinite(value.score)

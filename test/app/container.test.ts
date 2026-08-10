@@ -60,16 +60,29 @@ const REGISTRY_ERROR = {
 } as const;
 
 const EXPECTED_PROFILE = `{
-  "value": "eb6de14a4cf1d3f515624edfff69a49fff4574b2737b3a091d8670c11972397f",
+  "value": "606340c860d9b2f73a274d06eeeb911506bd2f60c448ff0eddaadfd9aed1c935",
   "provider": "openai",
   "model": "text-embedding-3-small",
   "dimensions": 1536,
   "normalization": "l2-v1",
   "metric": "cosine",
   "embeddingImplementation": "openai-v1",
-  "chunkingVersion": "markdown-atomic-v2",
-  "targetChunkCharacters": 1800,
-  "overlapCharacters": 0,
+  "chunkingVersion": "docling-hybrid-v1",
+  "workerProtocolVersion": "archivist-docling-v1",
+  "conversionVersion": "docling-markdown-v1",
+  "doclingVersion": "2.118.1",
+  "doclingCoreVersion": "2.91.0",
+  "tiktokenVersion": "0.12.0",
+  "semchunkVersion": "3.2.5",
+  "tokenizerEncoding": "cl100k_base",
+  "maxChunkTokens": 1024,
+  "mergePeers": true,
+  "repeatTableHeader": true,
+  "omitHeaderOnOverflow": false,
+  "alwaysEmitHeadings": false,
+  "overlapTokens": 0,
+  "contextualizationVersion": "docling-stock-contextualize-v1",
+  "canonicalStreamSeparator": "\\n\\n",
   "schemaVersion": 2
 }\n`;
 
@@ -376,7 +389,7 @@ it.each([
 		"unknown fields",
 		EXPECTED_PROFILE.replace("\n}", ',\n  "unknown": true\n}'),
 	],
-	["changed value", EXPECTED_PROFILE.replace("eb6de14a", "different")],
+	["changed value", EXPECTED_PROFILE.replace("606340c8", "different")],
 	[
 		"changed structure",
 		EXPECTED_PROFILE.replace('"dimensions": 1536', '"dimensions": 3072'),

@@ -486,9 +486,7 @@ export const IndexFingerprintSchema = Type.Union([
 	IndexFingerprintV2Schema,
 ]);
 export type IndexFingerprint = Static<typeof IndexFingerprintSchema>;
-export type ChunkingVersion =
-	| IndexFingerprint["chunkingVersion"]
-	| "markdown-atomic-v2";
+export type ChunkingVersion = IndexFingerprint["chunkingVersion"];
 
 export const StableErrorSchema = Type.Object(
 	{
