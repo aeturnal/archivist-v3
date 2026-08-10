@@ -1,0 +1,181 @@
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import type { ArchivistContainer } from "../../src/app/container.js";
+import { createLayer2Fingerprint } from "../../src/config/fingerprint.js";
+import { resolveHome } from "../../src/config/layout.js";
+import type { ImportReport } from "../../src/documents/import-service.js";
+import type {
+	ImportRequest,
+	ReadyDocumentVersion,
+} from "../../src/domain/contracts.js";
+import type { SciFactCorpusSource } from "../../src/evaluation/scifact-source.js";
+import {
+	assertDedicatedEvaluationHome,
+	matchSciFactCorpus,
+	setupSciFactCorpus,
+} from "../../src/evaluation/scifact-setup.js";
+import { temporaryDirectory, writeFixture } from "../helpers.js";
+
+function readyVersion(
+	versionId: string,
+	normalizedName: string,
+	contentHash: string,
+): ReadyDocumentVersion {
+	return {
+		documentId: `document-${versionId}`,
+		versionId,
+		mnemonic: `mnemonic-${versionId}`,
+		normalizedName,
+		displayName: normalizedName,
+		contentHash,
+		mediaType: "text/markdown",
+		expectedChunkCount: 1,
+		indexFingerprint: createLayer2Fingerprint().value,
+		state: "ready",
+		actualChunkCount: 1,
+	};
+}
+
+async function sourceFixture(): Promise<SciFactCorpusSource> {
+	const root = await temporaryDirectory("scifact-setup-");
+	const firstPath = await writeFixture(root, "corpus/1.md", "First fixture document.\n");
+	const secondPath = await writeFixture(root, "corpus/2.md", "Second fixture document.\n");
+	return {
+		root,
+		documents: [
+			{ sourceId: "1", normalizedName: "1.md", absolutePath: firstPath, contentHash: "hash-one" },
+			{ sourceId: "2", normalizedName: "2.md", absolutePath: secondPath, contentHash: "hash-two" },
+		],
+		batches: [[secondPath, firstPath]],
+		manifestSha256: "manifest-hash",
+	};
+}
+
+function fakeApp(
+	source: SciFactCorpusSource,
+	active: ReadyDocumentVersion[],
+	options: {
+		readonly fingerprint?: ReturnType<typeof createLayer2Fingerprint>;
+		readonly importOutcome?: "imported" | "replacement_confirmation_required";
+	} = {},
+) {
+	const importRequests: ImportRequest[] = [];
+	const byPath = new Map(source.documents.map((document) => [document.absolutePath, document]));
+	const app = {
+		registry: {
+			readFingerprint: async () => options.fingerprint ?? createLayer2Fingerprint(),
+			listManagedActiveVersions: async () => active,
+		},
+		imports: {
+			import: async (request: ImportRequest): Promise<ImportReport> => {
+				importRequests.push(request);
+				for (const path of request.paths) {
+					const document = byPath.get(path);
+					if (document === undefined) throw new Error(`Unexpected import path: ${path}`);
+					active.push(readyVersion(`version-${document.sourceId}`, document.normalizedName, document.contentHash));
+				}
+				if (options.importOutcome === "replacement_confirmation_required") {
+					return {
+						items: request.paths.map((path) => ({
+							normalizedName: byPath.get(path)?.normalizedName ?? "unknown.md",
+							mnemonic: "fixture-mnemonic",
+							outcome: "replacement_confirmation_required" as const,
+						})),
+					};
+				}
+				return {
+					items: request.paths.map((path) => ({
+						normalizedName: byPath.get(path)?.normalizedName ?? "unknown.md",
+						mnemonic: "fixture-mnemonic",
+						outcome: "imported" as const,
+					})),
+				};
+			},
+		},
+	};
+	return {
+		app: app as unknown as Pick<ArchivistContainer, "registry" | "imports">,
+		importRequests,
+	};
+}
+
+it("rejects the default and configured Archivist homes", async () => {
+	const dedicatedHome = await temporaryDirectory("scifact-evaluation-");
+
+	expect(() => assertDedicatedEvaluationHome(join(dedicatedHome, "evaluation"), {})).not.toThrow();
+	expect(() => assertDedicatedEvaluationHome(
+		join(dedicatedHome, "evaluation"),
+		{ ARCHIVIST_HOME: join(dedicatedHome, "archivist") },
+	)).not.toThrow();
+	expect(() => assertDedicatedEvaluationHome(resolveHome({}), {})).toThrow();
+	expect(() => assertDedicatedEvaluationHome(
+		resolveHome({ ARCHIVIST_HOME: join(dedicatedHome, "archivist") }),
+		{ ARCHIVIST_HOME: join(dedicatedHome, "archivist") },
+	)).toThrow();
+});
+
+it("matches ready versions by normalized name and content hash", async () => {
+	const source = await sourceFixture();
+	const active = [readyVersion("version-one", "1.md", "hash-one")];
+
+	expect(matchSciFactCorpus(source, active, false)).toEqual({
+		missingPaths: [source.documents[1]!.absolutePath],
+		sourceIdByVersionId: new Map([["version-one", "1"]]),
+	});
+	expect(() => matchSciFactCorpus(source, active, true)).toThrow();
+});
+
+it("previews without provider cost and then resumes only missing prepared paths", async () => {
+	const source = await sourceFixture();
+	const active = [readyVersion("version-one", "1.md", "hash-one")];
+	const { app, importRequests } = fakeApp(source, active);
+
+	const preview = await setupSciFactCorpus({ source, app, confirmProviderCost: false });
+	expect(preview).toEqual({ missingBefore: 1, activeAfter: 1 });
+	expect(importRequests).toEqual([]);
+
+	await expect(setupSciFactCorpus({ source, app, confirmProviderCost: true })).resolves.toEqual({
+		missingBefore: 1,
+		activeAfter: 2,
+	});
+	expect(importRequests).toEqual([{
+		paths: [source.documents[1]!.absolutePath],
+		confirmReplacement: false,
+		confirmBatch: true,
+	}]);
+
+	await expect(setupSciFactCorpus({ source, app, confirmProviderCost: true })).resolves.toEqual({
+		missingBefore: 0,
+		activeAfter: 2,
+	});
+	expect(importRequests).toHaveLength(1);
+});
+
+it("rejects an import outcome other than imported or skipped", async () => {
+	const source = await sourceFixture();
+	const { app } = fakeApp(source, [], { importOutcome: "replacement_confirmation_required" });
+
+	await expect(setupSciFactCorpus({ source, app, confirmProviderCost: true })).rejects.toThrow();
+});
+
+it("checks the current Layer 2 fingerprint before importing", async () => {
+	const source = await sourceFixture();
+	const { app, importRequests } = fakeApp(source, [], {
+		fingerprint: { ...createLayer2Fingerprint(), value: "wrong-fingerprint" },
+	});
+
+	await expect(setupSciFactCorpus({ source, app, confirmProviderCost: true })).rejects.toThrow();
+	expect(importRequests).toEqual([]);
+});
+
+it.each([
+	["conflicting normalized name", [readyVersion("version-one", "1.md", "wrong-hash")]],
+	["conflicting content hash", [readyVersion("version-one", "other.md", "hash-one")]],
+	["unrelated active document", [readyVersion("version-one", "other.md", "other-hash")]],
+] as const)("rejects a %s", async (_label, active) => {
+	const source = await sourceFixture();
+	const { app, importRequests } = fakeApp(source, [...active]);
+
+	await expect(setupSciFactCorpus({ source, app, confirmProviderCost: false })).rejects.toThrow();
+	expect(importRequests).toEqual([]);
+});
