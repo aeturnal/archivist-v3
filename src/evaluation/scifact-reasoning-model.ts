@@ -7,6 +7,7 @@ import {
 	type AgentSessionEvent,
 	type ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { ArchivistRuntime } from "../pi/runtime.js";
 import {
@@ -55,11 +56,11 @@ const citation = Type.Object({
 	quote: Type.String({ minLength: 1 }),
 }, { additionalProperties: false });
 const explanation = Type.String({ minLength: 1, maxLength: 2_000 });
-const submissionParameters = Type.Union([
-	Type.Object({ judgment: Type.Literal("SUPPORT"), citations: Type.Array(citation, { minItems: 1, maxItems: 10 }), explanation }, { additionalProperties: false }),
-	Type.Object({ judgment: Type.Literal("CONTRADICT"), citations: Type.Array(citation, { minItems: 1, maxItems: 10 }), explanation }, { additionalProperties: false }),
-	Type.Object({ judgment: Type.Literal("NOT_ENOUGH_EVIDENCE"), citations: Type.Array(citation, { maxItems: 0 }), explanation }, { additionalProperties: false }),
-]);
+const submissionParameters = Type.Object({
+	judgment: StringEnum(["SUPPORT", "CONTRADICT", "NOT_ENOUGH_EVIDENCE"] as const),
+	citations: Type.Array(citation, { maxItems: 10 }),
+	explanation,
+}, { additionalProperties: false });
 
 function resourceLoader(): ResourceLoader {
 	return {
@@ -129,7 +130,7 @@ export function createSciFactJudge(input: {
 	if (model === undefined) throw new Error("SciFact judgment requires a selected model.");
 	const identity = { provider: model.provider, model: model.id, thinkingLevel: input.runtime.session.thinkingLevel };
 	const createSession = input.createSession ?? createAgentSession;
-	const now = input.now ?? Date.now;
+	const now = input.now ?? (() => performance.now());
 	return {
 		identity,
 		async judge(claim, passages) {

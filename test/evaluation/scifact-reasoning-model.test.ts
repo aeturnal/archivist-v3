@@ -96,6 +96,23 @@ it("runs one fully isolated terminating judgment session and captures one public
 	expect(fake.dispose).toHaveBeenCalledOnce();
 });
 
+it("uses a Google-compatible judgment enum while retaining decision-specific validation", async () => {
+	const malformed = { judgment: "NOT_ENOUGH_EVIDENCE", citations: submission.citations, explanation: submission.explanation };
+	const fake = createSession(async (options) => { await submit(options, malformed); });
+	const result = await createSciFactJudge({ runtime: runtime(), cwd: "/work", agentDir: "/agent", now: () => 1, createSession: fake.factory }).judge(claim, passages);
+	const tool = fake.captured[0]!.customTools?.[0]!;
+
+	expect(JSON.stringify(tool.parameters)).not.toContain("\"anyOf\"");
+	expect(tool.parameters).toMatchObject({
+		type: "object",
+		additionalProperties: false,
+		required: ["judgment", "citations", "explanation"],
+		properties: { judgment: { type: "string", enum: ["SUPPORT", "CONTRADICT", "NOT_ENOUGH_EVIDENCE"] } },
+	});
+	expect(await submit(fake.captured[0]!, malformed)).toMatchObject({ terminate: true });
+	expect(result).toEqual({ outcome: "invalid_model_output", reason: "malformed_submission", latencyMs: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 } });
+});
+
 it.each([
 	["missing", async (_options: CreateAgentSessionOptions) => {}, "missing_submission"],
 	["repeated", async (options: CreateAgentSessionOptions) => { await submit(options, submission); await submit(options, submission); }, "repeated_submission"],

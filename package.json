@@ -39,6 +39,7 @@
     "check": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
+    "@earendil-works/pi-ai": "0.84.1",
     "@earendil-works/pi-coding-agent": "0.84.1",
     "@iarna/toml": "2.2.5",
     "@lancedb/lancedb": "0.33.0",
