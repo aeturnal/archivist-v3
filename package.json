@@ -26,6 +26,7 @@
     "test": "vitest --run",
     "e2e": "vitest --run test/e2e/secure-vertical-slice.test.ts",
     "analyze:scifact-chunks": "tsx scripts/analyze-scifact-chunks.ts",
+    "eval:scifact:setup": "tsx scripts/setup-scifact-eval.ts",
     "docling:sync": "uv sync --project python/docling-worker --locked",
     "test:docling-environment": "uv run --project python/docling-worker --locked python -m unittest discover -s python/docling-worker -p 'test_environment.py' -v",
     "test:docling": "uv run --project python/docling-worker --locked python -m unittest discover -s python/docling-worker -p 'test_*.py' -v",
