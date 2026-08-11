@@ -215,8 +215,8 @@ it("rejects reentrant and post-publication mutations before disk changes", async
 	await store.saveResult(invalid);
 	let release: (() => void) | undefined;
 	const pending = new Promise<void>((resolve) => { release = resolve; });
-	fs.writeFile.mockImplementationOnce(async (...arguments_) => {
-		await fs.realWriteFile!(...arguments_);
+	fs.writeFile.mockImplementationOnce(async (file, contents) => {
+		await fs.realWriteFile!(file, contents);
 		await pending;
 	});
 	const publishing = store.publish({ totals: { claims: 1 } });
