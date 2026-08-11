@@ -11,6 +11,8 @@
   },
   "files": [
     "dist",
+    "!dist/evaluation/scifact-reasoning*.js",
+    "!dist/evaluation/scifact-retrieval-run.js",
     "resources",
     "README.md",
     "docs/layer-1.md",

@@ -302,5 +302,8 @@ it("packs only the release runtime allowlist without creating a tarball", async 
 	for (const privatePiState of ["auth.json", "settings.json", "models.json"]) {
 		expect(paths).not.toContain(`dist/pi/${privatePiState}`);
 	}
+	for (const path of paths) {
+		expect(path).not.toMatch(/^dist\/evaluation\/scifact-(?:reasoning[^/]*|retrieval-run)\.js$/);
+	}
 	await expectMissing(tarball);
 });
