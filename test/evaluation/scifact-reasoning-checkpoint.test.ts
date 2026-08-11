@@ -99,6 +99,24 @@ it("creates a versioned checkpoint only for a confirmed run and resumes its save
 	expect(resumed.resultRowsByClaimId).toEqual(new Map([["10", submitted]]));
 });
 
+it("keeps validated score values after callers mutate a saved result", async () => {
+	const root = await temporaryDirectory("scifact-checkpoint-");
+	const output = join(root, "output");
+	const score = { ...submitted.score };
+	const store = await openSciFactReasoningCheckpoint({ outputDirectory: output, identity, create: true });
+	await store.saveResult({ ...submitted, score });
+	Object.keys(score).forEach((key) => { score[key as keyof typeof score] = false; });
+
+	const expectedScore = {
+		decisionCorrect: true, citationShapeValid: true, citationsValid: true,
+		citesOfficialEvidence: true, citesCompleteRationale: true, jointCorrect: true,
+	};
+	expect(store.resultRowsByClaimId.get("10")).toMatchObject({ score: expectedScore });
+	expect(await checkpoint(output)).toMatchObject({ resultRows: [{ score: expectedScore }] });
+	await store.publish({ totals: { claims: 1 } });
+	expect(JSON.parse(await readFile(join(output, "run.jsonl"), "utf8"))).toMatchObject({ score: expectedScore });
+});
+
 it("recovers owned interrupted checkpoint and publication files without touching them in preview", async () => {
 	const root = await temporaryDirectory("scifact-checkpoint-");
 	const output = join(root, "output");

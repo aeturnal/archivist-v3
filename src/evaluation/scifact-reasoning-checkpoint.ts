@@ -147,7 +147,14 @@ function citations(value: unknown): readonly SciFactJudgmentCitation[] {
 function score(value: unknown): SciFactJudgmentScore {
 	const row = exactObject(value, ["decisionCorrect", "citationShapeValid", "citationsValid", "citesOfficialEvidence", "citesCompleteRationale", "jointCorrect"], "score");
 	if (!Object.values(row).every((value) => typeof value === "boolean")) throw new Error("Invalid SciFact checkpoint score.");
-	return row as unknown as SciFactJudgmentScore;
+	return {
+		decisionCorrect: row.decisionCorrect as boolean,
+		citationShapeValid: row.citationShapeValid as boolean,
+		citationsValid: row.citationsValid as boolean,
+		citesOfficialEvidence: row.citesOfficialEvidence as boolean,
+		citesCompleteRationale: row.citesCompleteRationale as boolean,
+		jointCorrect: row.jointCorrect as boolean,
+	};
 }
 
 function usage(value: unknown): SciFactModelUsage {
