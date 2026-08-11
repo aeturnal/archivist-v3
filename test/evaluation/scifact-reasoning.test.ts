@@ -160,13 +160,14 @@ it("runs numeric claims sequentially, checkpoints no-evidence retrieval, and pub
 
 it("counts false SUPPORT and CONTRADICT assertions on no-evidence claims and nulls zero-denominator rates", async () => {
 	const data = await fixture();
-	data.reasoning.claims = data.reasoning.claims.filter((claim) => claim.claimId !== "3");
-	data.split.queries = data.split.queries.filter((query) => query.queryId !== "3");
-	data.retrieval.rowsByClaimId.delete("3");
+	const reasoning = { ...data.reasoning, claims: data.reasoning.claims.filter((claim) => claim.claimId !== "3") };
+	const split = { ...data.split, queries: data.split.queries.filter((query) => query.queryId !== "3") };
+	const retrieval = { ...data.retrieval, rowsByClaimId: new Map(data.retrieval.rowsByClaimId) };
+	retrieval.rowsByClaimId.delete("3");
 	const { app } = fakeApp(data.active);
 	const falseSupport = { ...support, submission: { ...support.submission, judgment: "SUPPORT" as const } };
 	const falseContradict = { ...support, submission: { ...support.submission, judgment: "CONTRADICT" as const } };
-	await runSciFactReasoning(input(data, app, judge([falseSupport, falseContradict], []), passageLoader([])));
+	await runSciFactReasoning({ ...input(data, app, judge([falseSupport, falseContradict], []), passageLoader([])), reasoning, split, retrieval });
 	const metrics = JSON.parse(await readFile(join(data.outputDirectory, "metrics.json"), "utf8"));
 	expect(metrics.counts.falseAssertions).toBe(2);
 	expect(metrics.rates).toMatchObject({ threeWayAccuracy: 0, evidenceAccuracy: null, correctAbstention: 0, falseAssertion: 1, validCitations: null, evidencePaperCitations: null, completeRationaleCitations: null, jointAccuracy: null });
@@ -278,9 +279,9 @@ it("rejects a checkpoint save failure without changing the last valid checkpoint
 		if (claim.claimId === "1") lastValid = await readFile(join(data.outputDirectory, "checkpoint.json"));
 		return abstain;
 	} };
-	filesystem.writeFile.mockImplementation(async (...arguments_) => {
-		if (String(arguments_[0]).endsWith("checkpoint.json.tmp") && ++checkpointWrites === 3) throw new Error("checkpoint save failed");
-		return filesystem.realWriteFile!(...arguments_);
+	filesystem.writeFile.mockImplementation(async (file, contents) => {
+		if (String(file).endsWith("checkpoint.json.tmp") && ++checkpointWrites === 3) throw new Error("checkpoint save failed");
+		return filesystem.realWriteFile!(file, contents);
 	});
 	try {
 		await expect(runSciFactReasoning(input(data, app, fakeJudge, passageLoader([])))).rejects.toThrow("checkpoint save failed");
