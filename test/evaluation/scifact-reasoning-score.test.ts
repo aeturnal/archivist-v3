@@ -61,6 +61,20 @@ it.each([
 		},
 	},
 	{
+		name: "credits official evidence and rationale despite an incorrect judgment",
+		claim: supportClaim,
+		passages: supportPassages,
+		submission: {
+			judgment: "CONTRADICT",
+			citations: [{ documentId: "10", chunkId: "official", quote: "First supporting sentence." }],
+			explanation: "The cited evidence is misclassified.",
+		},
+		want: {
+			decisionCorrect: false, citationShapeValid: true, citationsValid: true,
+			citesOfficialEvidence: true, citesCompleteRationale: true, jointCorrect: false,
+		},
+	},
+	{
 		name: "does not count a distractor as official evidence",
 		claim: supportClaim,
 		passages: supportPassages,

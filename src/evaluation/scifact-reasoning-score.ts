@@ -52,7 +52,7 @@ export function scoreSciFactJudgment(input: {
 		return passage !== undefined && passage.text.includes(citation.quote);
 	}) : [];
 	const citationsValid = citationShapeValid && validCitations.length === submission.citations.length;
-	const officialEvidence = claim.evidence.filter((evidence) => evidence.label === submission.judgment);
+	const officialEvidence = claim.evidence;
 	const citesOfficialEvidence = validCitations.some((citation) =>
 		officialEvidence.some((evidence) => evidence.documentId === citation.documentId),
 	);
