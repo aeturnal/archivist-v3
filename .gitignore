@@ -3,5 +3,6 @@
 node_modules/
 dist/
 python/docling-worker/.venv/
+python/scifact-eval/.venv/
 python/docling-worker/__pycache__/
 .superpowers/
