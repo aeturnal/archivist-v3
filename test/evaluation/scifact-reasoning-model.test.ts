@@ -103,12 +103,14 @@ it("keeps the Google-compatible schema independent of pi-ai", async () => {
 		readFile(new URL("../../package.json", import.meta.url), "utf8"),
 		readFile(new URL("../../package-lock.json", import.meta.url), "utf8"),
 	]);
-	const manifest = JSON.parse(manifestText) as { dependencies: Record<string, string> };
-	const lock = JSON.parse(lockText) as { packages: Record<string, { dependencies?: Record<string, string> }> };
+	const manifest = JSON.parse(manifestText) as Record<string, Record<string, string> | undefined>;
+	const lock = JSON.parse(lockText) as { packages: Record<string, Record<string, Record<string, string> | undefined>> };
 
 	expect(source).not.toMatch(/from ["']@earendil-works\/pi-ai["']/u);
-	expect(manifest.dependencies["@earendil-works/pi-ai"]).toBeUndefined();
-	expect(lock.packages[""]?.dependencies?.["@earendil-works/pi-ai"]).toBeUndefined();
+	for (const key of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const) {
+		expect(manifest[key]?.["@earendil-works/pi-ai"]).toBeUndefined();
+		expect(lock.packages[""]?.[key]?.["@earendil-works/pi-ai"]).toBeUndefined();
+	}
 });
 
 it("uses a Google-compatible judgment enum while retaining decision-specific validation", async () => {
