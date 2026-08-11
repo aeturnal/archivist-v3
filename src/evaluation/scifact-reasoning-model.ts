@@ -59,10 +59,7 @@ const submissionParameters = Type.Union([
 	Type.Object({ judgment: Type.Literal("SUPPORT"), citations: Type.Array(citation, { minItems: 1, maxItems: 10 }), explanation }, { additionalProperties: false }),
 	Type.Object({ judgment: Type.Literal("CONTRADICT"), citations: Type.Array(citation, { minItems: 1, maxItems: 10 }), explanation }, { additionalProperties: false }),
 	Type.Object({ judgment: Type.Literal("NOT_ENOUGH_EVIDENCE"), citations: Type.Array(citation, { maxItems: 0 }), explanation }, { additionalProperties: false }),
-	Type.Object({ invalid: Type.Literal(true) }, { additionalProperties: false }),
 ]);
-
-type ToolParameters = SciFactJudgmentSubmission | { readonly invalid: true };
 
 function resourceLoader(): ResourceLoader {
 	return {
@@ -139,15 +136,20 @@ export function createSciFactJudge(input: {
 			let submission: SciFactJudgmentSubmission | undefined;
 			let malformed = false;
 			let repeated = false;
+			let sessionError: Error | undefined;
 			let usage: SciFactModelUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 			const judgmentTool = defineTool({
 				name: "submit_scifact_judgment",
 				label: "Submit SciFact judgment",
 				description: "Submit the single final SciFact judgment.",
 				parameters: submissionParameters,
-				prepareArguments: (arguments_: unknown) => validSubmission(arguments_) ? arguments_ as never : { invalid: true } as const,
+				prepareArguments: (arguments_: unknown) => {
+					if (validSubmission(arguments_)) return arguments_ as never;
+					malformed = true;
+					return { judgment: "NOT_ENOUGH_EVIDENCE", citations: [], explanation: "Invalid submission." } as never;
+				},
 				async execute(_id, arguments_) {
-					if (!validSubmission(arguments_) || arguments_.citations.some((item) => {
+					if (malformed || !validSubmission(arguments_) || arguments_.citations.some((item) => {
 						const passage = passages.find((candidate) => candidate.documentId === item.documentId && candidate.bestChunkId === item.chunkId);
 						return passage === undefined || item.quote.length > passage.text.length;
 					})) malformed = true;
@@ -170,8 +172,17 @@ export function createSciFactJudge(input: {
 				settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
 			});
 			try {
-				session.subscribe((event) => { usage = addUsage(usage, event); });
+				session.subscribe((event) => {
+					usage = addUsage(usage, event);
+					if (event.type === "agent_end") for (const message of event.messages) {
+						if (message.role === "assistant" && message.stopReason === "error") {
+							sessionError = new Error(message.errorMessage ?? "SciFact model provider failed.");
+							break;
+						}
+					}
+				});
 				await session.prompt(formatSciFactReasoningPrompt(claim, passages));
+				if (sessionError !== undefined) throw sessionError;
 				const latencyMs = measurement(now() - started);
 				if (malformed) return { outcome: "invalid_model_output", reason: "malformed_submission", latencyMs, usage };
 				if (repeated) return { outcome: "invalid_model_output", reason: "repeated_submission", latencyMs, usage };

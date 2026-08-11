@@ -90,7 +90,7 @@ it("runs one fully isolated terminating judgment session and captures one public
 	expect(modelPrompt).not.toContain("0.9");
 	expect(modelPrompt).not.toContain("expectedJudgment");
 	expect(Value.Check(tool.parameters, submission)).toBe(true);
-	for (const invalid of [{ ...submission, judgment: "OTHER" }, { ...submission, citations: Array.from({ length: 11 }, () => submission.citations[0]!) }, { ...submission, citations: [{ ...submission.citations[0]!, quote: "" }] }, { ...submission, explanation: "" }, { ...submission, explanation: "x".repeat(2001) }, { ...submission, extra: true }]) expect(Value.Check(tool.parameters, invalid)).toBe(false);
+	for (const invalid of [{ ...submission, judgment: "OTHER" }, { ...submission, citations: Array.from({ length: 11 }, () => submission.citations[0]!) }, { ...submission, citations: [{ ...submission.citations[0]!, quote: "" }] }, { ...submission, explanation: "" }, { ...submission, explanation: "x".repeat(2001) }, { ...submission, extra: true }, { invalid: true }]) expect(Value.Check(tool.parameters, invalid)).toBe(false);
 	expect(await submit(options, submission)).toMatchObject({ terminate: true });
 	expect(result).toEqual({ outcome: "submitted", submission, latencyMs: 25, usage: { input: 12, output: 14, cacheRead: 18, cacheWrite: 20, reasoning: 25, cost: 1.5 } });
 	expect(fake.dispose).toHaveBeenCalledOnce();
@@ -108,7 +108,13 @@ it.each([
 	expect(fake.dispose).toHaveBeenCalledOnce();
 });
 
-it("throws provider failures and rejects non-finite measurement data", async () => {
+it("throws an emitted provider error after the prompt settles", async () => {
+	const failed = createSession(async (_options, emit) => emit({ type: "agent_end", willRetry: false, messages: [{ role: "assistant", content: [], api: "test", provider: "test", model: "test", usage, stopReason: "error", errorMessage: "provider failed", timestamp: 1 }] }));
+	await expect(createSciFactJudge({ runtime: runtime(), cwd: "/work", agentDir: "/agent", createSession: failed.factory }).judge(claim, passages)).rejects.toThrow("provider failed");
+	expect(failed.dispose).toHaveBeenCalledOnce();
+});
+
+it("throws provider rejections and rejects non-finite measurement data", async () => {
 	const failure = new Error("provider failed");
 	const rejected = createSession(async () => { throw failure; });
 	await expect(createSciFactJudge({ runtime: runtime(), cwd: "/work", agentDir: "/agent", createSession: rejected.factory }).judge(claim, passages)).rejects.toBe(failure);
