@@ -1,6 +1,18 @@
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+
+const filesystem = vi.hoisted(() => ({
+	writeFile: vi.fn(),
+	realWriteFile: undefined as undefined | typeof import("node:fs/promises").writeFile,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	filesystem.realWriteFile = actual.writeFile;
+	filesystem.writeFile.mockImplementation(actual.writeFile);
+	return { ...actual, writeFile: filesystem.writeFile };
+});
 import type { ArchivistContainer } from "../../src/app/container.js";
 import { createLayer2Fingerprint } from "../../src/config/fingerprint.js";
 import type { ChunkId, DocumentId, ReadyDocumentVersion, VectorHit, VersionId } from "../../src/domain/contracts.js";
@@ -254,6 +266,28 @@ it("stops dense, passage, and invalid-latency failures with a readable checkpoin
 		const checkpoint = JSON.parse(await readFile(join(data.outputDirectory, "checkpoint.json"), "utf8"));
 		expect(checkpoint.noEvidenceRetrievalRows).toHaveLength(configured.rows);
 		expect(checkpoint.resultRows).toEqual([]);
+	}
+});
+
+it("rejects a checkpoint save failure without changing the last valid checkpoint", async () => {
+	const data = await fixture();
+	const { app } = fakeApp(data.active);
+	let checkpointWrites = 0;
+	let lastValid: Buffer | undefined;
+	const fakeJudge: SciFactJudge = { identity: model, async judge(claim) {
+		if (claim.claimId === "1") lastValid = await readFile(join(data.outputDirectory, "checkpoint.json"));
+		return abstain;
+	} };
+	filesystem.writeFile.mockImplementation(async (...arguments_) => {
+		if (String(arguments_[0]).endsWith("checkpoint.json.tmp") && ++checkpointWrites === 3) throw new Error("checkpoint save failed");
+		return filesystem.realWriteFile!(...arguments_);
+	});
+	try {
+		await expect(runSciFactReasoning(input(data, app, fakeJudge, passageLoader([])))).rejects.toThrow("checkpoint save failed");
+		expect(await readFile(join(data.outputDirectory, "checkpoint.json"))).toEqual(lastValid);
+		await expect(runSciFactReasoning({ ...input(data, app, judge([support], []), passageLoader([])), confirmProviderCost: false })).resolves.toMatchObject({ completed: 0 });
+	} finally {
+		filesystem.writeFile.mockImplementation(filesystem.realWriteFile!);
 	}
 });
 
