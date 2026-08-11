@@ -7,7 +7,6 @@ import {
 	type AgentSessionEvent,
 	type ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
-import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { ArchivistRuntime } from "../pi/runtime.js";
 import {
@@ -57,7 +56,7 @@ const citation = Type.Object({
 }, { additionalProperties: false });
 const explanation = Type.String({ minLength: 1, maxLength: 2_000 });
 const submissionParameters = Type.Object({
-	judgment: StringEnum(["SUPPORT", "CONTRADICT", "NOT_ENOUGH_EVIDENCE"] as const),
+	judgment: Type.Unsafe({ type: "string", enum: ["SUPPORT", "CONTRADICT", "NOT_ENOUGH_EVIDENCE"] }),
 	citations: Type.Array(citation, { maxItems: 10 }),
 	explanation,
 }, { additionalProperties: false });

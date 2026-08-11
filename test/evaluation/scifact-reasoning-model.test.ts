@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { Value } from "typebox/value";
 import type { AgentSession, AgentSessionEvent, CreateAgentSessionOptions } from "@earendil-works/pi-coding-agent";
@@ -94,6 +95,12 @@ it("runs one fully isolated terminating judgment session and captures one public
 	expect(await submit(options, submission)).toMatchObject({ terminate: true });
 	expect(result).toEqual({ outcome: "submitted", submission, latencyMs: 25, usage: { input: 12, output: 14, cacheRead: 18, cacheWrite: 20, reasoning: 25, cost: 1.5 } });
 	expect(fake.dispose).toHaveBeenCalledOnce();
+});
+
+it("keeps the Google-compatible schema independent of pi-ai", async () => {
+	const source = await readFile(new URL("../../src/evaluation/scifact-reasoning-model.ts", import.meta.url), "utf8");
+
+	expect(source).not.toMatch(/from ["']@earendil-works\/pi-ai["']/u);
 });
 
 it("uses a Google-compatible judgment enum while retaining decision-specific validation", async () => {
