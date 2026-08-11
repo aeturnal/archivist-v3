@@ -8,6 +8,10 @@ const metricKeys = [
 	"ndcgAt10",
 ] as const;
 
+function absorbLateError(): void {
+	// Node throws an unhandled `error` event. A settled child can still emit one.
+}
+
 export interface SciFactMetrics {
 	readonly recallAt1: number;
 	readonly recallAt5: number;
@@ -111,6 +115,10 @@ function defaultSciFactMetricsProcess(request: string): Promise<string> {
 			child.stdin.off("error", onStdinError);
 			child.off("error", onChildError);
 			child.off("close", onChildClose);
+			// `settle` runs once, leaving one sink per emitter without accumulating listeners.
+			child.stdout.on("error", absorbLateError);
+			child.stdin.on("error", absorbLateError);
+			child.on("error", absorbLateError);
 		};
 		const settle = (outcome: () => void): void => {
 			if (settled) return;

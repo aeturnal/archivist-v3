@@ -121,11 +121,8 @@ it("runs the locked SciFact metrics command once and captures its stdout", async
 	expect(child.requests).toEqual([JSON.stringify(input)]);
 });
 
-it("cleans up listeners and keeps the first terminal result during a terminal-event race", async () => {
+it("absorbs late errors and keeps the first terminal result during a terminal-event race", async () => {
 	const child = new FakeChild(JSON.stringify(expected), 0, false);
-	child.on("error", () => undefined);
-	child.stdout.on("error", () => undefined);
-	child.stdin.on("error", () => undefined);
 	spawn.mockReturnValueOnce(child.asChildProcess());
 
 	const metrics = calculateSciFactMetrics(input);
