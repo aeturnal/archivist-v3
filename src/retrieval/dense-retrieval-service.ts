@@ -6,7 +6,7 @@ import type {
 	VectorIndex,
 } from "../domain/contracts.js";
 
-const MAX_SEARCH_LIMIT = 0xffff_ffff;
+const MAX_SEARCH_LIMIT = 0x7fff_ffff;
 
 function assertSearchInput(text: unknown, limit: unknown): asserts text is string {
 	if (

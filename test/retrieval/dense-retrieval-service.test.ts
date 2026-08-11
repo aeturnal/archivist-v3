@@ -10,6 +10,7 @@ import type {
 import { DenseRetrievalService } from "../../src/retrieval/dense-retrieval-service.js";
 
 const fingerprint = createLayer2Fingerprint();
+const MAX_INDEX_SEARCH_LIMIT = 2_147_483_647;
 
 function queryVector(): Float32Array {
 	return Float32Array.from({ length: 1_536 }, () => 1);
@@ -116,9 +117,26 @@ it("preflights one validated query vector and returns raw index hits unchanged",
 	expect(service.fingerprint).toBe(fingerprint);
 });
 
+it("passes the exact index search limit downstream", async () => {
+	const searchLimits: number[] = [];
+	const { service } = serviceWith({
+		index: {
+			async search(_vector, limit) {
+				searchLimits.push(limit);
+				return [];
+			},
+		},
+	});
+
+	await expect(service.search("exact claim text", MAX_INDEX_SEARCH_LIMIT)).resolves.toEqual([]);
+
+	expect(searchLimits).toEqual([MAX_INDEX_SEARCH_LIMIT]);
+});
+
 it.each([
 	["empty text", "", 100],
 	["a non-safe limit", "exact claim text", 1.5],
+	["a limit above the index maximum", "exact claim text", MAX_INDEX_SEARCH_LIMIT + 1],
 ] as const)("rejects %s before index search", async (_name, text, limit) => {
 	let embeddingsCalled = false;
 	let indexSearches = 0;
