@@ -1,4 +1,4 @@
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { ArchivistContainer } from "../../src/app/container.js";
@@ -33,7 +33,7 @@ function hit(sourceId: string, score: number): VectorHit {
 	};
 }
 
-async function fixture(): Promise<{
+async function fixture(documentCount = 10): Promise<{
 	readonly corpus: SciFactCorpusSource;
 	readonly split: SciFactSplitSource;
 	readonly reasoning: SciFactReasoningSource;
@@ -42,10 +42,10 @@ async function fixture(): Promise<{
 	readonly outputDirectory: string;
 }> {
 	const root = await temporaryDirectory("scifact-reasoning-");
-	const documents = Array.from({ length: 10 }, (_, index) => ({
+	const documents = Array.from({ length: documentCount }, (_, index) => ({
 		sourceId: String(index + 1), normalizedName: `${index + 1}.md`, absolutePath: join(root, `${index + 1}.md`), contentHash: `hash-${index + 1}`,
 	}));
-	const ranked = documents.map((document, index) => ({ documentId: document.sourceId, rank: index + 1, score: 10 - index, bestChunkId: `chunk-${document.sourceId}` }));
+	const ranked = documents.slice(0, 10).map((document, index) => ({ documentId: document.sourceId, rank: index + 1, score: 10 - index, bestChunkId: `chunk-${document.sourceId}` }));
 	const queries = ["20", "3", "1"].map((queryId) => ({ queryId, text: `private claim ${queryId}`, relevantDocumentIds: queryId === "3" ? ["1"] : [] }));
 	return {
 		corpus: { root, documents, batches: [documents.map((document) => document.absolutePath)], manifestSha256: "manifest" },
@@ -138,7 +138,7 @@ it("runs numeric claims sequentially, checkpoints no-evidence retrieval, and pub
 	expect(rows.map((row) => row.claimId)).toEqual(["1", "3", "20"]);
 	expect(rows[1].score).toMatchObject({ decisionCorrect: true, jointCorrect: true });
 	const metrics = JSON.parse(await readFile(join(data.outputDirectory, "metrics.json"), "utf8"));
-	expect(metrics).toMatchObject({ split: "smoke", sourceDigests: { verificationSha256: "verification" }, retrievalDigests: { runSha256: "run", metricsSha256: "metrics" }, conversationalModel: model, promptVersion: "scifact-reasoning-v1", versions: { archivist: "9.8.7" }, counts: { total: 3, evidence: 1, noEvidence: 2, submitted: 3, invalidModelOutput: 0, falseAssertions: 0 }, labels: { expected: { SUPPORT: 1, CONTRADICT: 0, NOT_ENOUGH_EVIDENCE: 2 }, submitted: { SUPPORT: 1, CONTRADICT: 0, NOT_ENOUGH_EVIDENCE: 2 } }, rates: { threeWayAccuracy: 1, evidenceAccuracy: 1, correctAbstention: 1, falseAssertion: 0, validCitations: 1, evidencePaperCitations: 1, completeRationaleCitations: 1, jointAccuracy: 1 }, usage: { input: 5, output: 8, cacheRead: 11, cacheWrite: 14, reasoning: 12, cost: 2.5 } });
+	expect(metrics).toMatchObject({ split: "smoke", sourceDigests: { manifestSha256: "manifest", queriesSha256: "queries", qrelsSha256: "qrels", verificationSha256: "verification" }, retrievalDigests: { runSha256: "run", metricsSha256: "metrics" }, indexFingerprint: fingerprint.value, embedding: { provider: "fake", model: "dense" }, conversationalModel: model, promptVersion: "scifact-reasoning-v1", versions: { archivist: "9.8.7" }, counts: { total: 3, evidence: 1, noEvidence: 2, submitted: 3, invalidModelOutput: 0, falseAssertions: 0 }, labels: { expected: { SUPPORT: 1, CONTRADICT: 0, NOT_ENOUGH_EVIDENCE: 2 }, submitted: { SUPPORT: 1, CONTRADICT: 0, NOT_ENOUGH_EVIDENCE: 2 } }, rates: { threeWayAccuracy: 1, evidenceAccuracy: 1, correctAbstention: 1, falseAssertion: 0, validCitations: 1, evidencePaperCitations: 1, completeRationaleCitations: 1, jointAccuracy: 1 }, latencyMs: { p50: 2, p95: 4, max: 4 }, usage: { input: 5, output: 8, cacheRead: 11, cacheWrite: 14, reasoning: 12, cost: 2.5 } });
 	expect(await readdir(data.outputDirectory)).toEqual(["metrics.json", "run.jsonl"]);
 	for (const privateValue of ["private claim", "private passage", "private-lance-directory", "private-credential"]) {
 		expect(JSON.stringify(rows)).not.toContain(privateValue);
@@ -158,6 +158,103 @@ it("counts false SUPPORT and CONTRADICT assertions on no-evidence claims and nul
 	const metrics = JSON.parse(await readFile(join(data.outputDirectory, "metrics.json"), "utf8"));
 	expect(metrics.counts.falseAssertions).toBe(2);
 	expect(metrics.rates).toMatchObject({ threeWayAccuracy: 0, evidenceAccuracy: null, correctAbstention: 0, falseAssertion: 1, validCitations: null, evidencePaperCitations: null, completeRationaleCitations: null, jointAccuracy: null });
+});
+
+it("rejects stale checkpoint provenance before provider work in preview and confirmed modes", async () => {
+	const data = await fixture();
+	const first = fakeApp(data.active);
+	const failingJudge: SciFactJudge = { identity: model, async judge(claim) { if (claim.claimId === "3") throw new Error("stop"); return abstain; } };
+	await expect(runSciFactReasoning(input(data, first.app, failingJudge, passageLoader([])))).rejects.toThrow("stop");
+	const checkpointPath = join(data.outputDirectory, "checkpoint.json");
+	const checkpoint = JSON.parse(await readFile(checkpointPath, "utf8"));
+	checkpoint.noEvidenceRetrievalRows[0].documents[0].documentId = "999";
+	await writeFile(checkpointPath, JSON.stringify(checkpoint));
+	for (const confirmProviderCost of [false, true]) {
+		const resumed = fakeApp(data.active);
+		const calls: string[] = [];
+		await expect(runSciFactReasoning({ ...input(data, resumed.app, judge([support], calls), passageLoader([])), confirmProviderCost })).rejects.toThrow("Invalid SciFact reasoning checkpoint claim");
+		expect(resumed.searchCalls).toEqual([]);
+		expect(calls).toEqual([]);
+	}
+	checkpoint.noEvidenceRetrievalRows[0].documents[0].documentId = "1";
+	checkpoint.resultRows[0].documents[0].bestChunkId = "stale-chunk";
+	await writeFile(checkpointPath, JSON.stringify(checkpoint));
+	const resumed = fakeApp(data.active);
+	await expect(runSciFactReasoning({ ...input(data, resumed.app, judge([support], []), passageLoader([])), confirmProviderCost: false })).rejects.toThrow("Invalid SciFact reasoning checkpoint claim");
+	expect(resumed.searchCalls).toEqual([]);
+});
+
+it("passes only claim ID and text to the judge", async () => {
+	const data = await fixture();
+	const { app } = fakeApp(data.active);
+	const captured: unknown[] = [];
+	const fakeJudge: SciFactJudge = { identity: model, async judge(claim) { captured.push(claim); return abstain; } };
+	await runSciFactReasoning(input(data, app, fakeJudge, passageLoader([])));
+	expect(captured).toEqual([{ claimId: "1", text: "private claim 1" }, { claimId: "3", text: "private claim 3" }, { claimId: "20", text: "private claim 20" }]);
+});
+
+it("checkpoints no-evidence top-ten retrieval before invoking its judge", async () => {
+	const data = await fixture(11);
+	const hits = [hit("11", 99), ...Array.from({ length: 10 }, (_, index) => hit(String(index + 1), 10 - index))];
+	const { app } = fakeApp(data.active, hits);
+	const fakeJudge: SciFactJudge = { identity: model, async judge(claim) {
+		if (claim.claimId === "1") {
+			const checkpoint = JSON.parse(await readFile(join(data.outputDirectory, "checkpoint.json"), "utf8"));
+			expect(checkpoint.noEvidenceRetrievalRows[0].documents).toHaveLength(10);
+			expect(checkpoint.noEvidenceRetrievalRows[0].documents[0]).toMatchObject({ documentId: "11", rank: 1, score: 99 });
+		}
+		return abstain;
+	} };
+	await runSciFactReasoning(input(data, app, fakeJudge, passageLoader([])));
+});
+
+it("executes judges one at a time in numeric claim order", async () => {
+	const data = await fixture();
+	const { app } = fakeApp(data.active);
+	const calls: string[] = [];
+	let active = 0;
+	let maximum = 0;
+	const fakeJudge: SciFactJudge = { identity: model, async judge(claim) {
+		calls.push(claim.claimId);
+		active += 1;
+		maximum = Math.max(maximum, active);
+		await Promise.resolve();
+		active -= 1;
+		return abstain;
+	} };
+	await runSciFactReasoning(input(data, app, fakeJudge, passageLoader([])));
+	expect(calls).toEqual(["1", "3", "20"]);
+	expect(maximum).toBe(1);
+});
+
+it("stops dense, passage, and invalid-latency failures with a readable checkpoint", async () => {
+	const cases = [
+		{
+			name: "dense", configure: (data: Awaited<ReturnType<typeof fixture>>, app: ReturnType<typeof fakeApp>) => {
+				(app.app.denseRetrieval as unknown as { search(): Promise<never> }).search = async () => { throw new Error("dense failed"); };
+				return { judge: judge([abstain], []), loadPassages: passageLoader([]), error: "dense failed", rows: 0 };
+			},
+		},
+		{
+			name: "passages", configure: (_data: Awaited<ReturnType<typeof fixture>>, _app: ReturnType<typeof fakeApp>) => ({
+				judge: judge([abstain], []), loadPassages: async () => { throw new Error("passages failed"); }, error: "passages failed", rows: 1,
+			}),
+		},
+		{
+			name: "latency", configure: (_data: Awaited<ReturnType<typeof fixture>>, _app: ReturnType<typeof fakeApp>) => ({
+				judge: judge([{ ...abstain, latencyMs: -1 }], []), loadPassages: passageLoader([]), error: "Invalid SciFact checkpoint latency", rows: 1,
+			}),
+		},
+	];
+	for (const testCase of cases) {
+		const data = await fixture();
+		const app = fakeApp(data.active);
+		const configured = testCase.configure(data, app);
+		await expect(runSciFactReasoning(input(data, app.app, configured.judge, configured.loadPassages as ReturnType<typeof passageLoader>))).rejects.toThrow(configured.error);
+		const checkpoint = JSON.parse(await readFile(join(data.outputDirectory, "checkpoint.json"), "utf8"));
+		expect(checkpoint.noEvidenceRetrievalRows).toHaveLength(configured.rows);
+		expect(checkpoint.resultRows).toEqual([]);
+	}
 });
 
 it("resumes saved rows and continues after invalid model output", async () => {

@@ -93,16 +93,28 @@ function validateInputs(input: {
 
 function validateCheckpoint(input: {
 	readonly claims: readonly SciFactReasoningClaim[];
+	readonly retrieval: LoadedSciFactRetrievalRun;
+	readonly sourceIdByVersionId: ReturnType<typeof matchSciFactCorpus>["sourceIdByVersionId"];
 	readonly checkpoint: Awaited<ReturnType<typeof openSciFactReasoningCheckpoint>>;
 }): void {
 	const claims = new Map(input.claims.map((claim) => [claim.claimId, claim]));
+	const sourceIds = new Set(input.sourceIdByVersionId.values());
+	const matches = (left: readonly RankedSciFactDocument[], right: readonly RankedSciFactDocument[]) => left.length === right.length && left.every((document, index) =>
+		document.documentId === right[index]?.documentId && document.rank === right[index]?.rank && document.score === right[index]?.score && document.bestChunkId === right[index]?.bestChunkId,
+	);
 	for (const [claimId, documents] of input.checkpoint.noEvidenceDocumentsByClaimId) {
-		if (claims.get(claimId)?.evidence.length !== 0 || documents.length !== SCIFACT_DOCUMENT_DEPTH) {
+		if (claims.get(claimId)?.evidence.length !== 0 || !documents.every((document) => sourceIds.has(document.documentId))) {
 			throw new Error(`Invalid SciFact reasoning checkpoint claim: ${claimId}.`);
 		}
 	}
 	for (const [claimId, row] of input.checkpoint.resultRowsByClaimId) {
-		if (claims.get(claimId)?.expectedJudgment !== row.expectedJudgment) throw new Error(`Invalid SciFact reasoning checkpoint claim: ${claimId}.`);
+		const claim = claims.get(claimId);
+		const expectedDocuments = claim?.evidence.length === 0
+			? input.checkpoint.noEvidenceDocumentsByClaimId.get(claimId)
+			: claim === undefined ? undefined : successfulRetrievalDocuments(input.retrieval, claimId);
+		if (claim?.expectedJudgment !== row.expectedJudgment || expectedDocuments === undefined || !matches(row.documents, expectedDocuments)) {
+			throw new Error(`Invalid SciFact reasoning checkpoint claim: ${claimId}.`);
+		}
 	}
 }
 
@@ -203,7 +215,7 @@ export async function runSciFactReasoning(input: {
 	if (!input.confirmProviderCost) {
 		try {
 			const checkpoint = await openSciFactReasoningCheckpoint({ outputDirectory: input.outputDirectory, identity: runIdentity, create: false });
-			validateCheckpoint({ claims, checkpoint });
+			validateCheckpoint({ claims, retrieval: input.retrieval, sourceIdByVersionId, checkpoint });
 			const completed = checkpoint.resultRowsByClaimId.size;
 			return { kind: "confirmation_required", total: claims.length, evidence, noEvidence: claims.length - evidence, completed, remaining: claims.length - completed, noEvidenceEmbeddingsRequired: claims.filter((claim) => claim.evidence.length === 0 && !checkpoint.noEvidenceDocumentsByClaimId.has(claim.claimId)).length, model: input.judge.identity };
 		} catch (error) {
@@ -212,7 +224,7 @@ export async function runSciFactReasoning(input: {
 		}
 	}
 	const checkpoint = await openSciFactReasoningCheckpoint({ outputDirectory: input.outputDirectory, identity: runIdentity, create: true });
-	validateCheckpoint({ claims, checkpoint });
+	validateCheckpoint({ claims, retrieval: input.retrieval, sourceIdByVersionId, checkpoint });
 	const health = await input.app.check();
 	if (health.embeddingCredential !== "ready" || health.conversationalCredential !== "ready") throw new Error("SciFact reasoning evaluation credentials are not ready.");
 	const loadPassages = input.loadPassages ?? loadSciFactReasoningPassages;
@@ -220,7 +232,7 @@ export async function runSciFactReasoning(input: {
 		if (checkpoint.resultRowsByClaimId.has(claim.claimId)) continue;
 		const documents = claim.evidence.length > 0 ? successfulRetrievalDocuments(input.retrieval, claim.claimId) : await retrieveOrResumeNoEvidenceDocuments({ claim, checkpoint, app: input.app, sourceIdByVersionId });
 		const passages = await loadPassages({ lanceDbDirectory: input.app.layout.lanceDbDir, documents, sourceIdByVersionId, indexFingerprint: input.app.denseRetrieval.fingerprint.value });
-		const attempt = await input.judge.judge(claim, passages);
+		const attempt = await input.judge.judge({ claimId: claim.claimId, text: claim.text }, passages);
 		await checkpoint.saveResult(resultRow(claim, documents, passages, attempt));
 	}
 	await checkpoint.publish(summary({ identity: runIdentity, archivistVersion: input.archivistVersion, claims, rows: [...checkpoint.resultRowsByClaimId.values()] }));
