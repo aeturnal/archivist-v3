@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
 	createArchivistContainer,
@@ -136,6 +136,17 @@ export function parseReasoningArguments(arguments_: readonly string[]): Reasonin
 	return { source, home, retrieval, split, output, confirmProviderCost };
 }
 
+function assertOutputOutside(outputDirectory: string, baseDirectory: string, baseName: string): void {
+	const outputRelativeToBase = relative(baseDirectory, outputDirectory);
+	if (
+		outputRelativeToBase === ""
+		|| outputRelativeToBase === ".."
+		|| (!outputRelativeToBase.startsWith(`..${sep}`) && !isAbsolute(outputRelativeToBase))
+	) {
+		throw new Error(`SciFact reasoning output must not be equal to or inside ${baseName}: ${outputDirectory}`);
+	}
+}
+
 async function readArchivistVersion(): Promise<string> {
 	const packageFile = await readFile(new URL("../package.json", import.meta.url), "utf8");
 	const parsed: unknown = JSON.parse(packageFile);
@@ -167,12 +178,16 @@ export async function main(
 ): Promise<void> {
 	const arguments_ = parseReasoningArguments(argv);
 	const source = resolve(arguments_.source);
+	const homeDirectory = resolve(arguments_.home);
 	const retrievalDirectory = resolve(arguments_.retrieval);
 	const outputDirectory = resolve(arguments_.output);
+	assertOutputOutside(outputDirectory, source, "--source");
+	assertOutputOutside(outputDirectory, retrievalDirectory, "--retrieval");
+	assertOutputOutside(outputDirectory, homeDirectory, "--home");
 	const corpus = await dependencies.loadCorpus(source);
 	const split = await dependencies.loadSplit(corpus, arguments_.split);
 	const reasoning = await dependencies.loadReasoning(corpus, split);
-	const home = dependencies.assertDedicatedEvaluationHome(resolve(arguments_.home), process.env);
+	const home = dependencies.assertDedicatedEvaluationHome(homeDirectory, process.env);
 	const container = await dependencies.createContainer({ home });
 	let runtime: ReasoningCliRuntime | undefined;
 	try {

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -109,6 +109,33 @@ it("requires each path and split, rejects duplicate flags, and does not default 
 	const unsupported = arguments_();
 	unsupported[unsupported.indexOf("smoke")] = "test";
 	expect(() => parseReasoningArguments(unsupported)).toThrow("Unsupported SciFact split: test.");
+});
+
+it.each([
+	["source", () => sourceRoot],
+	["source nested", () => join(sourceRoot, "output")],
+	["retrieval", () => retrieval],
+	["retrieval nested", () => join(retrieval, "output")],
+	["home", () => evaluationHome],
+	["home nested", () => join(evaluationHome, "output")],
+])("rejects output equal to or inside %s before any activity", async (_base, outputPath) => {
+	output = outputPath();
+	const deps = dependencies();
+
+	await expect(main(arguments_(), deps.dependencies)).rejects.toThrow("SciFact reasoning output must not be equal to or inside");
+
+	expect(deps.events).toEqual([]);
+	expect(deps.providerCalls).toBe(0);
+	await expect(lstat(output)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("allows an output sibling that shares the source path prefix", async () => {
+	output = join(temporaryRoot, "source-output");
+	const deps = dependencies();
+
+	await main(arguments_(), deps.dependencies);
+
+	expect(deps.events).toContain(`container:${resolve(evaluationHome)}`);
 });
 
 it("previews with resolved paths, configured model, and no provider call", async () => {
