@@ -14,7 +14,11 @@ import type {
 	SciFactMetricInput,
 	SciFactMetrics,
 } from "../../src/evaluation/scifact-metrics.js";
-import { runSciFactRetrieval } from "../../src/evaluation/scifact-retrieval.js";
+import {
+	SCIFACT_CANDIDATE_DEPTH,
+	SCIFACT_DOCUMENT_DEPTH,
+	runSciFactRetrieval,
+} from "../../src/evaluation/scifact-retrieval.js";
 import type {
 	SciFactCorpusSource,
 	SciFactSplitSource,
@@ -22,6 +26,11 @@ import type {
 import { temporaryDirectory } from "../helpers.js";
 
 const fingerprint = createLayer2Fingerprint();
+it("exports the fixed SciFact retrieval depths", () => {
+	expect(SCIFACT_CANDIDATE_DEPTH).toBe(100);
+	expect(SCIFACT_DOCUMENT_DEPTH).toBe(10);
+});
+
 const metrics: SciFactMetrics = {
 	recallAt1: 0.1,
 	recallAt5: 0.5,

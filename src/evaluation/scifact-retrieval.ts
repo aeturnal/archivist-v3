@@ -18,8 +18,8 @@ import type {
 	SciFactSplitSource,
 } from "./scifact-source.js";
 
-const CANDIDATE_DEPTH = 100;
-const DOCUMENT_DEPTH = 10;
+export const SCIFACT_CANDIDATE_DEPTH = 100;
+export const SCIFACT_DOCUMENT_DEPTH = 10;
 
 interface SuccessfulRunRow {
 	readonly claimId: string;
@@ -34,7 +34,7 @@ interface ExcludedRunRow {
 	readonly documents: readonly [];
 }
 
-type RunRow = SuccessfulRunRow | ExcludedRunRow;
+export type SciFactRetrievalRunRow = SuccessfulRunRow | ExcludedRunRow;
 
 function isNodeError(error: unknown): error is NodeJS.ErrnoException {
 	return error instanceof Error && "code" in error;
@@ -57,7 +57,7 @@ function nearestRank(sorted: readonly number[], percentile: number): number | nu
 
 function metricInput(
 	split: SciFactSplitSource,
-	rows: readonly RunRow[],
+	rows: readonly SciFactRetrievalRunRow[],
 ): SciFactMetricInput {
 	const eligibleQueryIds = new Set(
 		rows
@@ -88,7 +88,7 @@ function summary(input: {
 	readonly split: SciFactSplitSource;
 	readonly app: Pick<ArchivistContainer, "denseRetrieval">;
 	readonly archivistVersion: string;
-	readonly rows: readonly RunRow[];
+	readonly rows: readonly SciFactRetrievalRunRow[];
 	readonly metrics: SciFactMetrics;
 }) {
 	const latencies = input.rows
@@ -109,7 +109,7 @@ function summary(input: {
 			provider: input.app.denseRetrieval.provider,
 			model: input.app.denseRetrieval.model,
 		},
-		depths: { candidate: CANDIDATE_DEPTH, document: DOCUMENT_DEPTH },
+		depths: { candidate: SCIFACT_CANDIDATE_DEPTH, document: SCIFACT_DOCUMENT_DEPTH },
 		versions: {
 			archivist: input.archivistVersion,
 			irMeasures: IR_MEASURES_VERSION,
@@ -158,7 +158,7 @@ export async function runSciFactRetrieval(input: {
 	}
 
 	const now = input.now ?? (() => performance.now());
-	const rows: RunRow[] = [];
+	const rows: SciFactRetrievalRunRow[] = [];
 	for (const query of input.split.queries) {
 		if (query.relevantDocumentIds.length === 0) {
 			rows.push({
@@ -170,8 +170,8 @@ export async function runSciFactRetrieval(input: {
 		}
 
 		const startedAt = now();
-		const hits = await input.app.denseRetrieval.search(query.text, CANDIDATE_DEPTH);
-		const documents = rankSciFactDocuments(hits, sourceIdByVersionId, DOCUMENT_DEPTH);
+		const hits = await input.app.denseRetrieval.search(query.text, SCIFACT_CANDIDATE_DEPTH);
+		const documents = rankSciFactDocuments(hits, sourceIdByVersionId, SCIFACT_DOCUMENT_DEPTH);
 		const latencyMs = now() - startedAt;
 		if (!Number.isFinite(latencyMs) || latencyMs < 0) {
 			throw new RangeError("SciFact retrieval latency must be finite and non-negative.");
