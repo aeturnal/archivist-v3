@@ -31,7 +31,11 @@ class FakeChild extends EventEmitter {
 	readonly stdin: Writable;
 	readonly requests: string[] = [];
 
-	constructor(response = JSON.stringify(expected), exitCode = 0) {
+	constructor(
+		response = JSON.stringify(expected),
+		exitCode = 0,
+		closeOnStdinEnd = true,
+	) {
 		super();
 		this.stdin = new Writable({
 			write: (chunk, _encoding, callback) => {
@@ -39,10 +43,12 @@ class FakeChild extends EventEmitter {
 				callback();
 			},
 		});
-		this.stdin.on("finish", () => {
-			this.stdout.end(response);
-			this.emit("close", exitCode, null);
-		});
+		if (closeOnStdinEnd) {
+			this.stdin.on("finish", () => {
+				this.stdout.end(response);
+				this.emit("close", exitCode, null);
+			});
+		}
 	}
 
 	asChildProcess(): ChildProcessWithoutNullStreams {
@@ -113,6 +119,31 @@ it("runs the locked SciFact metrics command once and captures its stdout", async
 		{ shell: false, stdio: ["pipe", "pipe", "pipe"] },
 	);
 	expect(child.requests).toEqual([JSON.stringify(input)]);
+});
+
+it("cleans up listeners and keeps the first terminal result during a terminal-event race", async () => {
+	const child = new FakeChild(JSON.stringify(expected), 0, false);
+	child.on("error", () => undefined);
+	child.stdout.on("error", () => undefined);
+	child.stdin.on("error", () => undefined);
+	spawn.mockReturnValueOnce(child.asChildProcess());
+
+	const metrics = calculateSciFactMetrics(input);
+	child.stdout.write(JSON.stringify(expected));
+	child.emit("close", 0, null);
+
+	expect(child.listenerCount("error")).toBe(1);
+	expect(child.listenerCount("close")).toBe(0);
+	expect(child.stdout.listenerCount("data")).toBe(0);
+	expect(child.stdout.listenerCount("error")).toBe(1);
+	expect(child.stdin.listenerCount("error")).toBe(1);
+
+	child.emit("error", new Error("late child failure"));
+	child.stdout.emit("error", new Error("late stdout failure"));
+	child.stdin.emit("error", new Error("late stdin failure"));
+	child.emit("close", 1, null);
+
+	await expect(metrics).resolves.toEqual(expected);
 });
 
 it("rejects a non-zero SciFact metrics process exit", async () => {

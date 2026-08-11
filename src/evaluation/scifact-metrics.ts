@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 
 const metricKeys = [
 	"recallAt1",
@@ -61,7 +61,7 @@ export function parseSciFactMetrics(input: unknown): SciFactMetrics {
 
 function defaultSciFactMetricsProcess(request: string): Promise<string> {
 	return new Promise((resolve, reject) => {
-		let child;
+		let child: ChildProcessWithoutNullStreams;
 		try {
 			child = spawn(
 				"uv",
@@ -81,31 +81,54 @@ function defaultSciFactMetricsProcess(request: string): Promise<string> {
 		}
 
 		let stdout = "";
-		child.stdout.on("data", (chunk: Buffer | string) => {
+		let settled = false;
+		const onStdoutData = (chunk: Buffer | string): void => {
 			stdout += chunk.toString();
-		});
-		child.stdout.once("error", () => {
-			reject(new Error("SciFact metrics process stdout failed."));
-		});
-		child.stdin.once("error", () => {
-			reject(new Error("Could not write to SciFact metrics process."));
-		});
-		child.once("error", () => {
-			reject(new Error("Could not start SciFact metrics process."));
-		});
-		child.once("close", (code, signal) => {
+		};
+		const onStdoutError = (): void => {
+			settle(() => reject(new Error("SciFact metrics process stdout failed.")));
+		};
+		const onStdinError = (): void => {
+			settle(() => reject(new Error("Could not write to SciFact metrics process.")));
+		};
+		const onChildError = (): void => {
+			settle(() => reject(new Error("Could not start SciFact metrics process.")));
+		};
+		const onChildClose = (code: number | null, signal: NodeJS.Signals | null): void => {
 			if (code === 0 && signal === null) {
-				resolve(stdout);
+				settle(() => resolve(stdout));
 				return;
 			}
 			if (code !== null) {
-				reject(new Error(`SciFact metrics process exited with code ${code}.`));
+				settle(() => reject(new Error(`SciFact metrics process exited with code ${code}.`)));
 				return;
 			}
-			reject(new Error(`SciFact metrics process exited with signal ${signal}.`));
-		});
+			settle(() => reject(new Error(`SciFact metrics process exited with signal ${signal}.`)));
+		};
+		const cleanup = (): void => {
+			child.stdout.off("data", onStdoutData);
+			child.stdout.off("error", onStdoutError);
+			child.stdin.off("error", onStdinError);
+			child.off("error", onChildError);
+			child.off("close", onChildClose);
+		};
+		const settle = (outcome: () => void): void => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			outcome();
+		};
 
-		child.stdin.end(request);
+		child.stdout.on("data", onStdoutData);
+		child.stdout.on("error", onStdoutError);
+		child.stdin.on("error", onStdinError);
+		child.on("error", onChildError);
+		child.on("close", onChildClose);
+		try {
+			child.stdin.end(request);
+		} catch {
+			settle(() => reject(new Error("Could not write to SciFact metrics process.")));
+		}
 	});
 }
 
