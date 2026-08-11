@@ -100,7 +100,7 @@ it("propagates an injected process failure", async () => {
 	).rejects.toThrow("metrics process failed");
 });
 
-it("runs the locked SciFact metrics command once and captures its stdout", async () => {
+it("runs the locked SciFact metrics command with ignored stderr and captures stdout", async () => {
 	const child = new FakeChild();
 	spawn.mockReturnValueOnce(child.asChildProcess());
 
@@ -116,7 +116,7 @@ it("runs the locked SciFact metrics command once and captures its stdout", async
 			"python",
 			"python/scifact-eval/metrics.py",
 		],
-		{ shell: false, stdio: ["pipe", "pipe", "pipe"] },
+		{ shell: false, stdio: ["pipe", "pipe", "ignore"] },
 	);
 	expect(child.requests).toEqual([JSON.stringify(input)]);
 });

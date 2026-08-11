@@ -1,4 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
+import type { Readable, Writable } from "node:stream";
 
 const metricKeys = [
 	"recallAt1",
@@ -65,7 +66,7 @@ export function parseSciFactMetrics(input: unknown): SciFactMetrics {
 
 function defaultSciFactMetricsProcess(request: string): Promise<string> {
 	return new Promise((resolve, reject) => {
-		let child: ChildProcessWithoutNullStreams;
+		let child: ChildProcessByStdio<Writable, Readable, null>;
 		try {
 			child = spawn(
 				"uv",
@@ -77,7 +78,7 @@ function defaultSciFactMetricsProcess(request: string): Promise<string> {
 					"python",
 					"python/scifact-eval/metrics.py",
 				],
-				{ shell: false, stdio: ["pipe", "pipe", "pipe"] },
+				{ shell: false, stdio: ["pipe", "pipe", "ignore"] },
 			);
 		} catch {
 			reject(new Error("Could not start SciFact metrics process."));
