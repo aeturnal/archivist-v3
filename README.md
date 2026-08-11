@@ -16,6 +16,17 @@ Ensure `$HOME/.local/bin` is before system-wide package directories in `PATH`. T
 
 Use `archivist --check` for a redacted health operation. It is not an install or use replacement.
 
+## SciFact retrieval evaluation
+
+```sh
+npm run scifact-eval:sync
+npm run eval:scifact:setup -- --source <scifact-root> --home <eval-home>
+npm run eval:scifact:setup -- --source <scifact-root> --home <eval-home> --confirm-provider-cost
+npm run eval:scifact:retrieval -- --source <scifact-root> --home <eval-home> --split smoke --output <new-output-dir> --confirm-provider-cost
+```
+
+The evaluation home must be separate; development has no default evaluation home. No-evidence claims are excluded from metrics. Real setup or evaluation spends embedding-provider credits.
+
 ## Isolated Pi configuration
 
 Plain `archivist` always starts the Archivist TUI. No provider, model, or thinking CLI flags exist. The bare command uses the exact provider, model, and thinking defaults in `<ARCHIVIST_HOME>/pi/settings.json`. Its credentials and models come only from `<ARCHIVIST_HOME>/pi/auth.json` and `<ARCHIVIST_HOME>/pi/models.json`. No normal Pi or project `.pi` settings are a fallback.
