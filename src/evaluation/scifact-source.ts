@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 
 export type SciFactSplit = "smoke" | "train" | "dev";
@@ -39,6 +39,8 @@ type BatchFile = {
 };
 
 const decimalIdPattern = /^(?:0|[1-9]\d*)$/u;
+const maximumBatchFiles = 250;
+const maximumImportBytes = 100 * 1024 * 1024;
 
 function sha256(bytes: Uint8Array): string {
 	return createHash("sha256").update(bytes).digest("hex");
@@ -115,17 +117,40 @@ function batchFile(value: unknown): BatchFile {
 	if (typeof file.batch_size !== "number" || !Array.isArray(file.batches)) {
 		throw new Error("Invalid batch file.");
 	}
+	const batchSize = file.batch_size;
+	if (!Number.isSafeInteger(batchSize) || batchSize <= 0 || batchSize > maximumBatchFiles) {
+		throw new Error("Invalid batch size.");
+	}
+	if (file.batches.length === 0) throw new Error("Batches cannot be empty.");
 	return {
-		batch_size: file.batch_size,
-		batches: file.batches.map((value) => {
+		batch_size: batchSize,
+		batches: file.batches.map((value, index) => {
 			const batch = exactObject(value, ["number", "paths"], "batch");
 			if (typeof batch.number !== "number" || !Array.isArray(batch.paths)
 				|| !batch.paths.every((path) => typeof path === "string")) {
 				throw new Error("Invalid batch.");
 			}
+			if (!Number.isSafeInteger(batch.number) || batch.number !== index + 1) {
+				throw new Error("Invalid batch number.");
+			}
+			if (batch.paths.length === 0) throw new Error("Batch paths cannot be empty.");
+			if (batch.paths.length > maximumBatchFiles) throw new Error("Batch exceeds 250-file maximum.");
+			if (batch.paths.length > batchSize) throw new Error("Batch exceeds declared batch size.");
 			return { number: batch.number, paths: batch.paths };
 		}),
 	};
+}
+
+async function validateBatchByteLengths(batches: readonly (readonly string[])[]): Promise<void> {
+	for (const batch of batches) {
+		let totalBytes = 0;
+		for (const path of batch) {
+			totalBytes += (await stat(path)).size;
+			if (totalBytes > maximumImportBytes) {
+				throw new Error("Batch exceeds 100 MiB import maximum.");
+			}
+		}
+	}
 }
 
 export function parseSciFactSplit(value: string): SciFactSplit {
@@ -157,7 +182,8 @@ export async function loadSciFactCorpus(root: string): Promise<SciFactCorpusSour
 		pathsBySourceId.set(row.source_id, resolve(resolvedRoot, row.path));
 	}
 
-	const batches = batchFile(parsedBatches).batches.map((batch) => batch.paths);
+	const parsedBatchFile = batchFile(parsedBatches);
+	const batches = parsedBatchFile.batches.map((batch) => batch.paths);
 	const manifestPaths = new Set(pathsBySourceId.values());
 	const batchPaths = new Set<string>();
 	for (const batch of batches) {
@@ -169,6 +195,7 @@ export async function loadSciFactCorpus(root: string): Promise<SciFactCorpusSour
 		}
 	}
 	if (batchPaths.size !== manifestPaths.size) throw new Error("Batches do not cover every manifest document exactly once.");
+	await validateBatchByteLengths(batches);
 
 	const documents = await Promise.all([...pathsBySourceId].map(async ([sourceId, absolutePath]) => ({
 		sourceId,

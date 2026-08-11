@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { temporaryDirectory } from "../helpers.js";
@@ -30,11 +30,15 @@ async function writeFixture(root: string, {
 	queries = queriesText,
 	qrels = qrelsText,
 	batches,
+	batchNumbers,
+	batchSize = 2,
 }: {
 	manifest?: string;
 	queries?: string;
 	qrels?: string;
 	batches?: readonly (readonly string[])[];
+	batchNumbers?: readonly number[];
+	batchSize?: number;
 } = {}) {
 	const corpusDirectory = join(root, "corpus");
 	const splitDirectory = join(root, "eval", "smoke");
@@ -53,8 +57,8 @@ async function writeFixture(root: string, {
 		join(root, "corpus", "2.md"),
 	], [join(root, "corpus", "30.md")]];
 	await writeFile(join(root, "import-batches.json"), `${JSON.stringify({
-		batch_size: 2,
-		batches: paths.map((batch, index) => ({ number: index + 1, paths: batch })),
+		batch_size: batchSize,
+		batches: paths.map((batch, index) => ({ number: batchNumbers?.[index] ?? index + 1, paths: batch })),
 	}, null, 2)}\n`, "utf8");
 }
 
@@ -137,6 +141,74 @@ it.each(["02", "9007199254740993"])("rejects invalid manifest source ID %s", asy
 	await writeFile(join(root, "corpus", `${sourceId}.md`), "Invalid ID fixture.\n", "utf8");
 
 	await expect(loadSciFactCorpus(root)).rejects.toThrow(`Invalid manifest source ID: ${sourceId}.`);
+});
+
+it.each([
+	{ batchNumbers: [1.5, 2], label: "malformed" },
+	{ batchNumbers: [1, 3], label: "non-contiguous" },
+])("rejects $label batch numbering", async ({ batchNumbers }) => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await writeFixture(root, { batchNumbers });
+
+	await expect(loadSciFactCorpus(root)).rejects.toThrow("Invalid batch number.");
+});
+
+it("rejects an empty batch list", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await writeFixture(root, { batches: [] });
+
+	await expect(loadSciFactCorpus(root)).rejects.toThrow("Batches cannot be empty.");
+});
+
+it("rejects empty batches", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await writeFixture(root, {
+		batches: [
+			[join(root, "corpus", "10.md"), join(root, "corpus", "2.md")],
+			[],
+			[join(root, "corpus", "30.md")],
+		],
+	});
+
+	await expect(loadSciFactCorpus(root)).rejects.toThrow("Batch paths cannot be empty.");
+});
+
+it.each([0, 1.5, 251, Number.MAX_SAFE_INTEGER + 1])(
+	"rejects invalid declared batch size %s",
+	async (batchSize) => {
+		const root = join(await temporaryDirectory(), "scifact");
+		await writeFixture(root, { batchSize });
+
+		await expect(loadSciFactCorpus(root)).rejects.toThrow("Invalid batch size.");
+	},
+);
+
+it("rejects a group larger than its declared batch size", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await writeFixture(root, { batchSize: 1 });
+
+	await expect(loadSciFactCorpus(root)).rejects.toThrow("Batch exceeds declared batch size.");
+});
+
+it("rejects a group larger than Archivist's 250-file maximum", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	const sourceIds = Array.from({ length: 251 }, (_, index) => String(index + 1));
+	await writeFixture(root, {
+		manifest: `${sourceIds.map((sourceId) => `{"source_id":"${sourceId}","path":"corpus/${sourceId}.md"}`).join("\n")}\n`,
+		batchSize: 250,
+		batches: [sourceIds.map((sourceId) => join(root, "corpus", `${sourceId}.md`))],
+	});
+	await Promise.all(sourceIds.map((sourceId) => writeFile(join(root, "corpus", `${sourceId}.md`), "x", "utf8")));
+
+	await expect(loadSciFactCorpus(root)).rejects.toThrow("Batch exceeds 250-file maximum.");
+});
+
+it("rejects a group above 100 MiB before setup or import", async () => {
+	const root = join(await temporaryDirectory(), "scifact");
+	await writeFixture(root);
+	await truncate(join(root, "corpus", "10.md"), 100 * 1024 * 1024);
+
+	await expect(loadSciFactCorpus(root)).rejects.toThrow("Batch exceeds 100 MiB import maximum.");
 });
 
 it("rejects batches that omit a manifest document", async () => {
