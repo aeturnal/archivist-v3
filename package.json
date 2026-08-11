@@ -28,6 +28,7 @@
     "analyze:scifact-chunks": "tsx scripts/analyze-scifact-chunks.ts",
     "eval:scifact:setup": "tsx scripts/setup-scifact-eval.ts",
     "eval:scifact:retrieval": "tsx scripts/evaluate-scifact-retrieval.ts",
+    "eval:scifact:reasoning": "tsx scripts/evaluate-scifact-reasoning.ts",
     "scifact-eval:sync": "uv sync --project python/scifact-eval --locked",
     "docling:sync": "uv sync --project python/docling-worker --locked",
     "test:scifact-metrics": "uv run --project python/scifact-eval --locked python -m unittest discover -s python/scifact-eval -p 'test_*.py' -v",
