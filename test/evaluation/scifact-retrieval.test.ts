@@ -6,6 +6,7 @@ import { createLayer2Fingerprint } from "../../src/config/fingerprint.js";
 import type {
 	ChunkId,
 	DocumentId,
+	IndexFingerprintV2,
 	ReadyDocumentVersion,
 	VectorHit,
 	VersionId,
@@ -122,7 +123,7 @@ async function fixture(documentCount = 11): Promise<{
 function fakeApp(input: {
 	readonly active: readonly ReadyDocumentVersion[];
 	readonly hits?: readonly VectorHit[];
-	readonly registryFingerprint?: ReturnType<typeof createLayer2Fingerprint>;
+	readonly registryFingerprint?: Omit<IndexFingerprintV2, "value"> & { readonly value: string };
 	readonly searchError?: Error;
 }) {
 	const searchCalls: { readonly text: string; readonly limit: number }[] = [];
@@ -161,14 +162,14 @@ function fakeApp(input: {
 }
 
 function baseInput(
-	fixture: Awaited<ReturnType<typeof fixture>>,
+	data: Awaited<ReturnType<typeof fixture>>,
 	app: Pick<ArchivistContainer, "registry" | "denseRetrieval">,
 ) {
 	return {
-		corpus: fixture.corpus,
-		split: fixture.split,
+		corpus: data.corpus,
+		split: data.split,
 		app,
-		outputDirectory: fixture.outputDirectory,
+		outputDirectory: data.outputDirectory,
 		confirmProviderCost: true,
 		archivistVersion: "9.8.7",
 	};
