@@ -73,8 +73,11 @@ export function matchSciFactCorpus(
 export async function setupSciFactCorpus(input: {
 	readonly source: SciFactCorpusSource;
 	readonly app: Pick<ArchivistContainer, "registry" | "imports">;
+	readonly home: string;
+	readonly env?: NodeJS.ProcessEnv;
 	readonly confirmProviderCost: boolean;
 }): Promise<{ readonly missingBefore: number; readonly activeAfter: number }> {
+	assertDedicatedEvaluationHome(input.home, input.env);
 	const activeBefore = await input.app.registry.listManagedActiveVersions();
 	const match = matchSciFactCorpus(input.source, activeBefore, false);
 	assertSameFingerprint(await input.app.registry.readFingerprint(), createLayer2Fingerprint());

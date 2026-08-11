@@ -51,6 +51,10 @@ async function sourceFixture(): Promise<SciFactCorpusSource> {
 	};
 }
 
+function dedicatedHome(source: SciFactCorpusSource): string {
+	return join(source.root, "evaluation-home");
+}
+
 function fakeApp(
 	source: SciFactCorpusSource,
 	active: ReadyDocumentVersion[],
@@ -60,20 +64,19 @@ function fakeApp(
 	} = {},
 ) {
 	const importRequests: ImportRequest[] = [];
+	let fingerprintReads = 0;
 	const byPath = new Map(source.documents.map((document) => [document.absolutePath, document]));
 	const app = {
 		registry: {
-			readFingerprint: async () => options.fingerprint ?? createLayer2Fingerprint(),
+			readFingerprint: async () => {
+				fingerprintReads += 1;
+				return options.fingerprint ?? createLayer2Fingerprint();
+			},
 			listManagedActiveVersions: async () => active,
 		},
 		imports: {
 			import: async (request: ImportRequest): Promise<ImportReport> => {
 				importRequests.push(request);
-				for (const path of request.paths) {
-					const document = byPath.get(path);
-					if (document === undefined) throw new Error(`Unexpected import path: ${path}`);
-					active.push(readyVersion(`version-${document.sourceId}`, document.normalizedName, document.contentHash));
-				}
 				if (options.importOutcome === "replacement_confirmation_required") {
 					return {
 						items: request.paths.map((path) => ({
@@ -82,6 +85,11 @@ function fakeApp(
 							outcome: "replacement_confirmation_required" as const,
 						})),
 					};
+				}
+				for (const path of request.paths) {
+					const document = byPath.get(path);
+					if (document === undefined) throw new Error(`Unexpected import path: ${path}`);
+					active.push(readyVersion(`version-${document.sourceId}`, document.normalizedName, document.contentHash));
 				}
 				return {
 					items: request.paths.map((path) => ({
@@ -96,6 +104,7 @@ function fakeApp(
 	return {
 		app: app as unknown as Pick<ArchivistContainer, "registry" | "imports">,
 		importRequests,
+		fingerprintReads: () => fingerprintReads,
 	};
 }
 
@@ -130,11 +139,21 @@ it("previews without provider cost and then resumes only missing prepared paths"
 	const active = [readyVersion("version-one", "1.md", "hash-one")];
 	const { app, importRequests } = fakeApp(source, active);
 
-	const preview = await setupSciFactCorpus({ source, app, confirmProviderCost: false });
+	const preview = await setupSciFactCorpus({
+		source,
+		app,
+		home: dedicatedHome(source),
+		confirmProviderCost: false,
+	});
 	expect(preview).toEqual({ missingBefore: 1, activeAfter: 1 });
 	expect(importRequests).toEqual([]);
 
-	await expect(setupSciFactCorpus({ source, app, confirmProviderCost: true })).resolves.toEqual({
+	await expect(setupSciFactCorpus({
+		source,
+		app,
+		home: dedicatedHome(source),
+		confirmProviderCost: true,
+	})).resolves.toEqual({
 		missingBefore: 1,
 		activeAfter: 2,
 	});
@@ -144,18 +163,30 @@ it("previews without provider cost and then resumes only missing prepared paths"
 		confirmBatch: true,
 	}]);
 
-	await expect(setupSciFactCorpus({ source, app, confirmProviderCost: true })).resolves.toEqual({
+	await expect(setupSciFactCorpus({
+		source,
+		app,
+		home: dedicatedHome(source),
+		confirmProviderCost: true,
+	})).resolves.toEqual({
 		missingBefore: 0,
 		activeAfter: 2,
 	});
 	expect(importRequests).toHaveLength(1);
 });
 
-it("rejects an import outcome other than imported or skipped", async () => {
+it("rejects an import outcome other than imported or skipped without changing active documents", async () => {
 	const source = await sourceFixture();
-	const { app } = fakeApp(source, [], { importOutcome: "replacement_confirmation_required" });
+	const active: ReadyDocumentVersion[] = [];
+	const { app } = fakeApp(source, active, { importOutcome: "replacement_confirmation_required" });
 
-	await expect(setupSciFactCorpus({ source, app, confirmProviderCost: true })).rejects.toThrow();
+	await expect(setupSciFactCorpus({
+		source,
+		app,
+		home: dedicatedHome(source),
+		confirmProviderCost: true,
+	})).rejects.toThrow("SciFact import did not complete.");
+	expect(active).toEqual([]);
 });
 
 it("checks the current Layer 2 fingerprint before importing", async () => {
@@ -164,7 +195,32 @@ it("checks the current Layer 2 fingerprint before importing", async () => {
 		fingerprint: { ...createLayer2Fingerprint(), value: "wrong-fingerprint" },
 	});
 
-	await expect(setupSciFactCorpus({ source, app, confirmProviderCost: true })).rejects.toThrow();
+	await expect(setupSciFactCorpus({
+		source,
+		app,
+		home: dedicatedHome(source),
+		confirmProviderCost: true,
+	})).rejects.toThrow();
+	expect(importRequests).toEqual([]);
+});
+
+it.each([
+	["the default Archivist home", resolveHome({}), {}],
+	["an injected configured Archivist home", "/tmp/scifact-configured-home", {
+		ARCHIVIST_HOME: "/tmp/scifact-configured-home",
+	}],
+] as const)("rejects setup with %s before reading the fingerprint or importing", async (_label, home, env) => {
+	const source = await sourceFixture();
+	const { app, importRequests, fingerprintReads } = fakeApp(source, []);
+
+	await expect(setupSciFactCorpus({
+		source,
+		app,
+		home,
+		env,
+		confirmProviderCost: true,
+	})).rejects.toThrow();
+	expect(fingerprintReads()).toBe(0);
 	expect(importRequests).toEqual([]);
 });
 
@@ -176,6 +232,11 @@ it.each([
 	const source = await sourceFixture();
 	const { app, importRequests } = fakeApp(source, [...active]);
 
-	await expect(setupSciFactCorpus({ source, app, confirmProviderCost: false })).rejects.toThrow();
+	await expect(setupSciFactCorpus({
+		source,
+		app,
+		home: dedicatedHome(source),
+		confirmProviderCost: false,
+	})).rejects.toThrow();
 	expect(importRequests).toEqual([]);
 });
