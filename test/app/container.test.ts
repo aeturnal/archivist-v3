@@ -786,6 +786,25 @@ it("uses injected fake embeddings and reports redacted isolated health", async (
 	await app.dispose();
 });
 
+it("wires dense retrieval to the injected fake provider", async () => {
+	const layout = await temporaryLayout();
+	const embeddings: EmbeddingProvider = {
+		provider: "fake",
+		model: "dense-retrieval-injected-fake",
+		dimensions: 1536,
+		async embed() {
+			return [Float32Array.from({ length: 1_536 }, () => 1)];
+		},
+	};
+	const app = await createArchivistContainer({
+		home: layout.home,
+		embeddingProvider: embeddings,
+	});
+
+	expect(app.denseRetrieval.model).toBe(embeddings.model);
+	await app.dispose();
+});
+
 it("redacts injected embedding model identifiers", async () => {
 	const layout = await temporaryLayout();
 	const embeddings: EmbeddingProvider = {

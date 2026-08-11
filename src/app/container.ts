@@ -29,6 +29,7 @@ import {
 } from "../embeddings/openai.js";
 import { AnswerPublicationService } from "../evidence/publication.js";
 import { RunEvidenceStore } from "../evidence/run-store.js";
+import { DenseRetrievalService } from "../retrieval/dense-retrieval-service.js";
 import { SearchService } from "../retrieval/search-service.js";
 import { LanceChunkIndex } from "../storage/lance-index.js";
 import { SqliteCorpusRegistry } from "../storage/registry.js";
@@ -74,6 +75,7 @@ export interface ArchivistContainer {
 	readonly recovery: RecoveryService;
 	readonly imports: ImportService;
 	readonly search: SearchService;
+	readonly denseRetrieval: DenseRetrievalService;
 	readonly evidence: RunEvidenceStore;
 	readonly answers: AnswerPublicationService;
 	readonly traces: ProcessTraceStore;
@@ -157,6 +159,7 @@ class ComposedArchivistContainer implements ArchivistContainer {
 		readonly recovery: RecoveryService,
 		readonly imports: ImportService,
 		readonly search: SearchService,
+		readonly denseRetrieval: DenseRetrievalService,
 		readonly evidence: RunEvidenceStore,
 		readonly answers: AnswerPublicationService,
 		readonly traces: ProcessTraceStore,
@@ -333,6 +336,12 @@ export async function createArchivistContainer(
 			fingerprint: currentFingerprint,
 			rebuildGate,
 		});
+		const denseRetrieval = new DenseRetrievalService({
+			embeddings,
+			index,
+			health,
+			fingerprint: currentFingerprint,
+		});
 		const answers = new AnswerPublicationService({ evidence });
 		return new ComposedArchivistContainer(
 			layout,
@@ -345,6 +354,7 @@ export async function createArchivistContainer(
 			recovery,
 			imports,
 			search,
+			denseRetrieval,
 			evidence,
 			answers,
 			traces,
