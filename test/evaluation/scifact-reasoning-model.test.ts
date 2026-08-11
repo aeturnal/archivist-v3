@@ -98,9 +98,17 @@ it("runs one fully isolated terminating judgment session and captures one public
 });
 
 it("keeps the Google-compatible schema independent of pi-ai", async () => {
-	const source = await readFile(new URL("../../src/evaluation/scifact-reasoning-model.ts", import.meta.url), "utf8");
+	const [source, manifestText, lockText] = await Promise.all([
+		readFile(new URL("../../src/evaluation/scifact-reasoning-model.ts", import.meta.url), "utf8"),
+		readFile(new URL("../../package.json", import.meta.url), "utf8"),
+		readFile(new URL("../../package-lock.json", import.meta.url), "utf8"),
+	]);
+	const manifest = JSON.parse(manifestText) as { dependencies: Record<string, string> };
+	const lock = JSON.parse(lockText) as { packages: Record<string, { dependencies?: Record<string, string> }> };
 
 	expect(source).not.toMatch(/from ["']@earendil-works\/pi-ai["']/u);
+	expect(manifest.dependencies["@earendil-works/pi-ai"]).toBeUndefined();
+	expect(lock.packages[""]?.dependencies?.["@earendil-works/pi-ai"]).toBeUndefined();
 });
 
 it("uses a Google-compatible judgment enum while retaining decision-specific validation", async () => {
@@ -109,7 +117,9 @@ it("uses a Google-compatible judgment enum while retaining decision-specific val
 	const result = await createSciFactJudge({ runtime: runtime(), cwd: "/work", agentDir: "/agent", now: () => 1, createSession: fake.factory }).judge(claim, passages);
 	const tool = fake.captured[0]!.customTools?.[0]!;
 
-	expect(JSON.stringify(tool.parameters)).not.toContain("\"anyOf\"");
+	const serializedParameters = JSON.stringify(tool.parameters);
+	expect(serializedParameters).not.toContain("\"anyOf\"");
+	expect(serializedParameters).not.toContain("\"const\"");
 	expect(tool.parameters).toMatchObject({
 		type: "object",
 		additionalProperties: false,
