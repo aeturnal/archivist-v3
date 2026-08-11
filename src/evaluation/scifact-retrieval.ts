@@ -157,7 +157,7 @@ export async function runSciFactRetrieval(input: {
 		return { kind: "confirmation_required", eligible, excluded };
 	}
 
-	const now = input.now ?? Date.now;
+	const now = input.now ?? (() => performance.now());
 	const rows: RunRow[] = [];
 	for (const query of input.split.queries) {
 		if (query.relevantDocumentIds.length === 0) {
@@ -173,6 +173,9 @@ export async function runSciFactRetrieval(input: {
 		const hits = await input.app.denseRetrieval.search(query.text, CANDIDATE_DEPTH);
 		const documents = rankSciFactDocuments(hits, sourceIdByVersionId, DOCUMENT_DEPTH);
 		const latencyMs = now() - startedAt;
+		if (!Number.isFinite(latencyMs) || latencyMs < 0) {
+			throw new RangeError("SciFact retrieval latency must be finite and non-negative.");
+		}
 		rows.push({ claimId: query.queryId, status: "success", latencyMs, documents });
 	}
 

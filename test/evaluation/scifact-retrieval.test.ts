@@ -346,6 +346,46 @@ it("uses nearest-rank P50 and P95 over sorted eligible latencies", async () => {
 	expect(summary.latencyMs).toEqual({ p50: 3, p95: 9, max: 9 });
 });
 
+it("rejects a backward injected retrieval duration before metrics or output", async () => {
+	const data = await fixture();
+	const { app } = fakeApp({ active: data.active });
+	let metricsCalls = 0;
+	const calculateMetrics = async (): Promise<SciFactMetrics> => {
+		metricsCalls += 1;
+		return metrics;
+	};
+	const times = [100, 99];
+
+	await expect(runSciFactRetrieval({
+		...baseInput(data, app),
+		calculateMetrics,
+		now: () => times.shift()!,
+	})).rejects.toThrow("SciFact retrieval latency must be finite and non-negative.");
+
+	expect(metricsCalls).toBe(0);
+	await expect(stat(data.outputDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("rejects a non-finite injected retrieval duration before metrics or output", async () => {
+	const data = await fixture();
+	const { app } = fakeApp({ active: data.active });
+	let metricsCalls = 0;
+	const calculateMetrics = async (): Promise<SciFactMetrics> => {
+		metricsCalls += 1;
+		return metrics;
+	};
+	const times = [100, Number.NaN];
+
+	await expect(runSciFactRetrieval({
+		...baseInput(data, app),
+		calculateMetrics,
+		now: () => times.shift()!,
+	})).rejects.toThrow("SciFact retrieval latency must be finite and non-negative.");
+
+	expect(metricsCalls).toBe(0);
+	await expect(stat(data.outputDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("leaves no output directory when retrieval or metrics fails", async () => {
 	const retrievalData = await fixture();
 	const retrieval = fakeApp({ active: retrievalData.active, searchError: new Error("retrieval failed") });
