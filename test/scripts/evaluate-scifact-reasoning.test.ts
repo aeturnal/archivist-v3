@@ -1,4 +1,4 @@
-import { lstat, mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -31,6 +31,7 @@ beforeEach(async () => {
 	corpus = { root: resolve(sourceRoot), documents: [], batches: [], manifestSha256: "manifest" };
 	split = { split: "smoke", queries: [], queriesSha256: "queries", qrelsSha256: "qrels" };
 	reasoning = { split: "smoke", claims: [], verificationSha256: "verification" };
+	await Promise.all([mkdir(sourceRoot), mkdir(evaluationHome), mkdir(retrieval)]);
 	retrievalRun = {
 		directory: resolve(retrieval), runSha256: "run", metricsSha256: "metrics", rowsByClaimId: new Map(),
 		embedding: { provider: "openai", model: "text-embedding-3-small" },
@@ -112,14 +113,31 @@ it("requires each path and split, rejects duplicate flags, and does not default 
 });
 
 it.each([
-	["source", () => sourceRoot],
-	["source nested", () => join(sourceRoot, "output")],
-	["retrieval", () => retrieval],
-	["retrieval nested", () => join(retrieval, "output")],
-	["home", () => evaluationHome],
-	["home nested", () => join(evaluationHome, "output")],
-])("rejects output equal to or inside %s before any activity", async (_base, outputPath) => {
+	["source", () => sourceRoot, false],
+	["source nested", () => join(sourceRoot, "output"), true],
+	["retrieval", () => retrieval, false],
+	["retrieval nested", () => join(retrieval, "output"), true],
+	["home", () => evaluationHome, false],
+	["home nested", () => join(evaluationHome, "output"), true],
+])("rejects output equal to or inside %s before any activity", async (_base, outputPath, outputMustNotExist) => {
 	output = outputPath();
+	const deps = dependencies();
+
+	await expect(main(arguments_(), deps.dependencies)).rejects.toThrow("SciFact reasoning output must not be equal to or inside");
+
+	expect(deps.events).toEqual([]);
+	expect(deps.providerCalls).toBe(0);
+	if (outputMustNotExist) await expect(lstat(output)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each([
+	["source", () => sourceRoot],
+	["retrieval", () => retrieval],
+	["home", () => evaluationHome],
+])("rejects a not-yet-created output beneath a symlinked existing ancestor into %s before any activity", async (base, target) => {
+	const alias = join(temporaryRoot, `${base}-alias`);
+	await symlink(target(), alias);
+	output = join(alias, "new", "output");
 	const deps = dependencies();
 
 	await expect(main(arguments_(), deps.dependencies)).rejects.toThrow("SciFact reasoning output must not be equal to or inside");

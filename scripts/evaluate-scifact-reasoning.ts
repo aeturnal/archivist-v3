@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
 	createArchivistContainer,
@@ -136,14 +136,30 @@ export function parseReasoningArguments(arguments_: readonly string[]): Reasonin
 	return { source, home, retrieval, split, output, confirmProviderCost };
 }
 
-function assertOutputOutside(outputDirectory: string, baseDirectory: string, baseName: string): void {
-	const outputRelativeToBase = relative(baseDirectory, outputDirectory);
+async function canonicalizeOutputDirectory(outputDirectory: string): Promise<string> {
+	const missingPathComponents: string[] = [];
+	let existingAncestor = outputDirectory;
+	while (true) {
+		try {
+			return join(await realpath(existingAncestor), ...missingPathComponents);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			const parent = dirname(existingAncestor);
+			if (parent === existingAncestor) throw error;
+			missingPathComponents.unshift(basename(existingAncestor));
+			existingAncestor = parent;
+		}
+	}
+}
+
+function assertOutputOutside(canonicalOutputDirectory: string, canonicalBaseDirectory: string, baseName: string): void {
+	const outputRelativeToBase = relative(canonicalBaseDirectory, canonicalOutputDirectory);
 	if (
 		outputRelativeToBase === ""
 		|| outputRelativeToBase === ".."
 		|| (!outputRelativeToBase.startsWith(`..${sep}`) && !isAbsolute(outputRelativeToBase))
 	) {
-		throw new Error(`SciFact reasoning output must not be equal to or inside ${baseName}: ${outputDirectory}`);
+		throw new Error(`SciFact reasoning output must not be equal to or inside ${baseName}: ${canonicalOutputDirectory}`);
 	}
 }
 
@@ -181,9 +197,10 @@ export async function main(
 	const homeDirectory = resolve(arguments_.home);
 	const retrievalDirectory = resolve(arguments_.retrieval);
 	const outputDirectory = resolve(arguments_.output);
-	assertOutputOutside(outputDirectory, source, "--source");
-	assertOutputOutside(outputDirectory, retrievalDirectory, "--retrieval");
-	assertOutputOutside(outputDirectory, homeDirectory, "--home");
+	const canonicalOutputDirectory = await canonicalizeOutputDirectory(outputDirectory);
+	assertOutputOutside(canonicalOutputDirectory, await realpath(source), "--source");
+	assertOutputOutside(canonicalOutputDirectory, await realpath(retrievalDirectory), "--retrieval");
+	assertOutputOutside(canonicalOutputDirectory, await realpath(homeDirectory), "--home");
 	const corpus = await dependencies.loadCorpus(source);
 	const split = await dependencies.loadSplit(corpus, arguments_.split);
 	const reasoning = await dependencies.loadReasoning(corpus, split);
