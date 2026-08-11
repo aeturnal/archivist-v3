@@ -1,7 +1,7 @@
 import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { RankedSciFactDocument } from "./scifact-ranking.js";
-import { SCIFACT_REASONING_PROMPT_VERSION, type SciFactModelIdentity, type SciFactModelUsage } from "./scifact-reasoning-model.js";
+import type { SCIFACT_REASONING_PROMPT_VERSION, SciFactModelIdentity, SciFactModelUsage } from "./scifact-reasoning-model.js";
 import type { SciFactJudgmentCitation, SciFactJudgmentScore } from "./scifact-reasoning-score.js";
 import type { SciFactJudgment } from "./scifact-reasoning-source.js";
 import type { SciFactSplit } from "./scifact-source.js";
@@ -63,6 +63,8 @@ type Checkpoint = {
 
 const checkpointName = "checkpoint.json";
 const checkpointTempName = "checkpoint.json.tmp";
+const promptVersion = "scifact-reasoning-v1";
+const recoveryNames = new Set([checkpointName, checkpointTempName, "run.jsonl", "run.jsonl.tmp", "metrics.json", "metrics.json.tmp"]);
 const judgments = new Set<SciFactJudgment>(["SUPPORT", "CONTRADICT", "NOT_ENOUGH_EVIDENCE"]);
 const decimalIdPattern = /^(?:0|[1-9]\d*)$/u;
 
@@ -115,7 +117,7 @@ function documents(value: unknown): readonly RankedSciFactDocument[] {
 
 function identity(value: unknown): SciFactReasoningIdentity {
 	const row = exactObject(value, ["split", "sourceDigests", "retrievalDigests", "indexFingerprint", "embedding", "conversationalModel", "promptVersion"], "identity");
-	if (row.split !== "smoke" && row.split !== "train" && row.split !== "dev" || row.promptVersion !== SCIFACT_REASONING_PROMPT_VERSION) throw new Error("Invalid SciFact checkpoint identity.");
+	if (row.split !== "smoke" && row.split !== "train" && row.split !== "dev" || row.promptVersion !== promptVersion) throw new Error("Invalid SciFact checkpoint identity.");
 	const source = exactObject(row.sourceDigests, ["manifestSha256", "queriesSha256", "qrelsSha256", "verificationSha256"], "source digests");
 	const retrieval = exactObject(row.retrievalDigests, ["runSha256", "metricsSha256"], "retrieval digests");
 	const embedding = exactObject(row.embedding, ["provider", "model"], "embedding identity");
@@ -236,58 +238,86 @@ export async function openSciFactReasoningCheckpoint(input: {
 		await mkdir(directory, { recursive: true });
 		names = [];
 	}
-	if (names.length !== 0 && (names.length !== 1 || names[0] !== checkpointName)) {
-		throw new Error("SciFact reasoning output directory is not an incomplete checkpoint.");
-	}
+	if (names.some((name) => !recoveryNames.has(name))) throw new Error("SciFact reasoning output directory is not an incomplete checkpoint.");
+	const hasCheckpoint = names.includes(checkpointName);
+	const hasCheckpointTemp = names.includes(checkpointTempName);
+	if (names.length !== 0 && !hasCheckpoint && !hasCheckpointTemp) throw new Error("SciFact reasoning output directory is not an incomplete checkpoint.");
 	let loaded: Checkpoint;
 	if (names.length === 0) {
 		if (!input.create) throw new Error("SciFact reasoning checkpoint does not exist.");
 		loaded = { version: SCIFACT_REASONING_CHECKPOINT_VERSION, identity: expectedIdentity, noEvidenceRetrievalRows: [], resultRows: [] };
 		await writeAtomically(directory, checkpointName, json(loaded));
 	} else {
-		const stat = await lstat(resolve(directory, checkpointName));
+		const checkpointPath = resolve(directory, hasCheckpoint ? checkpointName : checkpointTempName);
+		const stat = await lstat(checkpointPath);
 		if (!stat.isFile()) throw new Error("SciFact reasoning checkpoint must be a regular file.");
 		try {
-			loaded = checkpoint(JSON.parse(await readFile(resolve(directory, checkpointName), "utf8")));
+			loaded = checkpoint(JSON.parse(await readFile(checkpointPath, "utf8")));
 		} catch (error) {
 			throw new Error("Invalid SciFact reasoning checkpoint.", { cause: error });
 		}
 		if (JSON.stringify(loaded.identity) !== JSON.stringify(expectedIdentity)) throw new Error("SciFact reasoning checkpoint identity mismatch.");
+		if (input.create) {
+			if (!hasCheckpoint) await rename(checkpointPath, resolve(directory, checkpointName));
+			await Promise.all(names.filter((name) => name !== checkpointName && (hasCheckpoint || name !== checkpointTempName)).map((name) => unlink(resolve(directory, name))));
+		}
 	}
 	const noEvidenceDocumentsByClaimId = new Map(loaded.noEvidenceRetrievalRows.map((row) => [row.claimId, row.documents]));
 	const resultRowsByClaimId = new Map(loaded.resultRows.map((row) => [row.claimId, row]));
+	let busy = false;
+	let closed = false;
+	const begin = (): void => {
+		if (busy || closed) throw new Error("SciFact reasoning checkpoint store is closed or busy.");
+		busy = true;
+	};
 	return {
 		noEvidenceDocumentsByClaimId,
 		resultRowsByClaimId,
 		async saveNoEvidenceDocuments(claimIdValue, documentsValue) {
-			const parsedClaimId = claimId(claimIdValue);
-			const parsedDocuments = documents(documentsValue);
-			if (noEvidenceDocumentsByClaimId.has(parsedClaimId)) throw new Error(`SciFact no-evidence documents already saved: ${parsedClaimId}.`);
-			await writeAtomically(directory, checkpointName, json({
-				version: SCIFACT_REASONING_CHECKPOINT_VERSION, identity: expectedIdentity,
-				noEvidenceRetrievalRows: sorted([...noEvidenceDocumentsByClaimId, [parsedClaimId, parsedDocuments] as const].map(([claimId, documents]) => ({ claimId, documents }))),
-				resultRows: sorted(resultRowsByClaimId.values()),
-			}));
-			noEvidenceDocumentsByClaimId.set(parsedClaimId, parsedDocuments);
+			begin();
+			try {
+				const parsedClaimId = claimId(claimIdValue);
+				const parsedDocuments = documents(documentsValue);
+				if (noEvidenceDocumentsByClaimId.has(parsedClaimId)) throw new Error(`SciFact no-evidence documents already saved: ${parsedClaimId}.`);
+				await writeAtomically(directory, checkpointName, json({
+					version: SCIFACT_REASONING_CHECKPOINT_VERSION, identity: expectedIdentity,
+					noEvidenceRetrievalRows: sorted([...noEvidenceDocumentsByClaimId, [parsedClaimId, parsedDocuments] as const].map(([claimId, documents]) => ({ claimId, documents }))),
+					resultRows: sorted(resultRowsByClaimId.values()),
+				}));
+				noEvidenceDocumentsByClaimId.set(parsedClaimId, parsedDocuments);
+			} finally {
+				busy = false;
+			}
 		},
 		async saveResult(row) {
-			const parsedRow = resultRow(row);
-			if (resultRowsByClaimId.has(parsedRow.claimId)) throw new Error(`SciFact result already saved: ${parsedRow.claimId}.`);
-			await writeAtomically(directory, checkpointName, json({
-				version: SCIFACT_REASONING_CHECKPOINT_VERSION, identity: expectedIdentity,
-				noEvidenceRetrievalRows: sorted([...noEvidenceDocumentsByClaimId].map(([claimId, documents]) => ({ claimId, documents }))),
-				resultRows: sorted([...resultRowsByClaimId.values(), parsedRow]),
-			}));
-			resultRowsByClaimId.set(parsedRow.claimId, parsedRow);
+			begin();
+			try {
+				const parsedRow = resultRow(row);
+				if (resultRowsByClaimId.has(parsedRow.claimId)) throw new Error(`SciFact result already saved: ${parsedRow.claimId}.`);
+				await writeAtomically(directory, checkpointName, json({
+					version: SCIFACT_REASONING_CHECKPOINT_VERSION, identity: expectedIdentity,
+					noEvidenceRetrievalRows: sorted([...noEvidenceDocumentsByClaimId].map(([claimId, documents]) => ({ claimId, documents }))),
+					resultRows: sorted([...resultRowsByClaimId.values(), parsedRow]),
+				}));
+				resultRowsByClaimId.set(parsedRow.claimId, parsedRow);
+			} finally {
+				busy = false;
+			}
 		},
 		async publish(metrics) {
+			begin();
+			let published = false;
 			try {
 				await writeAtomically(directory, "run.jsonl", `${sorted(resultRowsByClaimId.values()).map((row) => JSON.stringify(row)).join("\n")}\n`);
 				await writeAtomically(directory, "metrics.json", json(metrics, 2));
 				await unlink(resolve(directory, checkpointName));
+				published = true;
 			} catch (error) {
 				await Promise.all(["run.jsonl", "metrics.json"].map((name) => unlink(resolve(directory, name)).catch(() => {})));
 				throw error;
+			} finally {
+				busy = false;
+				if (published) closed = true;
 			}
 		},
 	};

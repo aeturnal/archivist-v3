@@ -99,6 +99,39 @@ it("creates a versioned checkpoint only for a confirmed run and resumes its save
 	expect(resumed.resultRowsByClaimId).toEqual(new Map([["10", submitted]]));
 });
 
+it("recovers owned interrupted checkpoint and publication files without touching them in preview", async () => {
+	const root = await temporaryDirectory("scifact-checkpoint-");
+	const output = join(root, "output");
+	const store = await openSciFactReasoningCheckpoint({ outputDirectory: output, identity, create: true });
+	await store.saveResult(invalid);
+	const bytes = await readFile(join(output, "checkpoint.json"));
+	await Promise.all([
+		writeFile(join(output, "checkpoint.json.tmp"), bytes),
+		writeFile(join(output, "run.jsonl"), "partial\n"),
+		writeFile(join(output, "run.jsonl.tmp"), "partial\n"),
+		writeFile(join(output, "metrics.json.tmp"), "partial\n"),
+	]);
+
+	expect((await openSciFactReasoningCheckpoint({ outputDirectory: output, identity, create: false })).resultRowsByClaimId).toEqual(new Map([["2", invalid]]));
+	expect(await readdir(output)).toEqual(["checkpoint.json", "checkpoint.json.tmp", "metrics.json.tmp", "run.jsonl", "run.jsonl.tmp"]);
+	expect((await openSciFactReasoningCheckpoint({ outputDirectory: output, identity, create: true })).resultRowsByClaimId).toEqual(new Map([["2", invalid]]));
+	expect(await readdir(output)).toEqual(["checkpoint.json"]);
+});
+
+it("recovers a valid initial checkpoint temporary file", async () => {
+	const root = await temporaryDirectory("scifact-checkpoint-");
+	const source = join(root, "source");
+	const output = join(root, "output");
+	await openSciFactReasoningCheckpoint({ outputDirectory: source, identity, create: true });
+	await mkdir(output);
+	await writeFile(join(output, "checkpoint.json.tmp"), await readFile(join(source, "checkpoint.json")));
+
+	await expect(openSciFactReasoningCheckpoint({ outputDirectory: output, identity, create: false })).resolves.toBeDefined();
+	expect(await readdir(output)).toEqual(["checkpoint.json.tmp"]);
+	await expect(openSciFactReasoningCheckpoint({ outputDirectory: output, identity, create: true })).resolves.toBeDefined();
+	expect(await readdir(output)).toEqual(["checkpoint.json"]);
+});
+
 it("rejects every identity mismatch without changing checkpoint bytes", async () => {
 	const root = await temporaryDirectory("scifact-checkpoint-");
 	const output = join(root, "output");
@@ -173,6 +206,40 @@ it("preserves the checkpoint when final publication fails", async () => {
 	await expect(store.publish({ totals: { claims: 1 } })).rejects.toThrow("metrics write failed");
 	expect(await readdir(output)).toEqual(["checkpoint.json"]);
 	expect((await openSciFactReasoningCheckpoint({ outputDirectory: output, identity, create: false })).resultRowsByClaimId).toEqual(new Map([["2", invalid]]));
+});
+
+it("rejects reentrant and post-publication mutations before disk changes", async () => {
+	const root = await temporaryDirectory("scifact-checkpoint-");
+	const output = join(root, "output");
+	const store = await openSciFactReasoningCheckpoint({ outputDirectory: output, identity, create: true });
+	await store.saveResult(invalid);
+	let release: (() => void) | undefined;
+	const pending = new Promise<void>((resolve) => { release = resolve; });
+	fs.writeFile.mockImplementationOnce(async (...arguments_) => {
+		await fs.realWriteFile!(...arguments_);
+		await pending;
+	});
+	const publishing = store.publish({ totals: { claims: 1 } });
+	await expect(store.saveResult(submitted)).rejects.toThrow();
+	await expect(store.publish({ totals: { claims: 1 } })).rejects.toThrow();
+	release!();
+	await publishing;
+	const files = await readdir(output);
+	await expect(store.saveNoEvidenceDocuments("2", documents)).rejects.toThrow();
+	await expect(store.saveResult(submitted)).rejects.toThrow();
+	await expect(store.publish({ totals: { claims: 1 } })).rejects.toThrow();
+	expect(await readdir(output)).toEqual(files);
+});
+
+it("does not load the model runtime to validate the prompt version", async () => {
+	vi.resetModules();
+	vi.doMock("../../src/evaluation/scifact-reasoning-model.js", () => { throw new Error("model runtime loaded"); });
+	try {
+		await expect(import("../../src/evaluation/scifact-reasoning-checkpoint.js")).resolves.toHaveProperty("openSciFactReasoningCheckpoint");
+	} finally {
+		vi.doUnmock("../../src/evaluation/scifact-reasoning-model.js");
+		vi.resetModules();
+	}
 });
 
 it("refuses completed or unrelated output directories without clobbering them", async () => {
