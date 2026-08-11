@@ -25,7 +25,7 @@ npm run eval:scifact:setup -- --source <scifact-root> --home <eval-home> --confi
 npm run eval:scifact:retrieval -- --source <scifact-root> --home <eval-home> --split smoke --output <new-output-dir> --confirm-provider-cost
 ```
 
-The evaluation home must be separate; development has no default evaluation home. No-evidence claims are excluded from metrics. Real setup or evaluation spends embedding-provider credits.
+Every evaluation run requires an explicit dedicated evaluation home, and every retrieval run requires an explicit `smoke`, `train`, or `dev` split; `dev` is never selected by default. No-evidence claims are excluded from metrics. Real setup or evaluation spends embedding-provider credits.
 
 ## Isolated Pi configuration
 
