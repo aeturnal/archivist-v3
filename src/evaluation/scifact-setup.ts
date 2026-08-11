@@ -42,8 +42,12 @@ export function matchSciFactCorpus(
 	]));
 	const matchedNames = new Set<string>();
 	const sourceIdByVersionId = new Map<VersionId, string>();
+	const expectedIndexFingerprint = createLayer2Fingerprint().value;
 
 	for (const version of active) {
+		if (version.indexFingerprint !== expectedIndexFingerprint) {
+			throw new Error(`SciFact corpus has a stale active-version fingerprint: ${version.normalizedName}.`);
+		}
 		const document = documentsByName.get(version.normalizedName);
 		if (document === undefined) {
 			if (documentsByContentHash.has(version.contentHash)) {

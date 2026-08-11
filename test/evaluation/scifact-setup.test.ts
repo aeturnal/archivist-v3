@@ -189,6 +189,23 @@ it("rejects an import outcome other than imported or skipped without changing ac
 	expect(active).toEqual([]);
 });
 
+it("rejects a stale active-version fingerprint before importing", async () => {
+	const source = await sourceFixture();
+	const active = [{
+		...readyVersion("version-one", "1.md", "hash-one"),
+		indexFingerprint: "stale-fingerprint",
+	}];
+	const { app, importRequests } = fakeApp(source, active);
+
+	await expect(setupSciFactCorpus({
+		source,
+		app,
+		home: dedicatedHome(source),
+		confirmProviderCost: true,
+	})).rejects.toThrow();
+	expect(importRequests).toEqual([]);
+});
+
 it("checks the current Layer 2 fingerprint before importing", async () => {
 	const source = await sourceFixture();
 	const { app, importRequests } = fakeApp(source, [], {

@@ -198,6 +198,24 @@ it("rejects a registry and dense fingerprint mismatch before searching", async (
 	expect(calculateMetrics).not.toHaveBeenCalled();
 });
 
+it("rejects a stale active-version fingerprint before dense retrieval, metrics, or output", async () => {
+	const data = await fixture();
+	const active = data.active.map((version, index) => index === 0
+		? { ...version, indexFingerprint: "stale-fingerprint" }
+		: version);
+	const { app, searchCalls } = fakeApp({ active });
+	const calculateMetrics = vi.fn(async (): Promise<SciFactMetrics> => metrics);
+
+	await expect(runSciFactRetrieval({
+		...baseInput(data, app),
+		calculateMetrics,
+	})).rejects.toThrow();
+
+	expect(searchCalls).toEqual([]);
+	expect(calculateMetrics).not.toHaveBeenCalled();
+	await expect(stat(data.outputDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("requires the complete active corpus before confirmation or provider work", async () => {
 	const data = await fixture();
 	const { app, searchCalls } = fakeApp({ active: data.active.slice(1) });
