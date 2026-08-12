@@ -62,6 +62,14 @@ it("atomically creates before work, orders numeric question IDs, resumes immutab
 	expect((await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: false })).resultRowsByQuestionId).toEqual(new Map([["2", row("2")], ["10", row("10")]]));
 });
 
+it("persists an evidence-read attempt with its successful read", async () => {
+	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
+	const result = { ...row("2"), attempt: { ...row("2").attempt, trace: { searches: [], evidenceReads: { attempts: [{ queryRunId: "run-1", evidenceId: "evidence-1" }], successes: [{ queryRunId: "run-1", evidenceId: "evidence-1", documentId: "document-1", mnemonic: "blue-sky-arch-0001" }] }, malformedEvents: [] } } };
+	const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true });
+	await store.saveResult(result);
+	expect((await checkpoint(output)).resultRows).toEqual([result]);
+});
+
 it("recovers owned temporary files only on confirmed resume", async () => {
 	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
 	const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true }); await store.saveResult(row("2"));

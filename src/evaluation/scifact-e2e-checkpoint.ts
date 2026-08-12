@@ -90,7 +90,7 @@ function trace(value: unknown): SciFactE2ETrace {
 	const reads = exactObject(row.evidenceReads, ["attempts", "successes"], "evidence reads");
 	if (!Array.isArray(reads.attempts) || !Array.isArray(reads.successes)) throw new Error("Invalid SciFact E2E checkpoint evidence reads.");
 	const read = (value: unknown) => { const read = exactObject(value, ["queryRunId", "evidenceId"], "evidence read"); return { queryRunId: string(read.queryRunId, "query run ID"), evidenceId: string(read.evidenceId, "evidence ID") }; };
-	const successes = reads.successes.map((value) => { const success = exactObject(value, ["queryRunId", "evidenceId", "documentId", "mnemonic"], "evidence read success"); return { ...read(success), documentId: string(success.documentId, "document ID"), mnemonic: string(success.mnemonic, "mnemonic") }; });
+	const successes = reads.successes.map((value) => { const success = exactObject(value, ["queryRunId", "evidenceId", "documentId", "mnemonic"], "evidence read success"); return { queryRunId: string(success.queryRunId, "query run ID"), evidenceId: string(success.evidenceId, "evidence ID"), documentId: string(success.documentId, "document ID"), mnemonic: string(success.mnemonic, "mnemonic") }; });
 	const malformedEvents = row.malformedEvents.map((value) => string(value, "malformed event"));
 	if (!Object.hasOwn(row, "publication")) return { searches, evidenceReads: { attempts: reads.attempts.map(read), successes }, malformedEvents };
 	const publication = exactObject(row.publication, ["answer", ...(Object.hasOwn(row.publication as object, "rendered") ? ["rendered"] : []), "status"], "publication");
