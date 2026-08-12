@@ -1,0 +1,136 @@
+import { expect, it } from "vitest";
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
+import { createArchivistTools } from "../../src/pi/tools.js";
+import {
+	createSciFactE2ETraceCollector,
+	scoreSearchDiagnostics,
+} from "../../src/evaluation/scifact-e2e-trace.js";
+import { executeTool, makeOfflineContainer } from "../helpers.js";
+
+function event(value: unknown): AgentSessionEvent {
+	return value as AgentSessionEvent;
+}
+
+it("reduces only allowlisted public Archivist search and publication data", () => {
+	const collector = createSciFactE2ETraceCollector();
+	collector.record(event({
+		type: "tool_execution_start",
+		toolCallId: "search-1",
+		toolName: "search_corpus",
+		args: { question: "  exact model query?  ", hiddenReasoning: "omit" },
+	}));
+	collector.record(event({
+		type: "tool_execution_end",
+		toolCallId: "search-1",
+		toolName: "search_corpus",
+		isError: false,
+		result: { details: {
+			kind: "search",
+			outcome: "success",
+			queryRunId: "run-1",
+			evidence: [
+				{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-1", displayName: "doc-a", heading: "Results", text: "raw passage" },
+				{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-2", displayName: "doc-a", heading: "More", text: "another raw passage", vector: [1, 2] },
+			],
+			providerPayload: { hidden: true },
+		} },
+	}));
+	collector.record(event({
+		type: "tool_execution_start",
+		toolCallId: "search-2",
+		toolName: "search_corpus",
+		args: { question: "second query" },
+	}));
+	collector.record(event({
+		type: "tool_execution_end",
+		toolCallId: "search-2",
+		toolName: "search_corpus",
+		isError: false,
+		result: { details: {
+			kind: "search", outcome: "success", queryRunId: "run-2",
+			evidence: [
+				{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-3", displayName: "doc-a", text: "raw passage" },
+				{ mnemonic: "red-river-elm-0002", evidenceId: "ev-4", displayName: "doc-b", text: "raw passage" },
+			],
+		} },
+	}));
+	collector.record(event({
+		type: "tool_execution_start", toolCallId: "read-1", toolName: "read_evidence",
+		args: { queryRunId: "run-1", evidenceId: "ev-1", raw: "omit" },
+	}));
+	collector.record(event({
+		type: "tool_execution_end", toolCallId: "read-1", toolName: "read_evidence", isError: false,
+		result: { details: { kind: "evidence", evidence: { mnemonic: "blue-sky-arch-0001", evidenceId: "ev-1", displayName: "doc-a", text: "raw passage" } } },
+	}));
+	collector.record(event({
+		type: "tool_execution_start", toolCallId: "answer-1", toolName: "submit_grounded_answer",
+		args: { status: "grounded", sections: [{ heading: "Answer", claims: [{ text: "The evidence supports it.", citations: [{ evidenceId: "ev-1", quote: "raw passage" }] }] }], limitations: [], hidden: "omit" },
+	}));
+	collector.record(event({
+		type: "tool_execution_end", toolCallId: "answer-1", toolName: "submit_grounded_answer", isError: false,
+		result: { details: { kind: "validated_final", status: "grounded", rawProviderPayload: { chainOfThought: "omit" } } },
+	}));
+	collector.record(event({
+		type: "message_end",
+		message: { role: "assistant", content: [{ type: "text", text: "Answer\nThe evidence supports it. [blue-sky-arch-0001]" }], hiddenReasoning: "omit" },
+	}));
+	collector.record(event({ type: "tool_execution_start", toolCallId: "bash-1", toolName: "bash", args: { command: "cat secret" } }));
+
+	const trace = collector.trace();
+	expect(trace.searches).toMatchObject([
+		{ query: "  exact model query?  ", queryRunId: "run-1", outcome: "success", resultIds: [{ documentId: "doc-a", evidenceId: "ev-1", mnemonic: "blue-sky-arch-0001" }, { documentId: "doc-a", evidenceId: "ev-2", mnemonic: "blue-sky-arch-0001" }] },
+		{ query: "second query", queryRunId: "run-2", outcome: "success", resultIds: [{ documentId: "doc-a", evidenceId: "ev-3", mnemonic: "blue-sky-arch-0001" }, { documentId: "doc-b", evidenceId: "ev-4", mnemonic: "red-river-elm-0002" }] },
+	]);
+	expect(trace.searches.every((search) => Number.isFinite(search.latencyMs) && search.latencyMs >= 0)).toBe(true);
+	expect(trace.evidenceReads).toEqual({
+		attempts: [{ queryRunId: "run-1", evidenceId: "ev-1" }],
+		successes: [{ queryRunId: "run-1", evidenceId: "ev-1", documentId: "doc-a", mnemonic: "blue-sky-arch-0001" }],
+	});
+	expect(trace.publication).toEqual({
+		status: "grounded",
+		answer: { status: "grounded", sections: [{ heading: "Answer", claims: [{ text: "The evidence supports it.", citations: [{ evidenceId: "ev-1", quote: "raw passage" }] }] }], limitations: [] },
+		rendered: "Answer\nThe evidence supports it. [blue-sky-arch-0001]",
+	});
+	expect(JSON.stringify(trace)).not.toMatch(/another raw passage|hiddenReasoning|providerPayload|chainOfThought|vector|secret|"raw"/u);
+});
+
+it("marks an unfinished public tool call as malformed", () => {
+	const collector = createSciFactE2ETraceCollector();
+	collector.record(event({
+		type: "tool_execution_start", toolCallId: "unfinished", toolName: "search_corpus",
+		args: { question: "unfinished query" },
+	}));
+	expect(collector.trace()).toMatchObject({ searches: [], malformedEvents: ["unfinished search"] });
+});
+
+it("scores set-based overlap and the first expected document deterministically", () => {
+	const collector = createSciFactE2ETraceCollector();
+	for (const [toolCallId, queryRunId, evidence] of [
+		["one", "run-1", [{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-1", displayName: "doc-a" }, { mnemonic: "blue-sky-arch-0001", evidenceId: "ev-2", displayName: "doc-a" }]],
+		["two", "run-2", [{ mnemonic: "red-river-elm-0002", evidenceId: "ev-3", displayName: "doc-b" }, { mnemonic: "blue-sky-arch-0001", evidenceId: "ev-4", displayName: "doc-a" }]],
+	] as const) {
+		collector.record(event({ type: "tool_execution_start", toolCallId, toolName: "search_corpus", args: { question: queryRunId } }));
+		collector.record(event({ type: "tool_execution_end", toolCallId, toolName: "search_corpus", isError: false, result: { details: { kind: "search", outcome: "success", queryRunId, evidence } } }));
+	}
+
+	expect(scoreSearchDiagnostics(collector.trace(), ["doc-b", "doc-a"])).toEqual({
+		overlapBySearch: [0, 0.5],
+		firstExpectedDocument: { documentId: "doc-a", searchIndex: 0, rank: 1 },
+	});
+});
+
+it("passes the exact model search argument through the normal tool and embedding boundary", async () => {
+	class CapturingEmbeddings extends DeterministicFakeEmbeddingProvider {
+		readonly inputs: string[][] = [];
+		override async embed(texts: readonly string[]): Promise<Float32Array[]> {
+			this.inputs.push([...texts]);
+			return super.embed(texts);
+		}
+	}
+	const embeddings = new CapturingEmbeddings();
+	const app = await makeOfflineContainer({ embeddings });
+	const query = "  What is the exact model query?  ";
+	await executeTool(createArchivistTools(app), "search_corpus", { question: query });
+	expect(embeddings.inputs.at(-1)).toEqual([query]);
+});

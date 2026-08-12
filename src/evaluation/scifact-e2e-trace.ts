@@ -1,0 +1,241 @@
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import {
+	type AnswerStatus,
+	type GroundedAnswer,
+	validateGroundedAnswer,
+} from "../domain/contracts.js";
+
+export interface SciFactE2ESearchResultId {
+	readonly documentId: string;
+	readonly evidenceId: string;
+	readonly mnemonic: string;
+}
+
+export interface SciFactE2ESearch {
+	readonly query: string;
+	readonly queryRunId: string;
+	readonly resultIds: readonly SciFactE2ESearchResultId[];
+	readonly latencyMs: number;
+	readonly outcome: "success" | "retrieval_error";
+}
+
+export interface SciFactE2EEvidenceReadId {
+	readonly queryRunId: string;
+	readonly evidenceId: string;
+}
+
+export interface SciFactE2ETrace {
+	readonly searches: readonly SciFactE2ESearch[];
+	readonly evidenceReads: {
+		readonly attempts: readonly SciFactE2EEvidenceReadId[];
+		readonly successes: readonly (SciFactE2EEvidenceReadId & {
+			readonly documentId: string;
+			readonly mnemonic: string;
+		})[];
+	};
+	readonly publication?: {
+		readonly answer: GroundedAnswer;
+		readonly rendered?: string;
+		readonly status: AnswerStatus;
+	};
+	readonly malformedEvents: readonly string[];
+}
+
+export interface SciFactE2ETraceCollector {
+	record(event: AgentSessionEvent): void;
+	trace(): SciFactE2ETrace;
+}
+
+export interface SciFactSearchDiagnostics {
+	readonly overlapBySearch: readonly number[];
+	readonly firstExpectedDocument?: {
+		readonly documentId: string;
+		readonly searchIndex: number;
+		readonly rank: number;
+	};
+}
+
+type PendingSearch = { readonly query: string; readonly startedAt: number };
+type PendingEvidenceRead = SciFactE2EEvidenceReadId;
+
+function record(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): value is string {
+	return typeof value === "string" && value.length > 0;
+}
+
+function answerStatus(value: unknown): value is AnswerStatus {
+	return value === "grounded" || value === "partial" || value === "weak_evidence" ||
+		value === "no_evidence" || value === "retrieval_error";
+}
+
+function details(result: unknown): Record<string, unknown> | undefined {
+	return record(result) && record(result.details) ? result.details : undefined;
+}
+
+function safeAnswer(value: unknown): GroundedAnswer | undefined {
+	if (!record(value)) return undefined;
+	const validated = validateGroundedAnswer({
+		status: value.status,
+		sections: value.sections,
+		limitations: value.limitations,
+	});
+	return validated.ok ? validated.value : undefined;
+}
+
+function safeResultIds(value: unknown): readonly SciFactE2ESearchResultId[] | undefined {
+	if (!Array.isArray(value)) return undefined;
+	const resultIds: SciFactE2ESearchResultId[] = [];
+	for (const item of value) {
+		if (!record(item) || !nonEmptyString(item.displayName) ||
+			!nonEmptyString(item.evidenceId) || !nonEmptyString(item.mnemonic)) return undefined;
+		resultIds.push({
+			documentId: item.displayName,
+			evidenceId: item.evidenceId,
+			mnemonic: item.mnemonic,
+		});
+	}
+	return resultIds;
+}
+
+function renderedAssistantText(event: AgentSessionEvent): string | undefined {
+	if (event.type !== "message_end" || event.message.role !== "assistant") return undefined;
+	const blocks = event.message.content;
+	if (!blocks.every((block) => block.type === "text")) return undefined;
+	return blocks.map((block) => block.text).join("");
+}
+
+export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
+	const searches: SciFactE2ESearch[] = [];
+	const attempts: SciFactE2EEvidenceReadId[] = [];
+	const successes: (SciFactE2EEvidenceReadId & { documentId: string; mnemonic: string })[] = [];
+	const malformedEvents: string[] = [];
+	const pendingSearches = new Map<string, PendingSearch>();
+	const pendingEvidenceReads = new Map<string, PendingEvidenceRead>();
+	const pendingAnswers = new Map<string, GroundedAnswer>();
+	let publication: SciFactE2ETrace["publication"];
+
+	function malformed(message: string): void {
+		malformedEvents.push(message);
+	}
+
+	return {
+		record(event) {
+			if (event.type === "tool_execution_start") {
+				if (event.toolName === "search_corpus") {
+					if (!record(event.args) || !nonEmptyString(event.args.question) || pendingSearches.has(event.toolCallId)) {
+						malformed("invalid search start");
+						return;
+					}
+					pendingSearches.set(event.toolCallId, { query: event.args.question, startedAt: performance.now() });
+				} else if (event.toolName === "read_evidence") {
+					if (!record(event.args) || !nonEmptyString(event.args.queryRunId) ||
+						!nonEmptyString(event.args.evidenceId) || pendingEvidenceReads.has(event.toolCallId)) {
+						malformed("invalid evidence read start");
+						return;
+					}
+					const attempt = { queryRunId: event.args.queryRunId, evidenceId: event.args.evidenceId };
+					attempts.push(attempt);
+					pendingEvidenceReads.set(event.toolCallId, attempt);
+				} else if (event.toolName === "submit_grounded_answer") {
+					const answer = safeAnswer(event.args);
+					if (answer === undefined || pendingAnswers.has(event.toolCallId)) malformed("invalid answer start");
+					else pendingAnswers.set(event.toolCallId, answer);
+				}
+				return;
+			}
+
+			if (event.type === "tool_execution_end") {
+				const resultDetails = details(event.result);
+				if (event.toolName === "search_corpus") {
+					const pending = pendingSearches.get(event.toolCallId);
+					pendingSearches.delete(event.toolCallId);
+					const resultIds = resultDetails === undefined ? undefined : safeResultIds(resultDetails.evidence);
+					if (pending === undefined || event.isError || resultDetails?.kind !== "search" ||
+						(resultDetails.outcome !== "success" && resultDetails.outcome !== "retrieval_error") ||
+						!nonEmptyString(resultDetails.queryRunId) || resultIds === undefined) {
+						malformed("invalid search result");
+						return;
+					}
+					searches.push({
+						query: pending.query,
+						queryRunId: resultDetails.queryRunId,
+						resultIds,
+						latencyMs: Math.max(0, performance.now() - pending.startedAt),
+						outcome: resultDetails.outcome,
+					});
+				} else if (event.toolName === "read_evidence") {
+					const attempt = pendingEvidenceReads.get(event.toolCallId);
+					pendingEvidenceReads.delete(event.toolCallId);
+					const evidence = resultDetails?.evidence;
+					if (attempt === undefined || event.isError || resultDetails?.kind !== "evidence" || !record(evidence) ||
+						!nonEmptyString(evidence.evidenceId) || !nonEmptyString(evidence.displayName) || !nonEmptyString(evidence.mnemonic) ||
+						evidence.evidenceId !== attempt.evidenceId) {
+						if (attempt === undefined) malformed("invalid evidence read result");
+						return;
+					}
+					successes.push({ ...attempt, documentId: evidence.displayName, mnemonic: evidence.mnemonic });
+				} else if (event.toolName === "submit_grounded_answer") {
+					const answer = pendingAnswers.get(event.toolCallId);
+					pendingAnswers.delete(event.toolCallId);
+					if (answer === undefined || event.isError || resultDetails?.kind !== "validated_final" ||
+						!answerStatus(resultDetails.status) || resultDetails.status !== answer.status) {
+						malformed("invalid answer result");
+						return;
+					}
+					publication = { answer, status: resultDetails.status };
+				}
+				return;
+			}
+
+			const rendered = renderedAssistantText(event);
+			if (rendered !== undefined && publication !== undefined && publication.rendered === undefined) {
+				publication = { ...publication, rendered };
+			}
+		},
+		trace() {
+			const unfinished = [
+				...[...pendingSearches.keys()].map(() => "unfinished search"),
+				...[...pendingEvidenceReads.keys()].map(() => "unfinished evidence read"),
+				...[...pendingAnswers.keys()].map(() => "unfinished answer submission"),
+			];
+			return structuredClone({
+				searches,
+				evidenceReads: { attempts, successes },
+				...(publication === undefined ? {} : { publication }),
+				malformedEvents: [...malformedEvents, ...unfinished],
+			});
+		},
+	};
+}
+
+export function scoreSearchDiagnostics(
+	trace: SciFactE2ETrace,
+	expectedDocumentIds: readonly string[],
+): SciFactSearchDiagnostics {
+	const expected = new Set(expectedDocumentIds);
+	const seen = new Set<string>();
+	const overlapBySearch: number[] = [];
+	let firstExpectedDocument: SciFactSearchDiagnostics["firstExpectedDocument"];
+
+	for (const [searchIndex, search] of trace.searches.entries()) {
+		const documents = new Set(search.resultIds.map((result) => result.documentId));
+		const repeated = [...documents].filter((documentId) => seen.has(documentId)).length;
+		overlapBySearch.push(documents.size === 0 ? 0 : repeated / documents.size);
+		if (firstExpectedDocument === undefined) {
+			for (const [rank, result] of search.resultIds.entries()) {
+				if (expected.has(result.documentId)) {
+					firstExpectedDocument = { documentId: result.documentId, searchIndex, rank: rank + 1 };
+					break;
+				}
+			}
+		}
+		for (const documentId of documents) seen.add(documentId);
+	}
+	return {
+		overlapBySearch,
+		...(firstExpectedDocument === undefined ? {} : { firstExpectedDocument }),
+	};
+}
