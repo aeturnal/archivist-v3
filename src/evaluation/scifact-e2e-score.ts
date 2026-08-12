@@ -1,0 +1,259 @@
+import type { GroundedAnswer } from "../domain/contracts.js";
+import type { SciFactE2ESelectionGroup } from "./scifact-e2e-manifest.js";
+import { scoreSearchDiagnostics, type SciFactE2ETrace } from "./scifact-e2e-trace.js";
+import type { SciFactJudgment } from "./scifact-reasoning-source.js";
+
+export type SciFactE2EStance = SciFactJudgment | "UNSCORABLE";
+
+type VerificationQuestion = {
+	readonly id: string;
+	readonly kind: "verification";
+	readonly selectionGroup: Extract<SciFactE2ESelectionGroup, "random" | "difficult">;
+	readonly expectedJudgment: SciFactJudgment;
+	readonly expectedDocumentIds: readonly string[];
+	readonly expectedRationales?: readonly {
+		readonly documentId: string;
+		readonly rationaleSets: readonly (readonly string[])[];
+	}[];
+};
+
+export interface SciFactE2EIssuedCitation {
+	readonly evidenceId: string;
+	readonly documentId: string;
+	readonly quote: string;
+}
+
+export interface SciFactE2EScoreInput {
+	readonly question: VerificationQuestion;
+	readonly trace: SciFactE2ETrace;
+	readonly issuedCitations: readonly SciFactE2EIssuedCitation[];
+	readonly latencyMs: number;
+	readonly usage?: { readonly inputTokens: number; readonly outputTokens: number };
+	readonly cost?: number;
+}
+
+export interface SciFactE2EScore {
+	readonly questionId: string;
+	readonly selectionGroup: VerificationQuestion["selectionGroup"];
+	readonly expectedJudgment: SciFactJudgment;
+	readonly automaticStance: SciFactE2EStance;
+	readonly stanceCorrect: boolean;
+	readonly citationValid: boolean;
+	readonly expectedDocumentRetrieved: boolean;
+	readonly expectedRationaleAvailable: boolean;
+	readonly correctStanceWithValidCitation: boolean;
+	readonly searchCount: number;
+	readonly overlapBySearch: readonly number[];
+	readonly firstExpectedDocumentSearchIndex?: number;
+	readonly evidenceReadAttempted: boolean;
+	readonly evidenceReadSucceeded: boolean;
+	readonly publicationSucceeded: boolean;
+	readonly latencyMs: number;
+	readonly usage: { readonly inputTokens: number; readonly outputTokens: number };
+	readonly cost: number;
+	readonly manualReview?: "";
+}
+
+export interface SciFactE2EMetricsSummary {
+	readonly count: number;
+	readonly scorableCount: number;
+	readonly unscorableCount: number;
+	readonly agreementRate: number | null;
+	readonly confusionMatrix: Record<SciFactJudgment, Record<SciFactJudgment, number>>;
+	readonly citationValidityRate: number | null;
+	readonly expectedDocumentRetrievalRate: number | null;
+	readonly rationaleAvailabilityRate: number | null;
+	readonly correctStanceWithValidCitationRate: number | null;
+	readonly searchCountDistribution: Record<number, number>;
+	readonly meanOverlap: number | null;
+	readonly laterSearchLiftRate: number | null;
+	readonly evidenceReadAttemptRate: number | null;
+	readonly evidenceReadSuccessRate: number | null;
+	readonly publicationSuccessRate: number | null;
+	readonly totalLatencyMs: number;
+	readonly totalUsage: { readonly inputTokens: number; readonly outputTokens: number };
+	readonly totalCost: number;
+}
+
+export interface SciFactE2EMetrics extends SciFactE2EMetricsSummary {
+	readonly bySelectionGroup: Record<VerificationQuestion["selectionGroup"], SciFactE2EMetricsSummary>;
+	readonly byExpectedJudgment: Record<SciFactJudgment, SciFactE2EMetricsSummary>;
+}
+
+const insufficientLimitations = new Set([
+	"the available evidence is insufficient to determine whether the statement is supported or contradicted.",
+	"the evidence is insufficient to determine whether the statement is supported or contradicted.",
+]);
+const supportCues = [
+	"yes, the evidence supports the quoted statement.",
+	"the evidence supports the quoted statement.",
+	"the evidence does not contradict the quoted statement.",
+];
+const contradictCues = [
+	"no, the evidence contradicts the quoted statement.",
+	"the evidence contradicts the quoted statement.",
+	"the evidence does not support the quoted statement.",
+	"the opposite is true.",
+];
+const judgments: readonly SciFactJudgment[] = ["SUPPORT", "CONTRADICT", "NOT_ENOUGH_EVIDENCE"];
+
+function normalized(text: string): string {
+	return text.normalize("NFKC").replace(/\s+/gu, " ").trim().toLocaleLowerCase("en-US");
+}
+
+function beginsWithCue(text: string, cues: readonly string[]): boolean {
+	const value = normalized(text);
+	return cues.some((cue) => value.startsWith(cue));
+}
+
+export function deriveSciFactE2EStance(answer: GroundedAnswer): SciFactE2EStance {
+	if (answer.status === "no_evidence" || answer.status === "retrieval_error") return "NOT_ENOUGH_EVIDENCE";
+	if (answer.status === "partial" || answer.status === "weak_evidence") return "UNSCORABLE";
+	const claims = answer.sections.flatMap((section) => section.claims);
+	if (claims.length === 0) {
+		return answer.limitations.some((limitation) => insufficientLimitations.has(normalized(limitation)))
+			? "NOT_ENOUGH_EVIDENCE"
+			: "UNSCORABLE";
+	}
+	if (claims.length !== 1 || answer.limitations.length > 0) return "UNSCORABLE";
+	if (beginsWithCue(claims[0]!.text, supportCues)) return "SUPPORT";
+	if (beginsWithCue(claims[0]!.text, contradictCues)) return "CONTRADICT";
+	return "UNSCORABLE";
+}
+
+function rate(numerator: number, denominator: number): number | null {
+	return denominator === 0 ? null : numerator / denominator;
+}
+
+function emptyConfusionMatrix(): Record<SciFactJudgment, Record<SciFactJudgment, number>> {
+	return Object.fromEntries(judgments.map((expected) => [
+		expected,
+		Object.fromEntries(judgments.map((actual) => [actual, 0])),
+	])) as Record<SciFactJudgment, Record<SciFactJudgment, number>>;
+}
+
+function citationValid(answer: GroundedAnswer | undefined, issued: readonly SciFactE2EIssuedCitation[]): boolean {
+	if (answer === undefined) return false;
+	const citations = answer.sections.flatMap((section) => section.claims.flatMap((claim) => claim.citations));
+	return citations.every((citation) => issued.some((issuedCitation) =>
+		issuedCitation.evidenceId === citation.evidenceId && issuedCitation.quote === citation.quote,
+	));
+}
+
+function rationaleAvailable(
+	rationales: VerificationQuestion["expectedRationales"],
+	issued: readonly SciFactE2EIssuedCitation[],
+): boolean {
+	if (rationales === undefined || rationales.length === 0) return false;
+	return rationales.some((evidence) => evidence.rationaleSets.some((set) => set.every((sentence) =>
+		issued.some((citation) => citation.documentId === evidence.documentId && normalized(citation.quote).includes(normalized(sentence))),
+	)));
+}
+
+export function scoreSciFactE2EQuestion(input: SciFactE2EScoreInput): SciFactE2EScore {
+	const { question, trace } = input;
+	const diagnostics = scoreSearchDiagnostics(trace, question.expectedDocumentIds);
+	const answer = trace.publication?.answer;
+	const automaticStance = answer === undefined ? "UNSCORABLE" : deriveSciFactE2EStance(answer);
+	const stanceCorrect = automaticStance === question.expectedJudgment;
+	const validCitation = citationValid(answer, input.issuedCitations);
+	const expectedDocumentRetrieved = diagnostics.firstExpectedDocument !== undefined;
+	return {
+		questionId: question.id,
+		selectionGroup: question.selectionGroup,
+		expectedJudgment: question.expectedJudgment,
+		automaticStance,
+		stanceCorrect,
+		citationValid: validCitation,
+		expectedDocumentRetrieved,
+		expectedRationaleAvailable: rationaleAvailable(question.expectedRationales, input.issuedCitations),
+		correctStanceWithValidCitation: stanceCorrect && validCitation,
+		searchCount: trace.searches.length,
+		overlapBySearch: diagnostics.overlapBySearch,
+		...(diagnostics.firstExpectedDocument === undefined ? {} : { firstExpectedDocumentSearchIndex: diagnostics.firstExpectedDocument.searchIndex }),
+		evidenceReadAttempted: trace.evidenceReads.attempts.length > 0,
+		evidenceReadSucceeded: trace.evidenceReads.successes.length > 0,
+		publicationSucceeded: trace.publication !== undefined,
+		latencyMs: input.latencyMs,
+		usage: input.usage ?? { inputTokens: 0, outputTokens: 0 },
+		cost: input.cost ?? 0,
+	};
+}
+
+function summarize(rows: readonly SciFactE2EScore[]): SciFactE2EMetricsSummary {
+	const confusionMatrix = emptyConfusionMatrix();
+	let scorableCount = 0;
+	let correctCount = 0;
+	let citationsValid = 0;
+	let documentsRetrieved = 0;
+	let rationalesAvailable = 0;
+	let correctWithCitation = 0;
+	let laterSearchLift = 0;
+	let evidenceReadAttempted = 0;
+	let evidenceReadSucceeded = 0;
+	let publicationSucceeded = 0;
+	let totalLatencyMs = 0;
+	let inputTokens = 0;
+	let outputTokens = 0;
+	let totalCost = 0;
+	const searchCountDistribution: Record<number, number> = {};
+	const overlap: number[] = [];
+
+	for (const row of rows) {
+		if (row.automaticStance !== "UNSCORABLE") {
+			scorableCount++;
+			confusionMatrix[row.expectedJudgment][row.automaticStance]++;
+			if (row.stanceCorrect) correctCount++;
+		}
+		if (row.citationValid) citationsValid++;
+		if (row.expectedDocumentRetrieved) documentsRetrieved++;
+		if (row.expectedRationaleAvailable) rationalesAvailable++;
+		if (row.correctStanceWithValidCitation) correctWithCitation++;
+		if (row.firstExpectedDocumentSearchIndex !== undefined && row.firstExpectedDocumentSearchIndex > 0) laterSearchLift++;
+		if (row.evidenceReadAttempted) evidenceReadAttempted++;
+		if (row.evidenceReadSucceeded) evidenceReadSucceeded++;
+		if (row.publicationSucceeded) publicationSucceeded++;
+		searchCountDistribution[row.searchCount] = (searchCountDistribution[row.searchCount] ?? 0) + 1;
+		overlap.push(...row.overlapBySearch);
+		totalLatencyMs += row.latencyMs;
+		inputTokens += row.usage.inputTokens;
+		outputTokens += row.usage.outputTokens;
+		totalCost += row.cost;
+	}
+
+	return {
+		count: rows.length,
+		scorableCount,
+		unscorableCount: rows.length - scorableCount,
+		agreementRate: rate(correctCount, scorableCount),
+		confusionMatrix,
+		citationValidityRate: rate(citationsValid, rows.length),
+		expectedDocumentRetrievalRate: rate(documentsRetrieved, rows.length),
+		rationaleAvailabilityRate: rate(rationalesAvailable, rows.length),
+		correctStanceWithValidCitationRate: rate(correctWithCitation, rows.length),
+		searchCountDistribution,
+		meanOverlap: rate(overlap.reduce((total, value) => total + value, 0), overlap.length),
+		laterSearchLiftRate: rate(laterSearchLift, rows.length),
+		evidenceReadAttemptRate: rate(evidenceReadAttempted, rows.length),
+		evidenceReadSuccessRate: rate(evidenceReadSucceeded, rows.length),
+		publicationSuccessRate: rate(publicationSucceeded, rows.length),
+		totalLatencyMs,
+		totalUsage: { inputTokens, outputTokens },
+		totalCost,
+	};
+}
+
+export function summarizeSciFactE2E(rows: readonly SciFactE2EScore[]): SciFactE2EMetrics {
+	return {
+		...summarize(rows),
+		bySelectionGroup: {
+			random: summarize(rows.filter((row) => row.selectionGroup === "random")),
+			difficult: summarize(rows.filter((row) => row.selectionGroup === "difficult")),
+		},
+		byExpectedJudgment: {
+			SUPPORT: summarize(rows.filter((row) => row.expectedJudgment === "SUPPORT")),
+			CONTRADICT: summarize(rows.filter((row) => row.expectedJudgment === "CONTRADICT")),
+			NOT_ENOUGH_EVIDENCE: summarize(rows.filter((row) => row.expectedJudgment === "NOT_ENOUGH_EVIDENCE")),
+		},
+	};
+}
