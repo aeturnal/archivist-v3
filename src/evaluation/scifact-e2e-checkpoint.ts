@@ -113,7 +113,7 @@ function resultRow(value: unknown, allowedQuestionIds?: ReadonlySet<string>): Sc
 	const id = questionId(row.questionId);
 	if ((row.kind !== "verification" && row.kind !== "natural") || (row.selectionGroup !== "random" && row.selectionGroup !== "difficult" && row.selectionGroup !== "natural") || (row.kind === "verification") !== (row.selectionGroup !== "natural") || !allowedQuestionIds?.has(id)) throw new Error("Invalid SciFact E2E checkpoint result row.");
 	const parsedScore = row.score === undefined ? undefined : score(row.score);
-	if ((row.kind === "verification") !== (parsedScore !== undefined) || parsedScore?.questionId !== id || parsedScore?.selectionGroup !== row.selectionGroup) throw new Error("Invalid SciFact E2E checkpoint result score.");
+	if ((row.kind === "verification") !== (parsedScore !== undefined) || (parsedScore !== undefined && (parsedScore.questionId !== id || parsedScore.selectionGroup !== row.selectionGroup))) throw new Error("Invalid SciFact E2E checkpoint result score.");
 	return { questionId: id, kind: row.kind, selectionGroup: row.selectionGroup, attempt: attempt(row.attempt), ...(parsedScore === undefined ? {} : { score: parsedScore }) };
 }
 function checkpoint(value: unknown): Checkpoint {

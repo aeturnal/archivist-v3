@@ -94,7 +94,7 @@ it("rejects unsupported keys, duplicate IDs, source mismatches, and non-train so
 
 	await writeFile(path, text.replace('"version": "scifact-e2e-train-v1"', '"version": "scifact-e2e-train-v1", "extra": true'));
 	await expect(loadSciFactE2EManifest(path, split, reasoning)).rejects.toThrow();
-	await writeFile(path, text.replace('"natural-5"', '"verification-random-1"'));
+	await writeFile(path, text.replace('"id":"25"', '"id":"1"'));
 	await expect(loadSciFactE2EManifest(path, split, reasoning)).rejects.toThrow();
 	await writeFile(path, text.replace('"expectedJudgment":"SUPPORT"', '"expectedJudgment":"CONTRADICT"'));
 	await expect(loadSciFactE2EManifest(path, split, reasoning)).rejects.toThrow();

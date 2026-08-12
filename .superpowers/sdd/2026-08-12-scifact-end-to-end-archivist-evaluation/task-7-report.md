@@ -1,0 +1,53 @@
+# Task 7 Report: Cost-gated sequential orchestration
+
+## RED
+
+Created `test/evaluation/scifact-e2e.test.ts` before the orchestrator.
+
+```text
+$ npx vitest --run test/evaluation/scifact-e2e.test.ts
+FAIL  test/evaluation/scifact-e2e.test.ts
+Error: Cannot find module '../../src/evaluation/scifact-e2e.js'
+Test Files  1 failed
+Tests  no tests
+```
+
+## Files
+
+- `src/evaluation/scifact-e2e.ts` — train-only, cost-gated E2E preview and sequential orchestration.
+- `test/evaluation/scifact-e2e.test.ts` — provider-free preview, checkpoint/resume, sequential runner, local scoring, and path-safety coverage.
+- `src/evaluation/scifact-e2e-checkpoint.ts` — fixes natural rows being rejected solely because they have no verification score.
+- `evaluation/scifact-e2e-train.json` — numeric IDs required by Task 6's numeric checkpoint identity/order contract.
+- `test/evaluation/scifact-e2e-manifest.test.ts` — updates the duplicate-ID mutation for numeric IDs.
+
+## GREEN / verification
+
+```text
+$ npx vitest --run test/evaluation/scifact-e2e-manifest.test.ts test/evaluation/scifact-e2e-checkpoint.test.ts test/evaluation/scifact-e2e.test.ts
+Test Files  3 passed (1 skipped)
+Tests  12 passed (1 skipped)
+```
+
+```text
+$ npm run typecheck
+> tsc -p tsconfig.json --noEmit
+(exit 0)
+```
+
+```text
+$ git diff --check
+(exit 0)
+```
+
+Vitest emitted only Node's existing SQLite experimental warning. Tests are local and provider-free.
+
+## Self-review
+
+- Preview validates train split, dedicated matching home, complete current-fingerprint corpus, numeric 25-question balance, output containment, and existing checkpoint identity without credential checks, runner calls, embeddings, or output creation.
+- Confirmed runs create/open the checkpoint before credentials, then await one fresh runner attempt at a time in numeric order. Provider errors stop without saving that attempt; stable invalid attempts save and resume exactly.
+- The runner receives only public question text. Expected documents/rationales are joined locally after an attempt and only verification rows receive gold scoring. Publication uses checkpoint-owned complete rows and leaves exactly the checkpoint store's final pair.
+- Output containment resolves the nearest existing ancestor and physical source/home paths, including symlinked output ancestors.
+
+## Concerns
+
+No provider run was made. The explicitly requested cost confirmation remains required for one.
