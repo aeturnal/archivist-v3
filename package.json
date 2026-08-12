@@ -13,6 +13,8 @@
     "dist",
     "!dist/evaluation/scifact-reasoning*.js",
     "!dist/evaluation/scifact-retrieval-run.js",
+    "!dist/evaluation/scifact-e2e*.js",
+    "!dist/scripts/evaluate-scifact-e2e.js",
     "resources",
     "README.md",
     "docs/layer-1.md",

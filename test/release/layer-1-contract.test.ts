@@ -321,7 +321,8 @@ it("packs only the release runtime allowlist without creating a tarball", async 
 		expect(paths).not.toContain(`dist/pi/${privatePiState}`);
 	}
 	for (const path of paths) {
-		expect(path).not.toMatch(/^dist\/evaluation\/scifact-(?:reasoning[^/]*|retrieval-run)\.js$/);
+		expect(path).not.toMatch(/^dist\/evaluation\/scifact-(?:reasoning[^/]*|retrieval-run|e2e[^/]*)\.js$/);
+		expect(path).not.toBe("dist/scripts/evaluate-scifact-e2e.js");
 	}
 	await expectMissing(tarball);
 });
