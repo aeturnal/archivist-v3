@@ -46,3 +46,40 @@ Vitest emitted Node's existing SQLite experimental warning only.
 ## Concerns
 
 No paid provider run was made. A dedicated evaluation home and explicit `--confirm-provider-cost` remain required.
+
+## Fix round 1: packed npm-script preflight
+
+### RED
+
+Added a real packed-install regression to `test/release/layer-1-contract.test.ts`. Before the fix:
+
+```text
+$ npx vitest --run test/release/layer-1-contract.test.ts
+FAIL rejects the end-to-end command from a real packed installation before resolving tsx
+Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/tmp/.../package/scripts/evaluate-scifact-e2e.ts'
+```
+
+The packed archive contains `package.json` but excludes `scripts/`; therefore npm reached `tsx` before the TypeScript CLI's own guard.
+
+### Fix
+
+- `package.json` now runs a Node-stdlib `existsSync` preflight in `eval:scifact:e2e`. It prints the stable source-checkout-only error and exits before resolving `tsx` when the source script is absent.
+- The release regression packs, extracts, and executes the actual package command. No evaluator launcher, evaluator package files, or dependencies were added.
+
+### Verification
+
+```text
+$ npx vitest --run test/scripts/evaluate-scifact-e2e.test.ts test/release/layer-1-contract.test.ts
+Test Files  2 passed (2)
+Tests  14 passed (14)
+```
+
+```text
+$ npm run typecheck
+> tsc -p tsconfig.json --noEmit
+(exit 0)
+```
+
+### Concerns
+
+No paid provider run was made.

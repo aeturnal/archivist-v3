@@ -1,9 +1,10 @@
 import { execFile as execFileCallback } from "node:child_process";
-import { access, mkdtemp, readFile, rm, stat, symlink } from "node:fs/promises";
+import { access, mkdtemp, readFile, readdir, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
+import { x as extractTar } from "tar";
 
 const execFile = promisify(execFileCallback);
 const commandTimeoutMs = 120_000;
@@ -266,6 +267,23 @@ it.skipIf(process.platform === "win32")("runs through an npm-style executable sy
 			timeout: commandTimeoutMs,
 		});
 		expect(parseJson(stdout)).toMatchObject({ registry: "ready", index: "ready" });
+	} finally {
+		await rm(directory, { force: true, recursive: true });
+	}
+});
+
+it("rejects the end-to-end command from a real packed installation before resolving tsx", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "archivist-packed-e2e-"));
+	const npm = npmCommand(process.platform);
+	try {
+		await execFile(npm.file, ["run", "build"], { shell: npm.shell, timeout: commandTimeoutMs });
+		await execFile(npm.file, ["pack", "--pack-destination", directory], { shell: npm.shell, timeout: commandTimeoutMs });
+		const tarball = (await readdir(directory)).find((name) => name.endsWith(".tgz"));
+		if (tarball === undefined) throw new Error("npm pack did not create a tarball.");
+		await extractTar({ file: join(directory, tarball), cwd: directory });
+		await expect(execFile(npm.file, ["run", "eval:scifact:e2e"], { cwd: join(directory, "package"), shell: npm.shell, timeout: commandTimeoutMs })).rejects.toMatchObject({
+			stderr: expect.stringContaining("SciFact end-to-end evaluation requires a source checkout."),
+		});
 	} finally {
 		await rm(directory, { force: true, recursive: true });
 	}
