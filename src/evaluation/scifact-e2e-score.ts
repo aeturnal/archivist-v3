@@ -38,10 +38,10 @@ export interface SciFactE2EScore {
 	readonly expectedJudgment: SciFactJudgment;
 	readonly automaticStance: SciFactE2EStance;
 	readonly stanceCorrect: boolean;
-	readonly citationValid: boolean;
+	readonly citationValid: boolean | null;
 	readonly expectedDocumentRetrieved: boolean;
 	readonly expectedRationaleAvailable: boolean;
-	readonly correctStanceWithValidCitation: boolean;
+	readonly correctStanceWithValidCitation: boolean | null;
 	readonly searchCount: number;
 	readonly overlapBySearch: readonly number[];
 	readonly firstExpectedDocumentSearchIndex?: number;
@@ -80,10 +80,6 @@ export interface SciFactE2EMetrics extends SciFactE2EMetricsSummary {
 	readonly byExpectedJudgment: Record<SciFactJudgment, SciFactE2EMetricsSummary>;
 }
 
-const insufficientLimitations = new Set([
-	"the available evidence is insufficient to determine whether the statement is supported or contradicted.",
-	"the evidence is insufficient to determine whether the statement is supported or contradicted.",
-]);
 const supportCues = [
 	"yes, the evidence supports the quoted statement.",
 	"the evidence supports the quoted statement.",
@@ -102,22 +98,24 @@ function normalized(text: string): string {
 }
 
 function beginsWithCue(text: string, cues: readonly string[]): boolean {
-	const value = normalized(text);
-	return cues.some((cue) => value.startsWith(cue));
+	return cues.some((cue) => text.startsWith(cue));
+}
+
+function hasCue(text: string, cues: readonly string[]): boolean {
+	return cues.some((cue) => text.includes(cue));
 }
 
 export function deriveSciFactE2EStance(answer: GroundedAnswer): SciFactE2EStance {
 	if (answer.status === "no_evidence" || answer.status === "retrieval_error") return "NOT_ENOUGH_EVIDENCE";
 	if (answer.status === "partial" || answer.status === "weak_evidence") return "UNSCORABLE";
 	const claims = answer.sections.flatMap((section) => section.claims);
-	if (claims.length === 0) {
-		return answer.limitations.some((limitation) => insufficientLimitations.has(normalized(limitation)))
-			? "NOT_ENOUGH_EVIDENCE"
-			: "UNSCORABLE";
-	}
 	if (claims.length !== 1 || answer.limitations.length > 0) return "UNSCORABLE";
-	if (beginsWithCue(claims[0]!.text, supportCues)) return "SUPPORT";
-	if (beginsWithCue(claims[0]!.text, contradictCues)) return "CONTRADICT";
+	const claim = normalized(claims[0]!.text);
+	const supports = beginsWithCue(claim, supportCues);
+	const contradicts = beginsWithCue(claim, contradictCues);
+	if ((supports && hasCue(claim, contradictCues)) || (contradicts && hasCue(claim, supportCues))) return "UNSCORABLE";
+	if (supports) return "SUPPORT";
+	if (contradicts) return "CONTRADICT";
 	return "UNSCORABLE";
 }
 
@@ -132,8 +130,9 @@ function emptyConfusionMatrix(): Record<SciFactJudgment, Record<SciFactJudgment,
 	])) as Record<SciFactJudgment, Record<SciFactJudgment, number>>;
 }
 
-function citationValid(answer: GroundedAnswer | undefined, issued: readonly SciFactE2EIssuedCitation[]): boolean {
+function citationValid(answer: GroundedAnswer | undefined, issued: readonly SciFactE2EIssuedCitation[]): boolean | null {
 	if (answer === undefined) return false;
+	if (answer.status === "no_evidence" || answer.status === "retrieval_error") return null;
 	const citations = answer.sections.flatMap((section) => section.claims.flatMap((claim) => claim.citations));
 	return citations.every((citation) => issued.some((issuedCitation) =>
 		issuedCitation.evidenceId === citation.evidenceId && issuedCitation.quote === citation.quote,
@@ -167,7 +166,7 @@ export function scoreSciFactE2EQuestion(input: SciFactE2EScoreInput): SciFactE2E
 		citationValid: validCitation,
 		expectedDocumentRetrieved,
 		expectedRationaleAvailable: rationaleAvailable(question.expectedRationales, input.issuedCitations),
-		correctStanceWithValidCitation: stanceCorrect && validCitation,
+		correctStanceWithValidCitation: validCitation === null ? null : stanceCorrect && validCitation,
 		searchCount: trace.searches.length,
 		overlapBySearch: diagnostics.overlapBySearch,
 		...(diagnostics.firstExpectedDocument === undefined ? {} : { firstExpectedDocumentSearchIndex: diagnostics.firstExpectedDocument.searchIndex }),
@@ -184,7 +183,9 @@ function summarize(rows: readonly SciFactE2EScore[]): SciFactE2EMetricsSummary {
 	const confusionMatrix = emptyConfusionMatrix();
 	let scorableCount = 0;
 	let correctCount = 0;
+	let citationApplicable = 0;
 	let citationsValid = 0;
+	let correctWithCitationApplicable = 0;
 	let documentsRetrieved = 0;
 	let rationalesAvailable = 0;
 	let correctWithCitation = 0;
@@ -205,10 +206,16 @@ function summarize(rows: readonly SciFactE2EScore[]): SciFactE2EMetricsSummary {
 			confusionMatrix[row.expectedJudgment][row.automaticStance]++;
 			if (row.stanceCorrect) correctCount++;
 		}
-		if (row.citationValid) citationsValid++;
+		if (row.citationValid !== null) {
+			citationApplicable++;
+			if (row.citationValid) citationsValid++;
+		}
 		if (row.expectedDocumentRetrieved) documentsRetrieved++;
 		if (row.expectedRationaleAvailable) rationalesAvailable++;
-		if (row.correctStanceWithValidCitation) correctWithCitation++;
+		if (row.correctStanceWithValidCitation !== null) {
+			correctWithCitationApplicable++;
+			if (row.correctStanceWithValidCitation) correctWithCitation++;
+		}
 		if (row.firstExpectedDocumentSearchIndex !== undefined && row.firstExpectedDocumentSearchIndex > 0) laterSearchLift++;
 		if (row.evidenceReadAttempted) evidenceReadAttempted++;
 		if (row.evidenceReadSucceeded) evidenceReadSucceeded++;
@@ -227,10 +234,10 @@ function summarize(rows: readonly SciFactE2EScore[]): SciFactE2EMetricsSummary {
 		unscorableCount: rows.length - scorableCount,
 		agreementRate: rate(correctCount, scorableCount),
 		confusionMatrix,
-		citationValidityRate: rate(citationsValid, rows.length),
+		citationValidityRate: rate(citationsValid, citationApplicable),
 		expectedDocumentRetrievalRate: rate(documentsRetrieved, rows.length),
 		rationaleAvailabilityRate: rate(rationalesAvailable, rows.length),
-		correctStanceWithValidCitationRate: rate(correctWithCitation, rows.length),
+		correctStanceWithValidCitationRate: rate(correctWithCitation, correctWithCitationApplicable),
 		searchCountDistribution,
 		meanOverlap: rate(overlap.reduce((total, value) => total + value, 0), overlap.length),
 		laterSearchLiftRate: rate(laterSearchLift, rows.length),
