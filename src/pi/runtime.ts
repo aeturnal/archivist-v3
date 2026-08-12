@@ -349,8 +349,10 @@ function isContainedPath(directory: string, candidate: string): boolean {
 function isArchivistSessionManager(
 	sessionManager: SessionManager,
 	layout: ArchivistContainer["layout"],
+	allowInMemory = false,
 ): boolean {
 	try {
+		if (allowInMemory && !sessionManager.isPersisted()) return true;
 		const sessionsDir = assertContained(layout, layout.sessionsDir);
 		if (assertContained(layout, sessionManager.getSessionDir()) !== sessionsDir) {
 			return false;
@@ -506,9 +508,17 @@ export async function createArchivistRuntime(
 	container: ArchivistContainer,
 	launchCwd: string,
 	selection?: RuntimeSelection,
+	options?: { readonly inMemory?: boolean },
 ): Promise<ArchivistRuntime> {
 	const piDir = dirname(container.layout.piAuth);
 	const settingsManager = await createIsolatedPiSettingsManager(container.layout);
+	const inMemory = options?.inMemory === true;
+	if (inMemory) {
+		settingsManager.applyOverrides({
+			compaction: { enabled: false },
+			retry: { enabled: false },
+		});
+	}
 	const savedProvider = settingsManager.getDefaultProvider();
 	const savedModelId = settingsManager.getDefaultModel();
 	const savedThinking = settingsManager.getDefaultThinkingLevel();
@@ -584,7 +594,7 @@ export async function createArchivistRuntime(
 				"The Archivist session working directory cannot change.",
 			);
 		}
-		if (!isArchivistSessionManager(sessionManager, container.layout)) {
+		if (!isArchivistSessionManager(sessionManager, container.layout, inMemory)) {
 			throw stableError(
 				"ARCHIVIST_PI_SESSION_INVALID",
 				"The Archivist session location is invalid.",
@@ -633,10 +643,9 @@ export async function createArchivistRuntime(
 				: {}),
 		};
 	};
-	const sessionManager = SessionManager.create(
-		launchCwd,
-		container.layout.sessionsDir,
-	);
+	const sessionManager = inMemory
+		? SessionManager.inMemory(launchCwd)
+		: SessionManager.create(launchCwd, container.layout.sessionsDir);
 	const runtime = await createAgentSessionRuntime(createRuntime, {
 		cwd: launchCwd,
 		agentDir: piDir,

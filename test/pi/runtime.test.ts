@@ -347,6 +347,63 @@ it("isolates Pi managers and resources while using the launch directory and Arch
 	}
 });
 
+it("creates a fresh in-memory normal runtime for evaluation", async () => {
+	const app = await appWithCredential();
+	const launchCwd = resolve(app.layout.home, "launch-workspace");
+	await mkdir(launchCwd);
+	const sessionCreates = vi.spyOn(SessionManager, "create");
+	const inMemorySessions = vi.spyOn(SessionManager, "inMemory");
+
+	const first = await createArchivistRuntime(app, launchCwd, selection, { inMemory: true });
+	const second = await createArchivistRuntime(app, launchCwd, selection, { inMemory: true });
+	try {
+		expect(sessionCreates).not.toHaveBeenCalled();
+		expect(inMemorySessions).toHaveBeenNthCalledWith(1, launchCwd);
+		expect(inMemorySessions).toHaveBeenNthCalledWith(2, launchCwd);
+		expect(first.session.sessionManager.isPersisted()).toBe(false);
+		expect(first.session.sessionManager.getSessionFile()).toBeUndefined();
+		expect(first.services.settingsManager.getCompactionEnabled()).toBe(false);
+		expect(first.services.settingsManager.getRetryEnabled()).toBe(false);
+		expect(first.session.model).toMatchObject({ provider: "openai", id: "gpt-5" });
+		expect(first.session.thinkingLevel).toBe("medium");
+		expect(first.session.getActiveToolNames()).toEqual(expect.arrayContaining(expectedToolNames));
+		expect(first.session.resourceLoader.getAgentsFiles().agentsFiles).toEqual([
+			expect.objectContaining({ path: resolve("resources/main-agent/AGENTS.md") }),
+		]);
+		const created = vi.mocked(createAgentSessionFromServices).mock.calls;
+		const firstTools = created[0]?.[0].customTools;
+		const secondTools = created[1]?.[0].customTools;
+		if (firstTools === undefined || secondTools === undefined) {
+			throw new Error("Expected normal Archivist tools.");
+		}
+		expect(second.services.publicationTurn).not.toBe(first.services.publicationTurn);
+		expect(second.services.publicationTurn.searches()).toEqual([]);
+		const firstSearches = await Promise.all([
+			executeTool(firstTools, "search_corpus", { question: "first search" }),
+			executeTool(firstTools, "search_corpus", { question: "second search" }),
+			executeTool(firstTools, "search_corpus", { question: "third search" }),
+		]);
+		expect(firstSearches.map(firstTextContent)).toEqual([
+			expect.stringMatching(/^Search 1 of 3/),
+			expect.stringMatching(/^Search 2 of 3/),
+			expect.stringMatching(/^Search 3 of 3/),
+		]);
+		expect((await executeTool(firstTools, "search_corpus", {
+			question: "fourth search",
+		})).details).toMatchObject({ code: "ARCHIVIST_SEARCH_LIMIT" });
+		expect(firstTextContent(await executeTool(secondTools, "search_corpus", {
+			question: "fresh search",
+		}))).toMatch(/^Search 1 of 3/);
+		first.services.publicationTurn.recordSearch({
+			kind: "success",
+			queryRunId: "first-evaluation-turn" as never,
+			results: [],
+		});
+	} finally {
+		await Promise.all([first.dispose(), second.dispose()]);
+	}
+});
+
 it("keeps new, resumed, and forked sessions in the launch directory and private session directory", async () => {
 	const app = await appWithCredential();
 	const launchCwd = resolve(app.layout.home, "launch-workspace");
