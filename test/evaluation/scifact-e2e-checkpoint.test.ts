@@ -1,0 +1,115 @@
+import { lstat, mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { beforeEach, expect, it, vi } from "vitest";
+import { temporaryDirectory } from "../helpers.js";
+
+const fs = vi.hoisted(() => ({
+	writeFile: vi.fn(), rename: vi.fn(),
+	realWriteFile: undefined as undefined | typeof import("node:fs/promises").writeFile,
+	realRename: undefined as undefined | typeof import("node:fs/promises").rename,
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	fs.realWriteFile = actual.writeFile; fs.realRename = actual.rename;
+	fs.writeFile.mockImplementation(actual.writeFile); fs.rename.mockImplementation(actual.rename);
+	return { ...actual, writeFile: fs.writeFile, rename: fs.rename };
+});
+
+import {
+	openSciFactE2ECheckpoint, SCIFACT_E2E_CHECKPOINT_VERSION,
+	type SciFactE2ECheckpointIdentity, type SciFactE2EResultRow,
+} from "../../src/evaluation/scifact-e2e-checkpoint.js";
+
+const identity: SciFactE2ECheckpointIdentity = {
+	manifestSha256: "manifest", bundledPolicySha256: "policy", corpusFingerprint: "corpus",
+	model: { provider: "provider", model: "model", thinkingLevel: "high" },
+	questionIds: ["2", "10"], evaluatorVersion: "scifact-e2e-v1",
+};
+const row = (questionId: "2" | "10"): SciFactE2EResultRow => ({
+	questionId, kind: "verification", selectionGroup: "random",
+	attempt: {
+		trace: { searches: [], evidenceReads: { attempts: [], successes: [] }, malformedEvents: [] },
+		latencyMs: 12, usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, cost: 0.6 }, failure: "missing_publication",
+	},
+	score: {
+		questionId, selectionGroup: "random", expectedJudgment: "SUPPORT", automaticStance: "UNSCORABLE",
+		stanceCorrect: false, citationValid: false, expectedDocumentRetrieved: false, expectedRationaleAvailable: false,
+		correctStanceWithValidCitation: false, searchCount: 0, overlapBySearch: [], evidenceReadAttempted: false,
+		evidenceReadSucceeded: false, publicationSucceeded: false, latencyMs: 12,
+		usage: { inputTokens: 1, outputTokens: 2 }, cost: 0.6,
+	},
+});
+
+beforeEach(() => {
+	fs.writeFile.mockReset(); fs.rename.mockReset();
+	fs.writeFile.mockImplementation(fs.realWriteFile!); fs.rename.mockImplementation(fs.realRename!);
+});
+async function checkpoint(directory: string): Promise<Record<string, unknown>> {
+	return JSON.parse(await readFile(join(directory, "checkpoint.json"), "utf8")) as Record<string, unknown>;
+}
+
+it("atomically creates before work, orders numeric question IDs, resumes immutable rows", async () => {
+	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
+	await expect(openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: false })).rejects.toThrow();
+	await expect(lstat(output)).rejects.toThrow();
+	const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true });
+	expect(await checkpoint(output)).toEqual({ version: SCIFACT_E2E_CHECKPOINT_VERSION, identity, resultRows: [] });
+	await store.saveResult(row("10")); await store.saveResult(row("2"));
+	expect((await checkpoint(output)).resultRows).toEqual([row("2"), row("10")]);
+	const saved = row("2");
+	(saved.attempt.trace.malformedEvents as string[]).push("mutated");
+	expect(store.resultRowsByQuestionId.get("2")).toEqual(row("2"));
+	expect((await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: false })).resultRowsByQuestionId).toEqual(new Map([["2", row("2")], ["10", row("10")]]));
+});
+
+it("recovers owned temporary files only on confirmed resume", async () => {
+	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
+	const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true }); await store.saveResult(row("2"));
+	const bytes = await readFile(join(output, "checkpoint.json"));
+	await Promise.all([writeFile(join(output, "checkpoint.json.tmp"), bytes), writeFile(join(output, "run.jsonl"), "partial\n"), writeFile(join(output, "metrics.json.tmp"), "partial\n")]);
+	await expect(openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: false })).resolves.toBeDefined();
+	expect(await readdir(output)).toEqual(["checkpoint.json", "checkpoint.json.tmp", "metrics.json.tmp", "run.jsonl"]);
+	await expect(openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true })).resolves.toBeDefined();
+	expect(await readdir(output)).toEqual(["checkpoint.json"]);
+});
+
+it("rejects stale identity, malformed keys, symlinks, and non-files without clobbering", async () => {
+	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
+	await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true }); const bytes = await readFile(join(output, "checkpoint.json"));
+	for (const mismatch of [
+		{ ...identity, manifestSha256: "wrong" }, { ...identity, bundledPolicySha256: "wrong" }, { ...identity, corpusFingerprint: "wrong" },
+		{ ...identity, model: { ...identity.model, model: "wrong" } }, { ...identity, model: { ...identity.model, thinkingLevel: "low" } },
+		{ ...identity, questionIds: ["10", "2"] }, { ...identity, evaluatorVersion: "wrong" as SciFactE2ECheckpointIdentity["evaluatorVersion"] },
+	]) await expect(openSciFactE2ECheckpoint({ outputDirectory: output, identity: mismatch, create: false })).rejects.toThrow();
+	expect(await readFile(join(output, "checkpoint.json"))).toEqual(bytes);
+	await writeFile(join(output, "checkpoint.json"), JSON.stringify({ version: SCIFACT_E2E_CHECKPOINT_VERSION, identity, resultRows: [row("2")], extra: true }));
+	await expect(openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: false })).rejects.toThrow();
+	await mkdir(join(root, "link-output")); await writeFile(join(root, "target"), "x");
+	await symlink(join(root, "target"), join(root, "link-output", "checkpoint.json"));
+	await expect(openSciFactE2ECheckpoint({ outputDirectory: join(root, "link-output"), identity, create: false })).rejects.toThrow();
+});
+
+it("preserves the checkpoint through atomic save/publication failures and closes only after publication", async () => {
+	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
+	const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true }); const initial = await readFile(join(output, "checkpoint.json"));
+	fs.rename.mockRejectedValueOnce(new Error("rename failed"));
+	await expect(store.saveResult(row("2"))).rejects.toThrow("rename failed"); expect(await readFile(join(output, "checkpoint.json"))).toEqual(initial);
+	await store.saveResult(row("2"));
+	fs.writeFile.mockImplementationOnce(fs.realWriteFile!).mockRejectedValueOnce(new Error("metrics failed"));
+	await expect(store.publish({ totals: { questions: 1 } })).rejects.toThrow("metrics failed");
+	expect(await readdir(output)).toEqual(["checkpoint.json"]);
+	await store.publish({ totals: { questions: 1 } });
+	expect(await readdir(output)).toEqual(["metrics.json", "run.jsonl"]);
+	await expect(store.saveResult(row("10"))).rejects.toThrow();
+	await expect(openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true })).rejects.toThrow();
+});
+
+it("rejects duplicate, invalid, and busy writes before disk changes", async () => {
+	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
+	const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true });
+	await expect(store.saveResult({ ...row("2"), questionId: "3" } as SciFactE2EResultRow)).rejects.toThrow();
+	await store.saveResult(row("2")); await expect(store.saveResult(row("2"))).rejects.toThrow();
+	let release: (() => void) | undefined; const pending = new Promise<void>((resolve) => { release = resolve; });
+	fs.writeFile.mockImplementationOnce(async (file, contents) => { await fs.realWriteFile!(file, contents); await pending; });
+	const saving = store.saveResult(row("10")); await expect(store.publish({})).rejects.toThrow(); release!(); await saving;
+});
