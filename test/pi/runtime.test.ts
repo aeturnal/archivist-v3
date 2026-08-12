@@ -1516,6 +1516,33 @@ it("keeps the current session usable when runtime resume or import targets an ex
 	expect(fixture.runtime.session).toBe(currentSession);
 });
 
+it("blocks persisted session transitions from an in-memory runtime", async () => {
+	const app = await appWithCredential();
+	const sessionFile = resolve(app.layout.sessionsDir, "persisted-session.jsonl");
+	await writeFile(sessionFile, sessionJsonl(app.layout.home));
+	const open = vi.spyOn(SessionManager, "open");
+	const runtime = await createArchivistRuntime(app, app.layout.home, selection, {
+		inMemory: true,
+	});
+	const session = runtime.session;
+	const sessionManager = session.sessionManager;
+	try {
+		expect(sessionManager.getSessionFile()).toBeUndefined();
+		await expect(runtime.switchSession(sessionFile)).rejects.toMatchObject({
+			code: "ARCHIVIST_PI_SESSION_INVALID",
+		});
+		await expect(runtime.importFromJsonl(sessionFile)).rejects.toMatchObject({
+			code: "ARCHIVIST_PI_SESSION_INVALID",
+		});
+		expect(open).not.toHaveBeenCalled();
+		expect(runtime.session).toBe(session);
+		expect(runtime.session.sessionManager).toBe(sessionManager);
+		expect(sessionManager.getSessionFile()).toBeUndefined();
+	} finally {
+		await runtime.dispose();
+	}
+});
+
 it("rejects a symlinked resume candidate before SessionManager can open its external target", async () => {
 	const app = await appWithCredential();
 	const fixture = await createWithFakeRuntime(app);

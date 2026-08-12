@@ -49,3 +49,40 @@ All tests use the local fake embedding provider; no provider call is made.
 ## Concerns
 
 The option is intentionally narrow and internal-by-convention. Add a named exported options type only if another public runtime consumer needs to reference it explicitly.
+
+## Fix round 1: block persisted transitions
+
+### RED
+
+Added `blocks persisted session transitions from an in-memory runtime` before changing the runtime boundary.
+
+```text
+$ npx vitest --run test/pi/runtime.test.ts
+FAIL  test/pi/runtime.test.ts > blocks persisted session transitions from an in-memory runtime
+AssertionError: promise resolved "{ cancelled: false }" instead of rejecting
+Tests  1 failed | 67 passed (68)
+```
+
+The existing session boundary validated the private path and delegated both `switchSession()` and `importFromJsonl()` even for an in-memory runtime, allowing Pi to replace its manager with a persistent one.
+
+### Fix
+
+- Added one local shared guard in the existing session boundary before either transition can validate/open a session or delegate to Pi.
+- Passed the existing in-memory mode flag into that boundary; normal mode retains the previous validation and delegation path.
+
+### Verification
+
+```text
+$ npx vitest --run test/pi/runtime.test.ts test/pi/tools.test.ts
+Test Files  2 passed (2)
+Tests  101 passed (101)
+
+$ npm run typecheck
+> tsc -p tsconfig.json --noEmit
+(exit 0)
+
+$ git diff --check
+(exit 0)
+```
+
+The regression uses only the local fake embedding provider. It proves an in-memory runtime retains its fileless manager, calls neither Pi's session opener nor either replacement method, and that the existing default-mode delegation test remains green.

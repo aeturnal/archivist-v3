@@ -413,15 +413,26 @@ function installSessionBoundary(
 	runtime: AgentSessionRuntime,
 	layout: ArchivistContainer["layout"],
 	launchCwd: string,
+	inMemory = false,
 ): void {
+	const assertPersistentTransitionAllowed = (): void => {
+		if (inMemory) {
+			throw stableError(
+				"ARCHIVIST_PI_SESSION_INVALID",
+				"In-memory Archivist sessions cannot be resumed or imported.",
+			);
+		}
+	};
 	const switchSession = runtime.switchSession.bind(runtime);
 	runtime.switchSession = async (sessionPath, options) => {
+		assertPersistentTransitionAllowed();
 		const cwdOverride = options?.cwdOverride ?? launchCwd;
 		assertSafeResume(sessionPath, cwdOverride, layout, launchCwd);
 		return switchSession(sessionPath, { ...options, cwdOverride });
 	};
 	const importFromJsonl = runtime.importFromJsonl.bind(runtime);
 	runtime.importFromJsonl = async (inputPath, cwdOverride) => {
+		assertPersistentTransitionAllowed();
 		try {
 			const sessionFile = assertContained(layout, inputPath);
 			if (!isContainedPath(layout.sessionsDir, sessionFile)) {
@@ -652,7 +663,7 @@ export async function createArchivistRuntime(
 		sessionManager,
 	});
 	coordinator.bind(runtime.session);
-	installSessionBoundary(runtime, container.layout, launchCwd);
+	installSessionBoundary(runtime, container.layout, launchCwd, inMemory);
 		installRuntimeDisposal(runtime, settingsManager, snapshot);
 		coordinators.set(runtime, coordinator);
 		return runtime as ArchivistRuntime;
