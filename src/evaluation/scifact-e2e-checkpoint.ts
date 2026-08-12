@@ -1,5 +1,6 @@
 import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { validateGroundedAnswer, type GroundedAnswer } from "../domain/contracts.js";
 import type { SciFactE2ESelectionGroup } from "./scifact-e2e-manifest.js";
 import type { SciFactE2EAttempt, SciFactE2ERunnerIdentity } from "./scifact-e2e-session.js";
@@ -78,14 +79,24 @@ function trace(value: unknown): SciFactE2ETrace {
 	if (!Object.hasOwn(row, "publication")) return { searches, evidenceReads: { attempts: reads.attempts.map(read), successes }, malformedEvents };
 	const publication = exactObject(row.publication, ["answer", ...(Object.hasOwn(row.publication as object, "rendered") ? ["rendered"] : []), "status"], "publication");
 	if (!["grounded", "partial", "weak_evidence", "no_evidence", "retrieval_error"].includes(string(publication.status, "publication status"))) throw new Error("Invalid SciFact E2E checkpoint publication.");
-	return { searches, evidenceReads: { attempts: reads.attempts.map(read), successes }, publication: { answer: answer(publication.answer), ...(publication.rendered === undefined ? {} : { rendered: string(publication.rendered, "rendered answer") }), status: publication.status as NonNullable<SciFactE2ETrace["publication"]>["status"] }, malformedEvents };
+	const parsedAnswer = answer(publication.answer);
+	if (publication.status !== parsedAnswer.status) throw new Error("Invalid SciFact E2E checkpoint publication status.");
+	return { searches, evidenceReads: { attempts: reads.attempts.map(read), successes }, publication: { answer: parsedAnswer, ...(publication.rendered === undefined ? {} : { rendered: string(publication.rendered, "rendered answer") }), status: publication.status as NonNullable<SciFactE2ETrace["publication"]>["status"] }, malformedEvents };
 }
 function attempt(value: unknown): SciFactE2EAttempt {
 	const row = value as Record<string, unknown>;
 	if (typeof value !== "object" || value === null || Array.isArray(value) || !Object.hasOwn(row, "trace") || !Object.hasOwn(row, "latencyMs") || !Object.hasOwn(row, "usage") || Object.keys(row).some((key) => !["trace", "answer", "latencyMs", "usage", "failure"].includes(key))) throw new Error("Invalid SciFact E2E checkpoint attempt.");
 	const usage = exactObject(row.usage, ["input", "output", "cacheRead", "cacheWrite", ...(Object.hasOwn(row.usage as object, "reasoning") ? ["reasoning"] : []), "cost"], "usage");
 	if (row.failure !== undefined && !["missing_publication", "invalid_tool_output", "destructive_tool_attempt"].includes(row.failure as string)) throw new Error("Invalid SciFact E2E checkpoint failure.");
-	return { trace: trace(row.trace), ...(row.answer === undefined ? {} : { answer: answer(row.answer) }), latencyMs: nonnegative(row.latencyMs, "latency"), usage: { input: nonnegative(usage.input, "usage input"), output: nonnegative(usage.output, "usage output"), cacheRead: nonnegative(usage.cacheRead, "usage cache read"), cacheWrite: nonnegative(usage.cacheWrite, "usage cache write"), ...(usage.reasoning === undefined ? {} : { reasoning: nonnegative(usage.reasoning, "usage reasoning") }), cost: nonnegative(usage.cost, "usage cost") }, ...(row.failure === undefined ? {} : { failure: row.failure as Exclude<SciFactE2EAttempt["failure"], undefined> }) };
+	const parsedTrace = trace(row.trace);
+	const parsedAnswer = row.answer === undefined ? undefined : answer(row.answer);
+	if ((parsedAnswer === undefined && row.failure === undefined) ||
+		(row.failure === "missing_publication" && parsedAnswer !== undefined) ||
+		(parsedAnswer !== undefined && (parsedTrace.publication === undefined || parsedTrace.publication.rendered === undefined ||
+			!isDeepStrictEqual(parsedAnswer, parsedTrace.publication.answer)))) {
+		throw new Error("Invalid SciFact E2E checkpoint attempt consistency.");
+	}
+	return { trace: parsedTrace, ...(parsedAnswer === undefined ? {} : { answer: parsedAnswer }), latencyMs: nonnegative(row.latencyMs, "latency"), usage: { input: nonnegative(usage.input, "usage input"), output: nonnegative(usage.output, "usage output"), cacheRead: nonnegative(usage.cacheRead, "usage cache read"), cacheWrite: nonnegative(usage.cacheWrite, "usage cache write"), ...(usage.reasoning === undefined ? {} : { reasoning: nonnegative(usage.reasoning, "usage reasoning") }), cost: nonnegative(usage.cost, "usage cost") }, ...(row.failure === undefined ? {} : { failure: row.failure as Exclude<SciFactE2EAttempt["failure"], undefined> }) };
 }
 function score(value: unknown): SciFactE2EScore {
 	const row = value as Record<string, unknown>;
@@ -115,6 +126,9 @@ function checkpoint(value: unknown): Checkpoint {
 function json(value: unknown, spacing?: number): string { const serialized = JSON.stringify(value, null, spacing); if (serialized === undefined) throw new Error("SciFact E2E checkpoint output must be JSON-serializable."); return `${serialized}\n`; }
 async function writeAtomically(directory: string, name: string, contents: string): Promise<void> { const temporary = resolve(directory, `${name}.tmp`); try { await writeFile(temporary, contents); await rename(temporary, resolve(directory, name)); } catch (error) { await unlink(temporary).catch(() => {}); throw error; } }
 function sorted(rows: Iterable<SciFactE2EResultRow>): SciFactE2EResultRow[] { return [...rows].sort((left, right) => Number(left.questionId) - Number(right.questionId)); }
+function copyRows(rows: ReadonlyMap<string, SciFactE2EResultRow>): ReadonlyMap<string, SciFactE2EResultRow> {
+	return new Map([...rows].map(([questionId, row]) => [questionId, structuredClone(row)]));
+}
 
 export async function openSciFactE2ECheckpoint(input: { readonly outputDirectory: string; readonly identity: SciFactE2ECheckpointIdentity; readonly create: boolean }): Promise<SciFactE2ECheckpointStore> {
 	const directory = resolve(input.outputDirectory); const expectedIdentity = identity(input.identity);
@@ -128,7 +142,7 @@ export async function openSciFactE2ECheckpoint(input: { readonly outputDirectory
 	let loaded: Checkpoint;
 	if (names.length === 0) { if (!input.create) throw new Error("SciFact E2E checkpoint does not exist."); loaded = { version: SCIFACT_E2E_CHECKPOINT_VERSION, identity: expectedIdentity, resultRows: [] }; await writeAtomically(directory, checkpointName, json(loaded)); }
 	else { const path = resolve(directory, hasCheckpoint ? checkpointName : `${checkpointName}.tmp`); if (!(await lstat(path)).isFile()) throw new Error("SciFact E2E checkpoint must be a regular file."); try { loaded = checkpoint(JSON.parse(await readFile(path, "utf8"))); } catch (error) { throw new Error("Invalid SciFact E2E checkpoint.", { cause: error }); } if (JSON.stringify(loaded.identity) !== JSON.stringify(expectedIdentity)) throw new Error("SciFact E2E checkpoint identity mismatch."); if (input.create) { if (!hasCheckpoint) await rename(path, resolve(directory, checkpointName)); await Promise.all(names.filter((name) => name !== checkpointName && (hasCheckpoint || name !== `${checkpointName}.tmp`)).map((name) => unlink(resolve(directory, name)))); } }
-	const resultRowsByQuestionId = new Map(loaded.resultRows.map((row) => [row.questionId, row])); let busy = false; let closed = false;
+	const resultRows = new Map(loaded.resultRows.map((row) => [row.questionId, row])); let busy = false; let closed = false;
 	const begin = (): void => { if (busy || closed) throw new Error("SciFact E2E checkpoint store is closed or busy."); busy = true; };
-	return { resultRowsByQuestionId, async saveResult(value) { begin(); try { const row = resultRow(value, new Set(expectedIdentity.questionIds)); if (resultRowsByQuestionId.has(row.questionId)) throw new Error(`SciFact E2E result already saved: ${row.questionId}.`); await writeAtomically(directory, checkpointName, json({ version: SCIFACT_E2E_CHECKPOINT_VERSION, identity: expectedIdentity, resultRows: sorted([...resultRowsByQuestionId.values(), row]) })); resultRowsByQuestionId.set(row.questionId, row); } finally { busy = false; } }, async publish(metrics) { begin(); let published = false; try { await writeAtomically(directory, "run.jsonl", `${sorted(resultRowsByQuestionId.values()).map((row) => JSON.stringify(row)).join("\n")}\n`); await writeAtomically(directory, "metrics.json", json(metrics, 2)); await unlink(resolve(directory, checkpointName)); published = true; } catch (error) { await Promise.all(["run.jsonl", "metrics.json"].map((name) => unlink(resolve(directory, name)).catch(() => {}))); throw error; } finally { busy = false; if (published) closed = true; } } };
+	return { get resultRowsByQuestionId() { return copyRows(resultRows); }, async saveResult(value) { begin(); try { const row = resultRow(value, new Set(expectedIdentity.questionIds)); if (resultRows.has(row.questionId)) throw new Error(`SciFact E2E result already saved: ${row.questionId}.`); await writeAtomically(directory, checkpointName, json({ version: SCIFACT_E2E_CHECKPOINT_VERSION, identity: expectedIdentity, resultRows: sorted([...resultRows.values(), row]) })); resultRows.set(row.questionId, row); } finally { busy = false; } }, async publish(metrics) { begin(); let published = false; try { if (resultRows.size !== expectedIdentity.questionIds.length || expectedIdentity.questionIds.some((id) => !resultRows.has(id))) throw new Error("SciFact E2E checkpoint is incomplete."); await writeAtomically(directory, "run.jsonl", `${sorted(resultRows.values()).map((row) => JSON.stringify(row)).join("\n")}\n`); await writeAtomically(directory, "metrics.json", json(metrics, 2)); await unlink(resolve(directory, checkpointName)); published = true; } catch (error) { await Promise.all(["run.jsonl", "metrics.json"].map((name) => unlink(resolve(directory, name)).catch(() => {}))); throw error; } finally { busy = false; if (published) closed = true; } } };
 }

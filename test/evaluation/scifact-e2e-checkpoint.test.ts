@@ -95,13 +95,46 @@ it("preserves the checkpoint through atomic save/publication failures and closes
 	fs.rename.mockRejectedValueOnce(new Error("rename failed"));
 	await expect(store.saveResult(row("2"))).rejects.toThrow("rename failed"); expect(await readFile(join(output, "checkpoint.json"))).toEqual(initial);
 	await store.saveResult(row("2"));
-	fs.writeFile.mockImplementationOnce(fs.realWriteFile!).mockRejectedValueOnce(new Error("metrics failed"));
-	await expect(store.publish({ totals: { questions: 1 } })).rejects.toThrow("metrics failed");
+	await expect(store.publish({ totals: { questions: 1 } })).rejects.toThrow("incomplete");
 	expect(await readdir(output)).toEqual(["checkpoint.json"]);
-	await store.publish({ totals: { questions: 1 } });
+	await store.saveResult(row("10"));
+	fs.writeFile.mockImplementationOnce(fs.realWriteFile!).mockRejectedValueOnce(new Error("metrics failed"));
+	await expect(store.publish({ totals: { questions: 2 } })).rejects.toThrow("metrics failed");
+	expect(await readdir(output)).toEqual(["checkpoint.json"]);
+	await store.publish({ totals: { questions: 2 } });
 	expect(await readdir(output)).toEqual(["metrics.json", "run.jsonl"]);
 	await expect(store.saveResult(row("10"))).rejects.toThrow();
 	await expect(openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true })).rejects.toThrow();
+});
+
+it("returns defensive result copies and publishes only private rows", async () => {
+	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
+	const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true });
+	await store.saveResult(row("2")); await store.saveResult(row("10"));
+	const exposed = store.resultRowsByQuestionId as Map<string, SciFactE2EResultRow>;
+	exposed.delete("10"); (exposed.get("2")!.attempt.trace.malformedEvents as string[]).push("mutated");
+	expect(store.resultRowsByQuestionId).toEqual(new Map([["2", row("2")], ["10", row("10")]]));
+	expect(await checkpoint(output)).toMatchObject({ resultRows: [row("2"), row("10")] });
+	await store.publish({ totals: { questions: 2 } });
+	expect((await readFile(join(output, "run.jsonl"), "utf8"))).not.toContain("mutated");
+});
+
+it("rejects contradictory accepted-answer and failure checkpoint rows", async () => {
+	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output"); await mkdir(output);
+	const accepted = { status: "no_evidence", sections: [], limitations: ["No evidence."] };
+	const valid = {
+		...row("2"), attempt: { trace: { searches: [], evidenceReads: { attempts: [], successes: [] }, publication: { answer: accepted, rendered: "No evidence.", status: "no_evidence" }, malformedEvents: [] }, answer: accepted, latencyMs: 12, usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, cost: 0.6 } },
+	};
+	for (const corrupt of [
+		{ ...valid, attempt: { ...valid.attempt, trace: { ...valid.attempt.trace, publication: { ...valid.attempt.trace.publication, status: "grounded" } } } },
+		{ ...valid, attempt: { ...valid.attempt, answer: { ...accepted, status: "grounded" } } },
+		{ ...valid, attempt: { ...valid.attempt, trace: { ...valid.attempt.trace, publication: { ...valid.attempt.trace.publication, rendered: "" } } } },
+		{ ...valid, attempt: { ...valid.attempt, answer: undefined, failure: undefined } },
+		{ ...valid, attempt: { ...valid.attempt, failure: "missing_publication" } },
+	]) {
+		await writeFile(join(output, "checkpoint.json"), JSON.stringify({ version: SCIFACT_E2E_CHECKPOINT_VERSION, identity, resultRows: [corrupt] }));
+		await expect(openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: false })).rejects.toThrow();
+	}
 });
 
 it("rejects duplicate, invalid, and busy writes before disk changes", async () => {

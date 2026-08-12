@@ -48,3 +48,43 @@ Vitest emitted Node's existing SQLite experimental warning only. Tests are local
 ## Concerns
 
 None.
+
+## Fix round 1
+
+### RED
+
+Added checkpoint-boundary regressions before changing production code:
+
+```text
+$ npx vitest --run test/evaluation/scifact-e2e-checkpoint.test.ts
+Test Files  1 failed (1)
+Tests  3 failed | 4 passed (7)
+```
+
+The failures proved three root causes: `publish()` accepted a partial private map, the public map was the live private map, and contradictory persisted answer/publication/failure fields were accepted.
+
+### Fix
+
+- `publish()` now checks that private result IDs exactly equal the identity IDs before any final-file write.
+- The map is private; its getter returns a fresh `Map` of `structuredClone`d rows. Publication reads only private rows.
+- Strict parsing now verifies publication status against its validated answer, requires an outer answer to equal the trace publication answer with rendered output, and rejects impossible missing-publication/success combinations. Comparison uses Node's strict deep equality.
+
+### Verification
+
+```text
+$ npx vitest --run test/evaluation/scifact-e2e-checkpoint.test.ts
+Test Files  1 passed (1)
+Tests  7 passed (7)
+```
+
+```text
+$ npm run typecheck
+> tsc -p tsconfig.json --noEmit
+(exit 0)
+```
+
+`git diff --check` exited 0. Vitest emitted only Node's existing SQLite experimental warning; tests remain provider-free.
+
+### Concerns
+
+None.
