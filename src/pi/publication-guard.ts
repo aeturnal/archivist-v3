@@ -65,6 +65,7 @@ export function finalizePublicationMessage(
 ): FinalizedMessage {
 	if (message.role !== "assistant") return message;
 
+	if (message.stopReason === "error") turn.recordProviderFailure();
 	if (hasEvidenceReadCall(message)) turn.recordEvidenceReadAttempt();
 
 	const pendingRendering = turn.pendingRendering();

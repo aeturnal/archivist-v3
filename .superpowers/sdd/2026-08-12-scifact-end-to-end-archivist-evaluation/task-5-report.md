@@ -55,3 +55,43 @@ The Vitest command emitted Node's existing SQLite experimental warning only. All
 ## Concerns
 
 A fourth gate-rejected `search_corpus` event is intentionally recorded as `invalid_tool_output`: it is a normal safe tool response to invalid model behavior, but Task 2 marks the unmatched public search result malformed rather than retaining opaque error details.
+
+## Fix round 1: guarded provider errors and accepted rendering
+
+### Root cause and RED
+
+`finalizePublicationMessage()` replaced an assistant `stopReason: "error"` message containing a pending validated rendering with a normal `stop` message and removed `errorMessage`. The runner only inspected the transformed event, so it returned a successful row. Separately, the runner treated any non-empty collector `message_end` text as publication, without confirming it was the rendering accepted by `PublicationTurn`.
+
+Added both regressions before the fix:
+
+```text
+× throws when the publication guard replaces a provider error after validated submission
+AssertionError: promise resolved ... instead of rejecting
+
+× does not expose a validated answer before its accepted rendered publication
+AssertionError: expected ... to match object { failure: "missing_publication", ... }
+```
+
+### Fix
+
+- `PublicationTurn` now retains two private per-turn markers: provider failure and the rendering actually consumed by `complete()`.
+- The existing publication guard records a provider failure before it replaces external error metadata.
+- The runner throws when that marker is present and exposes `answer` only when the reduced rendered text is non-empty and exactly equals the accepted rendering.
+
+### Verification
+
+```text
+$ npx vitest --run test/evaluation/scifact-e2e-session.test.ts test/pi/runtime.test.ts test/pi/tools.test.ts test/pi/publication-guard.test.ts test/pi/publication-turn.test.ts
+Test Files  5 passed (5)
+Tests  149 passed (149)
+
+$ npm run typecheck
+> tsc -p tsconfig.json --noEmit
+(exit 0)
+```
+
+Existing SQLite experimental warnings appeared during Vitest only. No provider or development data was used.
+
+### Concerns
+
+None.

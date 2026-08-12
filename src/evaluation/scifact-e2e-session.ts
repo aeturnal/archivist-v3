@@ -119,10 +119,16 @@ export function createSciFactE2ERunner(input: {
 					destructive ||= destructiveConfirmation(event);
 				});
 				await runtime.session.prompt(question);
-				if (sessionError !== undefined) throw sessionError;
+				if (sessionError !== undefined || runtime.services.publicationTurn.hasProviderFailure()) {
+					throw sessionError ?? new Error("SciFact end-to-end model provider failed.");
+				}
 				const latencyMs = measurement(now() - started);
 				const trace = collector.trace();
-				const answer = trace.publication?.answer;
+				const rendered = trace.publication?.rendered;
+				const answer = rendered !== undefined && rendered.length > 0 &&
+					rendered === runtime.services.publicationTurn.acceptedRendering()
+					? trace.publication?.answer
+					: undefined;
 				const failure = destructive
 					? "destructive_tool_attempt"
 					: trace.malformedEvents.length > 0

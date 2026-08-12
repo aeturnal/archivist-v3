@@ -6,6 +6,8 @@ import {
 	type RuntimeSelection,
 } from "../../src/pi/runtime.js";
 import { createSciFactE2ERunner } from "../../src/evaluation/scifact-e2e-session.js";
+import { finalizePublicationMessage } from "../../src/pi/publication-guard.js";
+import { PublicationTurn } from "../../src/pi/publication-turn.js";
 
 const identity = { provider: "test-provider", model: "test-model", thinkingLevel: "medium" } as const;
 const selection = { provider: identity.provider, modelId: identity.model, thinking: identity.thinkingLevel } satisfies RuntimeSelection;
@@ -46,7 +48,16 @@ function publication(status: "grounded" | "partial" | "no_evidence"): AgentSessi
 	];
 }
 
-function runtime(events: readonly AgentSessionEvent[] = [], failure?: Error) {
+function acceptedTurn(rendered = "Validated public answer."): PublicationTurn {
+	const turn = new PublicationTurn();
+	turn.finalizeSubmission();
+	turn.beginSubmission();
+	turn.accept(rendered);
+	turn.complete();
+	return turn;
+}
+
+function runtime(events: readonly AgentSessionEvent[] = [], failure?: Error, turn = new PublicationTurn()) {
 	let listener: ((value: AgentSessionEvent) => void) | undefined;
 	const prompt = vi.fn(async (_question: string) => {
 		if (failure !== undefined) throw failure;
@@ -58,7 +69,7 @@ function runtime(events: readonly AgentSessionEvent[] = [], failure?: Error) {
 		prompt,
 		subscribe(next: (value: AgentSessionEvent) => void) { listener = next; return unsubscribe; },
 	} as unknown as AgentSession;
-	return { runtime: { session, services: {} , dispose } as unknown as ArchivistRuntime, prompt, unsubscribe, dispose };
+	return { runtime: { session, services: { publicationTurn: turn }, dispose } as unknown as ArchivistRuntime, prompt, unsubscribe, dispose, turn };
 }
 
 function runner(fixtures: ReturnType<typeof runtime>[], now: () => number = () => 10) {
@@ -80,8 +91,8 @@ function runner(fixtures: ReturnType<typeof runtime>[], now: () => number = () =
 }
 
 it("uses and disposes one fresh normal runtime for each public question", async () => {
-	const first = runtime([...search("one", "first"), ...publication("grounded"), assistantUsage()]);
-	const second = runtime([...publication("no_evidence"), assistantUsage()]);
+	const first = runtime([...search("one", "first"), ...publication("grounded"), assistantUsage()], undefined, acceptedTurn());
+	const second = runtime([...publication("no_evidence"), assistantUsage()], undefined, acceptedTurn());
 	const subject = runner([first, second]);
 
 	const attempts = await Promise.all([subject.runner.run("first question"), subject.runner.run("second question")]);
@@ -106,7 +117,7 @@ it("preserves normal zero through three-search behavior and evidence reads", asy
 		event({ type: "tool_execution_end", toolCallId: "read", toolName: "read_evidence", isError: false, result: { details: { kind: "evidence", evidence: { mnemonic: "blue-sky-arch-0001", evidenceId: "evidence-one", displayName: "doc.md" } } } }),
 		...publication("partial"), assistantUsage(),
 	];
-	const fixture = runtime(events);
+	const fixture = runtime(events, undefined, acceptedTurn());
 	const subject = runner([fixture]);
 
 	const attempt = await subject.runner.run("question");
@@ -160,6 +171,42 @@ it("keeps provider and infrastructure failures throwable while disposing", async
 	expect(fixture.dispose).toHaveBeenCalledOnce();
 });
 
+it("throws when the publication guard replaces a provider error after validated submission", async () => {
+	const turn = new PublicationTurn();
+	turn.finalizeSubmission();
+	turn.beginSubmission();
+	turn.accept("Validated public answer.");
+	const guarded = finalizePublicationMessage(turn, event({
+		role: "assistant", content: [{ type: "text", text: "Untrusted draft." }], api: "test",
+		provider: identity.provider, model: identity.model, usage, stopReason: "error",
+		errorMessage: "provider failed after validation", timestamp: 1,
+	}) as never);
+	const fixture = runtime([
+		...publication("grounded").slice(0, 2),
+		event({ type: "message_end", message: guarded }),
+	], undefined, turn);
+	const subject = runner([fixture]);
+
+	await expect(subject.runner.run("question")).rejects.toThrow("SciFact end-to-end model provider failed.");
+	expect(fixture.dispose).toHaveBeenCalledOnce();
+});
+
+it("does not expose a validated answer before its accepted rendered publication", async () => {
+	const fixture = runtime([
+		...publication("grounded").slice(0, 2),
+		event({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Unaccepted output." }] } }),
+	]);
+	const subject = runner([fixture]);
+
+	const attempt = await subject.runner.run("question");
+
+	expect(attempt).toMatchObject({
+		failure: "missing_publication",
+		trace: { publication: { answer: { status: "grounded" } } },
+	});
+	expect(attempt.answer).toBeUndefined();
+});
+
 it("disposes a created runtime when subscription setup fails", async () => {
 	const failure = new Error("subscription failed");
 	const fixture = runtime();
@@ -175,7 +222,7 @@ it("aggregates finite usage and monotonic latency without changing normal tools 
 		assistantUsage(),
 		assistantUsage({ ...usage, input: 1, output: 2, cacheRead: 3, cacheWrite: 4, reasoning: 5, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.5 } }),
 		...publication("grounded"),
-	]);
+	], undefined, acceptedTurn());
 	const now = vi.fn().mockReturnValueOnce(100).mockReturnValueOnce(135);
 	const subject = runner([fixture], now);
 

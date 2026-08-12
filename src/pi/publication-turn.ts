@@ -3,17 +3,21 @@ import type { SearchResponse } from "../retrieval/search-service.js";
 export class PublicationTurn {
 	#searches: SearchResponse[] = [];
 	#pendingRendering: string | undefined;
+	#acceptedRendering: string | undefined;
 	#submissionFinalized = false;
 	#submissionStarted = false;
 	#evidenceReadAttempt = false;
+	#providerFailure = false;
 	#completed = false;
 
 	reset(): void {
 		this.#searches = [];
 		this.#pendingRendering = undefined;
+		this.#acceptedRendering = undefined;
 		this.#submissionFinalized = false;
 		this.#submissionStarted = false;
 		this.#evidenceReadAttempt = false;
+		this.#providerFailure = false;
 		this.#completed = false;
 	}
 
@@ -43,6 +47,14 @@ export class PublicationTurn {
 
 	hasSubmissionAttempt(): boolean {
 		return this.#submissionFinalized;
+	}
+
+	recordProviderFailure(): void {
+		this.#providerFailure = true;
+	}
+
+	hasProviderFailure(): boolean {
+		return this.#providerFailure;
 	}
 
 	finalizeSubmission(): boolean {
@@ -77,7 +89,12 @@ export class PublicationTurn {
 		return this.#pendingRendering;
 	}
 
+	acceptedRendering(): string | undefined {
+		return this.#acceptedRendering;
+	}
+
 	complete(): void {
+		this.#acceptedRendering = this.#pendingRendering;
 		this.#pendingRendering = undefined;
 		this.#completed = true;
 	}
