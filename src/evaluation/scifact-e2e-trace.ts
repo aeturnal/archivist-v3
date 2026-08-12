@@ -55,7 +55,8 @@ export interface SciFactSearchDiagnostics {
 	};
 }
 
-type PendingSearch = { readonly query: string; readonly startedAt: number };
+type PendingSearch = { readonly query: string; readonly startedAt: number; readonly ordinal: number };
+type FinalizedSearch = SciFactE2ESearch & { readonly ordinal: number };
 type PendingEvidenceRead = SciFactE2EEvidenceReadId;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -108,13 +109,14 @@ function renderedAssistantText(event: AgentSessionEvent): string | undefined {
 }
 
 export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
-	const searches: SciFactE2ESearch[] = [];
+	const searches: FinalizedSearch[] = [];
 	const attempts: SciFactE2EEvidenceReadId[] = [];
 	const successes: (SciFactE2EEvidenceReadId & { documentId: string; mnemonic: string })[] = [];
 	const malformedEvents: string[] = [];
 	const pendingSearches = new Map<string, PendingSearch>();
 	const pendingEvidenceReads = new Map<string, PendingEvidenceRead>();
 	const pendingAnswers = new Map<string, GroundedAnswer>();
+	let nextSearchOrdinal = 0;
 	let publication: SciFactE2ETrace["publication"];
 
 	function malformed(message: string): void {
@@ -129,7 +131,11 @@ export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
 						malformed("invalid search start");
 						return;
 					}
-					pendingSearches.set(event.toolCallId, { query: event.args.question, startedAt: performance.now() });
+					pendingSearches.set(event.toolCallId, {
+						query: event.args.question,
+						startedAt: performance.now(),
+						ordinal: nextSearchOrdinal++,
+					});
 				} else if (event.toolName === "read_evidence") {
 					if (!record(event.args) || !nonEmptyString(event.args.queryRunId) ||
 						!nonEmptyString(event.args.evidenceId) || pendingEvidenceReads.has(event.toolCallId)) {
@@ -165,6 +171,7 @@ export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
 						resultIds,
 						latencyMs: Math.max(0, performance.now() - pending.startedAt),
 						outcome: resultDetails.outcome,
+						ordinal: pending.ordinal,
 					});
 				} else if (event.toolName === "read_evidence") {
 					const attempt = pendingEvidenceReads.get(event.toolCallId);
@@ -202,7 +209,8 @@ export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
 				...[...pendingAnswers.keys()].map(() => "unfinished answer submission"),
 			];
 			return structuredClone({
-				searches,
+				searches: searches.toSorted((left, right) => left.ordinal - right.ordinal)
+					.map(({ ordinal: _ordinal, ...search }) => search),
 				evidenceReads: { attempts, successes },
 				...(publication === undefined ? {} : { publication }),
 				malformedEvents: [...malformedEvents, ...unfinished],

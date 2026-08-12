@@ -95,6 +95,26 @@ it("reduces only allowlisted public Archivist search and publication data", () =
 	expect(JSON.stringify(trace)).not.toMatch(/another raw passage|hiddenReasoning|providerPayload|chainOfThought|vector|secret|"raw"/u);
 });
 
+it("keeps search and diagnostics order from starts when completions are reversed", () => {
+	const collector = createSciFactE2ETraceCollector();
+	collector.record(event({ type: "tool_execution_start", toolCallId: "a", toolName: "search_corpus", args: { question: "A" } }));
+	collector.record(event({ type: "tool_execution_start", toolCallId: "b", toolName: "search_corpus", args: { question: "B" } }));
+	collector.record(event({
+		type: "tool_execution_end", toolCallId: "b", toolName: "search_corpus", isError: false,
+		result: { details: { kind: "search", outcome: "success", queryRunId: "run-b", evidence: [{ mnemonic: "red-river-elm-0002", evidenceId: "ev-b", displayName: "doc-b" }] } },
+	}));
+	collector.record(event({
+		type: "tool_execution_end", toolCallId: "a", toolName: "search_corpus", isError: false,
+		result: { details: { kind: "search", outcome: "success", queryRunId: "run-a", evidence: [{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-a", displayName: "doc-a" }] } },
+	}));
+
+	const trace = collector.trace();
+	expect(trace.searches.map((search) => search.query)).toEqual(["A", "B"]);
+	expect(scoreSearchDiagnostics(trace, ["doc-a", "doc-b"])).toMatchObject({
+		firstExpectedDocument: { documentId: "doc-a", searchIndex: 0, rank: 1 },
+	});
+});
+
 it("marks an unfinished public tool call as malformed", () => {
 	const collector = createSciFactE2ETraceCollector();
 	collector.record(event({
