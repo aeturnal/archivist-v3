@@ -66,7 +66,7 @@ function dependencies(overrides: { readonly sourceCheckout?: E2ECliDependencies[
 			if (input.confirmProviderCost) providerCalls += 1;
 			return input.confirmProviderCost
 				? { kind: "completed" as const, total: 25, verification: 20, natural: 5 }
-				: { kind: "confirmation_required" as const, total: 25, verification: 20, natural: 5, maximumSearches: 75, completed: 0, remaining: 25, model: { provider: "openai", model: "gpt-5", thinkingLevel: "medium" } };
+				: { kind: "confirmation_required" as const, total: 25, verification: 20, natural: 5, verificationExpectedLabels: { SUPPORT: 7, CONTRADICT: 7, NOT_ENOUGH_EVIDENCE: 6 }, verificationSelectionGroups: { random: 10, difficult: 10 }, maximumSearches: 75, completed: 0, remaining: 25, model: { provider: "openai", model: "gpt-5", thinkingLevel: "medium" } };
 		},
 		readBundledPolicySha256: async () => "policy",
 		readArchivistVersion: async () => "0.1.0",
@@ -99,7 +99,7 @@ it("previews one bounded JSON object without output, provider, or embedding work
 		`container:${resolve(home)}`, "runner", "runtime.dispose", "run:false", "container.dispose",
 	]);
 	expect(deps.providerCalls).toBe(0);
-	expect(deps.outputLines).toEqual(['{"total":25,"verification":20,"natural":5,"maximumSearches":75,"completed":0,"remaining":25,"model":{"provider":"openai","model":"gpt-5","thinkingLevel":"medium"}}']);
+	expect(deps.outputLines).toEqual(['{"total":25,"verification":20,"natural":5,"verificationExpectedLabels":{"SUPPORT":7,"CONTRADICT":7,"NOT_ENOUGH_EVIDENCE":6},"verificationSelectionGroups":{"random":10,"difficult":10},"maximumSearches":75,"completed":0,"remaining":25,"model":{"provider":"openai","model":"gpt-5","thinkingLevel":"medium"}}']);
 	await expect(lstat(output)).rejects.toMatchObject({ code: "ENOENT" });
 });
 

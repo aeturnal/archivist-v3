@@ -159,7 +159,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2), depe
 		try { runner = dependencies.createRunner({ container, launchCwd: process.cwd(), selection: selectedModel(runtime) }); }
 		finally { await runtime.dispose(); }
 		const result = await dependencies.runSciFactE2E({ corpus, split, reasoning, manifest, home: dedicatedHome, app: container, runner, outputDirectory, confirmProviderCost: arguments_.confirmProviderCost, bundledPolicySha256: await dependencies.readBundledPolicySha256(), archivistVersion: await dependencies.readArchivistVersion() });
-		dependencies.write(JSON.stringify(result.kind === "completed" ? { total: result.total, verification: result.verification, natural: result.natural } : { total: result.total, verification: result.verification, natural: result.natural, maximumSearches: result.maximumSearches, completed: result.completed, remaining: result.remaining, model: result.model }));
+		dependencies.write(JSON.stringify(result.kind === "completed" ? { total: result.total, verification: result.verification, natural: result.natural } : { total: result.total, verification: result.verification, natural: result.natural, verificationExpectedLabels: result.verificationExpectedLabels, verificationSelectionGroups: result.verificationSelectionGroups, maximumSearches: result.maximumSearches, completed: result.completed, remaining: result.remaining, model: result.model }));
 	} finally { await container.dispose(); }
 }
 

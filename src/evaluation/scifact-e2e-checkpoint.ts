@@ -8,8 +8,8 @@ import type { SciFactE2EScore, SciFactE2EStance } from "./scifact-e2e-score.js";
 import type { SciFactE2ETrace } from "./scifact-e2e-trace.js";
 import type { SciFactJudgment } from "./scifact-reasoning-source.js";
 
-export const SCIFACT_E2E_CHECKPOINT_VERSION = "scifact-e2e-checkpoint-v3";
-export const SCIFACT_E2E_EVALUATOR_VERSION = "scifact-e2e-v3";
+export const SCIFACT_E2E_CHECKPOINT_VERSION = "scifact-e2e-checkpoint-v4";
+export const SCIFACT_E2E_EVALUATOR_VERSION = "scifact-e2e-v4";
 
 export interface SciFactE2ECheckpointIdentity {
 	readonly manifestSha256: string;
@@ -20,13 +20,14 @@ export interface SciFactE2ECheckpointIdentity {
 	readonly bundledPolicySha256: string;
 	readonly corpusFingerprint: string;
 	readonly model: SciFactE2ERunnerIdentity;
-	readonly questionIds: readonly string[];
+	readonly questions: readonly { readonly id: string; readonly question: string }[];
 	readonly evaluatorVersion: typeof SCIFACT_E2E_EVALUATOR_VERSION;
 }
 
 export interface SciFactE2ENaturalScore {
 	readonly publicationSucceeded: boolean;
 	readonly expectedDocumentRetrieved: boolean;
+	readonly expectedDocumentRetrievedBySearch: readonly boolean[];
 	readonly citationValid: boolean | null;
 	readonly searchCount: number;
 	readonly evidenceReadAttempted: boolean;
@@ -35,6 +36,7 @@ export interface SciFactE2ENaturalScore {
 
 export type SciFactE2EResultRow = {
 	readonly questionId: string;
+	readonly question: string;
 	readonly kind: "verification" | "natural";
 	readonly selectionGroup: SciFactE2ESelectionGroup;
 	readonly attempt: SciFactE2EAttempt;
@@ -68,12 +70,12 @@ function questionId(value: unknown): string { const id = string(value, "question
 function boolean(value: unknown, label: string): boolean { if (typeof value !== "boolean") throw new Error(`Invalid SciFact E2E checkpoint ${label}.`); return value; }
 
 function identity(value: unknown): SciFactE2ECheckpointIdentity {
-	const row = exactObject(value, ["manifestSha256", "corpusManifestSha256", "queriesSha256", "qrelsSha256", "verificationSha256", "bundledPolicySha256", "corpusFingerprint", "model", "questionIds", "evaluatorVersion"], "identity");
+	const row = exactObject(value, ["manifestSha256", "corpusManifestSha256", "queriesSha256", "qrelsSha256", "verificationSha256", "bundledPolicySha256", "corpusFingerprint", "model", "questions", "evaluatorVersion"], "identity");
 	const model = exactObject(row.model, ["provider", "model", "thinkingLevel"], "model identity");
-	if (!Array.isArray(row.questionIds) || row.questionIds.length === 0 || row.evaluatorVersion !== SCIFACT_E2E_EVALUATOR_VERSION) throw new Error("Invalid SciFact E2E checkpoint identity.");
-	const questionIds = row.questionIds.map(questionId);
-	if (new Set(questionIds).size !== questionIds.length || questionIds.some((id, index) => index > 0 && Number(questionIds[index - 1]!) >= Number(id))) throw new Error("Invalid SciFact E2E checkpoint identity question IDs.");
-	return { manifestSha256: string(row.manifestSha256, "manifest digest"), corpusManifestSha256: string(row.corpusManifestSha256, "corpus manifest digest"), queriesSha256: string(row.queriesSha256, "queries digest"), qrelsSha256: string(row.qrelsSha256, "qrels digest"), verificationSha256: string(row.verificationSha256, "verification digest"), bundledPolicySha256: string(row.bundledPolicySha256, "policy digest"), corpusFingerprint: string(row.corpusFingerprint, "corpus fingerprint"), model: { provider: string(model.provider, "model provider"), model: string(model.model, "model"), thinkingLevel: string(model.thinkingLevel, "thinking level") }, questionIds, evaluatorVersion: row.evaluatorVersion };
+	if (!Array.isArray(row.questions) || row.questions.length === 0 || row.evaluatorVersion !== SCIFACT_E2E_EVALUATOR_VERSION) throw new Error("Invalid SciFact E2E checkpoint identity.");
+	const questions = row.questions.map((value) => { const question = exactObject(value, ["id", "question"], "question identity"); return { id: questionId(question.id), question: string(question.question, "public question") }; });
+	if (new Set(questions.map((question) => question.id)).size !== questions.length || questions.some((question, index) => index > 0 && Number(questions[index - 1]!.id) >= Number(question.id))) throw new Error("Invalid SciFact E2E checkpoint identity questions.");
+	return { manifestSha256: string(row.manifestSha256, "manifest digest"), corpusManifestSha256: string(row.corpusManifestSha256, "corpus manifest digest"), queriesSha256: string(row.queriesSha256, "queries digest"), qrelsSha256: string(row.qrelsSha256, "qrels digest"), verificationSha256: string(row.verificationSha256, "verification digest"), bundledPolicySha256: string(row.bundledPolicySha256, "policy digest"), corpusFingerprint: string(row.corpusFingerprint, "corpus fingerprint"), model: { provider: string(model.provider, "model provider"), model: string(model.model, "model"), thinkingLevel: string(model.thinkingLevel, "thinking level") }, questions, evaluatorVersion: row.evaluatorVersion };
 }
 
 function answer(value: unknown): GroundedAnswer {
@@ -84,7 +86,7 @@ function answer(value: unknown): GroundedAnswer {
 function trace(value: unknown): SciFactE2ETrace {
 	const row = exactObject(value, ["searches", "evidenceReads", ...(Object.hasOwn(value as object, "publication") ? ["publication"] : []), "malformedEvents"], "trace");
 	if (!Array.isArray(row.searches) || !Array.isArray(row.malformedEvents)) throw new Error("Invalid SciFact E2E checkpoint trace.");
-	const searches = row.searches.map((value) => { const search = exactObject(value, ["query", "queryRunId", "resultIds", "latencyMs", "outcome"], "search"); if (!Array.isArray(search.resultIds) || (search.outcome !== "success" && search.outcome !== "retrieval_error")) throw new Error("Invalid SciFact E2E checkpoint search."); return { query: string(search.query, "search query"), queryRunId: string(search.queryRunId, "query run ID"), resultIds: search.resultIds.map((value) => { const result = exactObject(value, ["documentId", "evidenceId", "mnemonic"], "search result"); return { documentId: string(result.documentId, "document ID"), evidenceId: string(result.evidenceId, "evidence ID"), mnemonic: string(result.mnemonic, "mnemonic") }; }), latencyMs: nonnegative(search.latencyMs, "search latency"), outcome: search.outcome as "success" | "retrieval_error" }; });
+	const searches = row.searches.map((value) => { const search = exactObject(value, ["query", "queryRunId", "resultIds", "latencyMs", "outcome"], "search"); if (!Array.isArray(search.resultIds) || (search.outcome !== "success" && search.outcome !== "retrieval_error")) throw new Error("Invalid SciFact E2E checkpoint search."); return { query: string(search.query, "search query"), queryRunId: string(search.queryRunId, "query run ID"), resultIds: search.resultIds.map((value) => { const result = exactObject(value, ["documentId", "chunkId", "evidenceId", "mnemonic"], "search result"); return { documentId: string(result.documentId, "document ID"), chunkId: string(result.chunkId, "chunk ID"), evidenceId: string(result.evidenceId, "evidence ID"), mnemonic: string(result.mnemonic, "mnemonic") }; }), latencyMs: nonnegative(search.latencyMs, "search latency"), outcome: search.outcome as "success" | "retrieval_error" }; });
 	const reads = exactObject(row.evidenceReads, ["attempts", "successes"], "evidence reads");
 	if (!Array.isArray(reads.attempts) || !Array.isArray(reads.successes)) throw new Error("Invalid SciFact E2E checkpoint evidence reads.");
 	const read = (value: unknown) => { const read = exactObject(value, ["queryRunId", "evidenceId"], "evidence read"); return { queryRunId: string(read.queryRunId, "query run ID"), evidenceId: string(read.evidenceId, "evidence ID") }; };
@@ -114,32 +116,37 @@ function attempt(value: unknown): SciFactE2EAttempt {
 }
 function score(value: unknown): SciFactE2EScore {
 	const row = value as Record<string, unknown>;
-	const required = ["questionId", "selectionGroup", "expectedJudgment", "automaticStance", "stanceCorrect", "citationValid", "expectedDocumentRetrieved", "expectedRationaleAvailable", "correctStanceWithValidCitation", "searchCount", "overlapBySearch", "evidenceReadAttempted", "evidenceReadSucceeded", "publicationSucceeded", "latencyMs", "usage", "cost"];
+	const required = ["questionId", "selectionGroup", "expectedJudgment", "automaticStance", "stanceCorrect", "citationValid", "expectedDocumentRetrieved", "expectedDocumentRetrievedBySearch", "expectedRationaleAvailable", "correctStanceWithValidCitation", "searchCount", "documentOverlapBySearch", "chunkOverlapBySearch", "evidenceReadAttempted", "evidenceReadSucceeded", "publicationSucceeded", "latencyMs", "usage", "cost"];
 	if (typeof value !== "object" || value === null || Array.isArray(value) || required.some((key) => !Object.hasOwn(row, key)) || Object.keys(row).some((key) => ![...required, "firstExpectedDocumentSearchIndex", "manualReview"].includes(key))) throw new Error("Invalid SciFact E2E checkpoint score.");
-	if ((row.selectionGroup !== "random" && row.selectionGroup !== "difficult") || !judgments.has(row.expectedJudgment as SciFactJudgment) || !stances.has(row.automaticStance as SciFactE2EStance) || !Array.isArray(row.overlapBySearch) || (row.citationValid !== null && typeof row.citationValid !== "boolean") || (row.correctStanceWithValidCitation !== null && typeof row.correctStanceWithValidCitation !== "boolean")) throw new Error("Invalid SciFact E2E checkpoint score.");
+	if ((row.selectionGroup !== "random" && row.selectionGroup !== "difficult") || !judgments.has(row.expectedJudgment as SciFactJudgment) || !stances.has(row.automaticStance as SciFactE2EStance) || !Array.isArray(row.documentOverlapBySearch) || !Array.isArray(row.chunkOverlapBySearch) || !Array.isArray(row.expectedDocumentRetrievedBySearch) || (row.citationValid !== null && typeof row.citationValid !== "boolean") || (row.correctStanceWithValidCitation !== null && typeof row.correctStanceWithValidCitation !== "boolean")) throw new Error("Invalid SciFact E2E checkpoint score.");
 	const usage = exactObject(row.usage, ["inputTokens", "outputTokens"], "score usage");
-	const overlapBySearch = row.overlapBySearch.map((value) => { const overlap = finite(value, "overlap"); if (overlap < 0 || overlap > 1) throw new Error("Invalid SciFact E2E checkpoint overlap."); return overlap; });
-	return { questionId: questionId(row.questionId), selectionGroup: row.selectionGroup, expectedJudgment: row.expectedJudgment as SciFactJudgment, automaticStance: row.automaticStance as SciFactE2EStance, stanceCorrect: boolean(row.stanceCorrect, "stance correctness"), citationValid: row.citationValid as boolean | null, expectedDocumentRetrieved: boolean(row.expectedDocumentRetrieved, "retrieval"), expectedRationaleAvailable: boolean(row.expectedRationaleAvailable, "rationale"), correctStanceWithValidCitation: row.correctStanceWithValidCitation as boolean | null, searchCount: nonnegative(row.searchCount, "search count"), overlapBySearch, ...(row.firstExpectedDocumentSearchIndex === undefined ? {} : { firstExpectedDocumentSearchIndex: nonnegative(row.firstExpectedDocumentSearchIndex, "first search index") }), evidenceReadAttempted: boolean(row.evidenceReadAttempted, "evidence attempt"), evidenceReadSucceeded: boolean(row.evidenceReadSucceeded, "evidence success"), publicationSucceeded: boolean(row.publicationSucceeded, "publication success"), latencyMs: nonnegative(row.latencyMs, "score latency"), usage: { inputTokens: nonnegative(usage.inputTokens, "input tokens"), outputTokens: nonnegative(usage.outputTokens, "output tokens") }, cost: nonnegative(row.cost, "cost"), ...(row.manualReview === undefined ? {} : { manualReview: row.manualReview === "" ? "" : (() => { throw new Error("Invalid SciFact E2E checkpoint manual review."); })() }) };
+	const overlap = (value: unknown) => { const result = finite(value, "overlap"); if (result < 0 || result > 1) throw new Error("Invalid SciFact E2E checkpoint overlap."); return result; };
+	const documentOverlapBySearch = row.documentOverlapBySearch.map(overlap); const chunkOverlapBySearch = row.chunkOverlapBySearch.map(overlap); const expectedDocumentRetrievedBySearch = row.expectedDocumentRetrievedBySearch.map((value) => boolean(value, "search retrieval"));
+	if (documentOverlapBySearch.length !== row.searchCount || chunkOverlapBySearch.length !== row.searchCount || expectedDocumentRetrievedBySearch.length !== row.searchCount) throw new Error("Invalid SciFact E2E checkpoint search diagnostics.");
+	return { questionId: questionId(row.questionId), selectionGroup: row.selectionGroup, expectedJudgment: row.expectedJudgment as SciFactJudgment, automaticStance: row.automaticStance as SciFactE2EStance, stanceCorrect: boolean(row.stanceCorrect, "stance correctness"), citationValid: row.citationValid as boolean | null, expectedDocumentRetrieved: boolean(row.expectedDocumentRetrieved, "retrieval"), expectedRationaleAvailable: boolean(row.expectedRationaleAvailable, "rationale"), correctStanceWithValidCitation: row.correctStanceWithValidCitation as boolean | null, searchCount: nonnegative(row.searchCount, "search count"), documentOverlapBySearch, chunkOverlapBySearch, expectedDocumentRetrievedBySearch, ...(row.firstExpectedDocumentSearchIndex === undefined ? {} : { firstExpectedDocumentSearchIndex: nonnegative(row.firstExpectedDocumentSearchIndex, "first search index") }), evidenceReadAttempted: boolean(row.evidenceReadAttempted, "evidence attempt"), evidenceReadSucceeded: boolean(row.evidenceReadSucceeded, "evidence success"), publicationSucceeded: boolean(row.publicationSucceeded, "publication success"), latencyMs: nonnegative(row.latencyMs, "score latency"), usage: { inputTokens: nonnegative(usage.inputTokens, "input tokens"), outputTokens: nonnegative(usage.outputTokens, "output tokens") }, cost: nonnegative(row.cost, "cost"), ...(row.manualReview === undefined ? {} : { manualReview: row.manualReview === "" ? "" : (() => { throw new Error("Invalid SciFact E2E checkpoint manual review."); })() }) };
 }
 function naturalScore(value: unknown): SciFactE2ENaturalScore {
-	const row = exactObject(value, ["publicationSucceeded", "expectedDocumentRetrieved", "citationValid", "searchCount", "evidenceReadAttempted", "evidenceReadSucceeded"], "natural score");
-	if (row.citationValid !== null && typeof row.citationValid !== "boolean") throw new Error("Invalid SciFact E2E checkpoint natural score.");
-	return { publicationSucceeded: boolean(row.publicationSucceeded, "natural publication"), expectedDocumentRetrieved: boolean(row.expectedDocumentRetrieved, "natural retrieval"), citationValid: row.citationValid as boolean | null, searchCount: nonnegative(row.searchCount, "natural search count"), evidenceReadAttempted: boolean(row.evidenceReadAttempted, "natural evidence attempt"), evidenceReadSucceeded: boolean(row.evidenceReadSucceeded, "natural evidence success") };
+	const row = exactObject(value, ["publicationSucceeded", "expectedDocumentRetrieved", "expectedDocumentRetrievedBySearch", "citationValid", "searchCount", "evidenceReadAttempted", "evidenceReadSucceeded"], "natural score");
+	if (row.citationValid !== null && typeof row.citationValid !== "boolean" || !Array.isArray(row.expectedDocumentRetrievedBySearch)) throw new Error("Invalid SciFact E2E checkpoint natural score.");
+	const expectedDocumentRetrievedBySearch = row.expectedDocumentRetrievedBySearch.map((value) => boolean(value, "natural search retrieval"));
+	if (expectedDocumentRetrievedBySearch.length !== row.searchCount) throw new Error("Invalid SciFact E2E checkpoint natural search diagnostics.");
+	return { publicationSucceeded: boolean(row.publicationSucceeded, "natural publication"), expectedDocumentRetrieved: boolean(row.expectedDocumentRetrieved, "natural retrieval"), expectedDocumentRetrievedBySearch, citationValid: row.citationValid as boolean | null, searchCount: nonnegative(row.searchCount, "natural search count"), evidenceReadAttempted: boolean(row.evidenceReadAttempted, "natural evidence attempt"), evidenceReadSucceeded: boolean(row.evidenceReadSucceeded, "natural evidence success") };
 }
 function resultRow(value: unknown, allowedQuestionIds?: ReadonlySet<string>): SciFactE2EResultRow {
 	const row = value as Record<string, unknown>;
-	if (typeof value !== "object" || value === null || Array.isArray(value) || !Object.hasOwn(row, "questionId") || !Object.hasOwn(row, "kind") || !Object.hasOwn(row, "selectionGroup") || !Object.hasOwn(row, "attempt") || Object.keys(row).some((key) => !["questionId", "kind", "selectionGroup", "attempt", "score", "natural"].includes(key))) throw new Error("Invalid SciFact E2E checkpoint result row.");
-	const id = questionId(row.questionId);
+	if (typeof value !== "object" || value === null || Array.isArray(value) || !Object.hasOwn(row, "questionId") || !Object.hasOwn(row, "question") || !Object.hasOwn(row, "kind") || !Object.hasOwn(row, "selectionGroup") || !Object.hasOwn(row, "attempt") || Object.keys(row).some((key) => !["questionId", "question", "kind", "selectionGroup", "attempt", "score", "natural"].includes(key))) throw new Error("Invalid SciFact E2E checkpoint result row.");
+	const id = questionId(row.questionId); const question = string(row.question, "public question");
 	if ((row.kind !== "verification" && row.kind !== "natural") || (row.selectionGroup !== "random" && row.selectionGroup !== "difficult" && row.selectionGroup !== "natural") || (row.kind === "verification") !== (row.selectionGroup !== "natural") || !allowedQuestionIds?.has(id)) throw new Error("Invalid SciFact E2E checkpoint result row.");
 	const parsedScore = row.score === undefined ? undefined : score(row.score);
 	const parsedNatural = row.natural === undefined ? undefined : naturalScore(row.natural);
 	if ((row.kind === "verification") !== (parsedScore !== undefined) || (row.kind === "natural") !== (parsedNatural !== undefined) || (parsedScore !== undefined && (parsedScore.questionId !== id || parsedScore.selectionGroup !== row.selectionGroup))) throw new Error("Invalid SciFact E2E checkpoint result score.");
-	return { questionId: id, kind: row.kind, selectionGroup: row.selectionGroup, attempt: attempt(row.attempt), ...(parsedScore === undefined ? {} : { score: parsedScore }), ...(parsedNatural === undefined ? {} : { natural: parsedNatural }) };
+	return { questionId: id, question, kind: row.kind, selectionGroup: row.selectionGroup, attempt: attempt(row.attempt), ...(parsedScore === undefined ? {} : { score: parsedScore }), ...(parsedNatural === undefined ? {} : { natural: parsedNatural }) };
 }
 function checkpoint(value: unknown): Checkpoint {
 	const row = exactObject(value, ["version", "identity", "resultRows"], "file");
 	if (row.version !== SCIFACT_E2E_CHECKPOINT_VERSION || !Array.isArray(row.resultRows)) throw new Error("Invalid SciFact E2E checkpoint file.");
-	const parsedIdentity = identity(row.identity); const resultRows = row.resultRows.map((value) => resultRow(value, new Set(parsedIdentity.questionIds)));
+	const parsedIdentity = identity(row.identity); const questions = new Map(parsedIdentity.questions.map((question) => [question.id, question.question])); const resultRows = row.resultRows.map((value) => resultRow(value, new Set(questions.keys())));
+	if (resultRows.some((row) => questions.get(row.questionId) !== row.question)) throw new Error("Invalid SciFact E2E checkpoint result question.");
 	if (resultRows.some((item, index) => index > 0 && Number(resultRows[index - 1]!.questionId) >= Number(item.questionId))) throw new Error("Invalid SciFact E2E checkpoint row order.");
 	return { version: row.version, identity: parsedIdentity, resultRows };
 }
@@ -164,5 +171,5 @@ export async function openSciFactE2ECheckpoint(input: { readonly outputDirectory
 	else { const path = resolve(directory, hasCheckpoint ? checkpointName : `${checkpointName}.tmp`); if (!(await lstat(path)).isFile()) throw new Error("SciFact E2E checkpoint must be a regular file."); try { loaded = checkpoint(JSON.parse(await readFile(path, "utf8"))); } catch (error) { throw new Error("Invalid SciFact E2E checkpoint.", { cause: error }); } if (JSON.stringify(loaded.identity) !== JSON.stringify(expectedIdentity)) throw new Error("SciFact E2E checkpoint identity mismatch."); if (input.create) { if (!hasCheckpoint) await rename(path, resolve(directory, checkpointName)); await Promise.all(names.filter((name) => name !== checkpointName && (hasCheckpoint || name !== `${checkpointName}.tmp`)).map((name) => unlink(resolve(directory, name)))); } }
 	const resultRows = new Map(loaded.resultRows.map((row) => [row.questionId, row])); let busy = false; let closed = false;
 	const begin = (): void => { if (busy || closed) throw new Error("SciFact E2E checkpoint store is closed or busy."); busy = true; };
-	return { get resultRowsByQuestionId() { return copyRows(resultRows); }, async saveResult(value) { begin(); try { const row = resultRow(value, new Set(expectedIdentity.questionIds)); if (resultRows.has(row.questionId)) throw new Error(`SciFact E2E result already saved: ${row.questionId}.`); await writeAtomically(directory, checkpointName, json({ version: SCIFACT_E2E_CHECKPOINT_VERSION, identity: expectedIdentity, resultRows: sorted([...resultRows.values(), row]) })); resultRows.set(row.questionId, row); } finally { busy = false; } }, async publish(metrics) { begin(); let published = false; try { if (resultRows.size !== expectedIdentity.questionIds.length || expectedIdentity.questionIds.some((id) => !resultRows.has(id))) throw new Error("SciFact E2E checkpoint is incomplete."); await writeAtomically(directory, "run.jsonl", `${sorted(resultRows.values()).map((row) => JSON.stringify(row)).join("\n")}\n`); await writeAtomically(directory, "metrics.json", json(metrics, 2)); await unlink(resolve(directory, checkpointName)); published = true; } catch (error) { await Promise.all(["run.jsonl", "metrics.json"].map((name) => unlink(resolve(directory, name)).catch(() => {}))); throw error; } finally { busy = false; if (published) closed = true; } } };
+	return { get resultRowsByQuestionId() { return copyRows(resultRows); }, async saveResult(value) { begin(); try { const row = resultRow(value, new Set(expectedIdentity.questions.map(({ id }) => id))); if (expectedIdentity.questions.find(({ id }) => id === row.questionId)?.question !== row.question) throw new Error("SciFact E2E result question mismatch."); if (resultRows.has(row.questionId)) throw new Error(`SciFact E2E result already saved: ${row.questionId}.`); await writeAtomically(directory, checkpointName, json({ version: SCIFACT_E2E_CHECKPOINT_VERSION, identity: expectedIdentity, resultRows: sorted([...resultRows.values(), row]) })); resultRows.set(row.questionId, row); } finally { busy = false; } }, async publish(metrics) { begin(); let published = false; try { if (resultRows.size !== expectedIdentity.questions.length || expectedIdentity.questions.some(({ id }) => !resultRows.has(id))) throw new Error("SciFact E2E checkpoint is incomplete."); await writeAtomically(directory, "run.jsonl", `${sorted(resultRows.values()).map((row) => JSON.stringify(row)).join("\n")}\n`); await writeAtomically(directory, "metrics.json", json(metrics, 2)); await unlink(resolve(directory, checkpointName)); published = true; } catch (error) { await Promise.all(["run.jsonl", "metrics.json"].map((name) => unlink(resolve(directory, name)).catch(() => {}))); throw error; } finally { busy = false; if (published) closed = true; } } };
 }

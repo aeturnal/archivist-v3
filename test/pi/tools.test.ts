@@ -423,7 +423,7 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 		outcome: "success",
 		queryRunId: expect.any(String),
 	});
-	const search = searched.details as { queryRunId: string; evidence: Array<{ mnemonic: string; evidenceId: string; displayName: string; heading: string; text: string }> };
+	const search = searched.details as { queryRunId: string; evidence: Array<{ chunkId: string; mnemonic: string; evidenceId: string; displayName: string; heading: string; text: string }> };
 	expect(search.evidence).toHaveLength(1);
 	expect(app.traces.get(search.queryRunId)).toMatchObject({
 		status: "retrieval_complete",
@@ -435,6 +435,7 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 		]),
 	});
 	expect(search.evidence[0]).toEqual({
+		chunkId: "fixture-docling-chunk",
 		mnemonic: active.mnemonic,
 		evidenceId: expect.any(String),
 		displayName: "source.md",
@@ -449,7 +450,7 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 			),
 		),
 	}]);
-	expect(JSON.stringify(searched)).not.toMatch(/score|vector|rowId|chunkId|documentId|versionId|hash|path/i);
+	expect(JSON.stringify(searched)).not.toMatch(/score|vector|rowId|documentId|versionId|hash|path/i);
 
 	const read = await executeTool(tools, "read_evidence", {
 		queryRunId: search.queryRunId,
@@ -461,7 +462,8 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 			`Citation: [${active.mnemonic}]\nEvidence ID: ${search.evidence[0]!.evidenceId}\nDocument: source.md\nHeading: Heading`,
 		),
 	}]);
-	expect(read.details).toMatchObject({ kind: "evidence", evidence: search.evidence[0] });
+	const { chunkId: _chunkId, ...readEvidence } = search.evidence[0]!;
+	expect(read.details).toMatchObject({ kind: "evidence", evidence: readEvidence });
 
 	const status = await executeTool(tools, "corpus_status", {});
 	expect(status.details).toEqual({

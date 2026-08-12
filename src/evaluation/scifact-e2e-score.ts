@@ -27,6 +27,7 @@ export interface SciFactE2EIssuedEvidence {
 export interface SciFactE2EScoreInput {
 	readonly question: VerificationQuestion;
 	readonly trace: SciFactE2ETrace;
+	readonly answer?: GroundedAnswer;
 	readonly issuedEvidence: readonly SciFactE2EIssuedEvidence[];
 	readonly latencyMs: number;
 	readonly usage?: { readonly inputTokens: number; readonly outputTokens: number };
@@ -44,7 +45,9 @@ export interface SciFactE2EScore {
 	readonly expectedRationaleAvailable: boolean;
 	readonly correctStanceWithValidCitation: boolean | null;
 	readonly searchCount: number;
-	readonly overlapBySearch: readonly number[];
+	readonly documentOverlapBySearch: readonly number[];
+	readonly chunkOverlapBySearch: readonly number[];
+	readonly expectedDocumentRetrievedBySearch: readonly boolean[];
 	readonly firstExpectedDocumentSearchIndex?: number;
 	readonly evidenceReadAttempted: boolean;
 	readonly evidenceReadSucceeded: boolean;
@@ -66,7 +69,9 @@ export interface SciFactE2EMetricsSummary {
 	readonly rationaleAvailabilityRate: number | null;
 	readonly correctStanceWithValidCitationRate: number | null;
 	readonly searchCountDistribution: Record<number, number>;
-	readonly meanOverlap: number | null;
+	readonly meanDocumentOverlap: number | null;
+	readonly meanChunkOverlap: number | null;
+	readonly expectedDocumentRetrievalBySearchNumber: Record<1 | 2 | 3, number | null>;
 	readonly laterSearchLiftRate: number | null;
 	readonly evidenceReadAttemptRate: number | null;
 	readonly evidenceReadSuccessRate: number | null;
@@ -153,7 +158,7 @@ function rationaleAvailable(
 export function scoreSciFactE2EQuestion(input: SciFactE2EScoreInput): SciFactE2EScore {
 	const { question, trace } = input;
 	const diagnostics = scoreSearchDiagnostics(trace, question.expectedDocumentIds);
-	const answer = trace.publication?.answer;
+	const answer = input.answer;
 	const automaticStance = answer === undefined ? "UNSCORABLE" : deriveSciFactE2EStance(answer);
 	const stanceCorrect = automaticStance === question.expectedJudgment;
 	const validCitation = citationValid(answer, input.issuedEvidence);
@@ -169,11 +174,13 @@ export function scoreSciFactE2EQuestion(input: SciFactE2EScoreInput): SciFactE2E
 		expectedRationaleAvailable: rationaleAvailable(question.expectedRationales, input.issuedEvidence),
 		correctStanceWithValidCitation: validCitation === null ? null : stanceCorrect && validCitation,
 		searchCount: trace.searches.length,
-		overlapBySearch: diagnostics.overlapBySearch,
+		documentOverlapBySearch: diagnostics.documentOverlapBySearch,
+		chunkOverlapBySearch: diagnostics.chunkOverlapBySearch,
+		expectedDocumentRetrievedBySearch: trace.searches.map((search) => search.resultIds.some((result) => question.expectedDocumentIds.includes(result.documentId))),
 		...(diagnostics.firstExpectedDocument === undefined ? {} : { firstExpectedDocumentSearchIndex: diagnostics.firstExpectedDocument.searchIndex }),
 		evidenceReadAttempted: trace.evidenceReads.attempts.length > 0,
 		evidenceReadSucceeded: trace.evidenceReads.successes.length > 0,
-		publicationSucceeded: trace.publication !== undefined,
+		publicationSucceeded: answer !== undefined,
 		latencyMs: input.latencyMs,
 		usage: input.usage ?? { inputTokens: 0, outputTokens: 0 },
 		cost: input.cost ?? 0,
@@ -199,7 +206,8 @@ function summarize(rows: readonly SciFactE2EScore[]): SciFactE2EMetricsSummary {
 	let outputTokens = 0;
 	let totalCost = 0;
 	const searchCountDistribution: Record<number, number> = {};
-	const overlap: number[] = [];
+	const documentOverlap: number[] = [];
+	const chunkOverlap: number[] = [];
 
 	for (const row of rows) {
 		if (row.automaticStance !== "UNSCORABLE") {
@@ -222,7 +230,8 @@ function summarize(rows: readonly SciFactE2EScore[]): SciFactE2EMetricsSummary {
 		if (row.evidenceReadSucceeded) evidenceReadSucceeded++;
 		if (row.publicationSucceeded) publicationSucceeded++;
 		searchCountDistribution[row.searchCount] = (searchCountDistribution[row.searchCount] ?? 0) + 1;
-		overlap.push(...row.overlapBySearch);
+		documentOverlap.push(...row.documentOverlapBySearch);
+		chunkOverlap.push(...row.chunkOverlapBySearch);
 		totalLatencyMs += row.latencyMs;
 		inputTokens += row.usage.inputTokens;
 		outputTokens += row.usage.outputTokens;
@@ -240,7 +249,9 @@ function summarize(rows: readonly SciFactE2EScore[]): SciFactE2EMetricsSummary {
 		rationaleAvailabilityRate: rate(rationalesAvailable, rows.length),
 		correctStanceWithValidCitationRate: rate(correctWithCitation, correctWithCitationApplicable),
 		searchCountDistribution,
-		meanOverlap: rate(overlap.reduce((total, value) => total + value, 0), overlap.length),
+		meanDocumentOverlap: rate(documentOverlap.reduce((total, value) => total + value, 0), documentOverlap.length),
+		meanChunkOverlap: rate(chunkOverlap.reduce((total, value) => total + value, 0), chunkOverlap.length),
+		expectedDocumentRetrievalBySearchNumber: Object.fromEntries([0, 1, 2].map((index) => [index + 1, rate(rows.filter((row) => row.expectedDocumentRetrievedBySearch[index] === true).length, rows.length)])) as Record<1 | 2 | 3, number | null>,
 		laterSearchLiftRate: rate(laterSearchLift, rows.length),
 		evidenceReadAttemptRate: rate(evidenceReadAttempted, rows.length),
 		evidenceReadSuccessRate: rate(evidenceReadSucceeded, rows.length),

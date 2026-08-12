@@ -7,6 +7,7 @@ import {
 
 export interface SciFactE2ESearchResultId {
 	readonly documentId: string;
+	readonly chunkId: string;
 	readonly evidenceId: string;
 	readonly mnemonic: string;
 }
@@ -47,7 +48,8 @@ export interface SciFactE2ETraceCollector {
 }
 
 export interface SciFactSearchDiagnostics {
-	readonly overlapBySearch: readonly number[];
+	readonly documentOverlapBySearch: readonly number[];
+	readonly chunkOverlapBySearch: readonly number[];
 	readonly firstExpectedDocument?: {
 		readonly documentId: string;
 		readonly searchIndex: number;
@@ -90,10 +92,11 @@ function safeResultIds(value: unknown): readonly SciFactE2ESearchResultId[] | un
 	if (!Array.isArray(value)) return undefined;
 	const resultIds: SciFactE2ESearchResultId[] = [];
 	for (const item of value) {
-		if (!record(item) || !nonEmptyString(item.displayName) ||
+		if (!record(item) || !nonEmptyString(item.displayName) || !nonEmptyString(item.chunkId) ||
 			!nonEmptyString(item.evidenceId) || !nonEmptyString(item.mnemonic)) return undefined;
 		resultIds.push({
 			documentId: item.displayName,
+			chunkId: item.chunkId,
 			evidenceId: item.evidenceId,
 			mnemonic: item.mnemonic,
 		});
@@ -224,14 +227,17 @@ export function scoreSearchDiagnostics(
 	expectedDocumentIds: readonly string[],
 ): SciFactSearchDiagnostics {
 	const expected = new Set(expectedDocumentIds);
-	const seen = new Set<string>();
-	const overlapBySearch: number[] = [];
+	const seenDocuments = new Set<string>();
+	const seenChunks = new Set<string>();
+	const documentOverlapBySearch: number[] = [];
+	const chunkOverlapBySearch: number[] = [];
 	let firstExpectedDocument: SciFactSearchDiagnostics["firstExpectedDocument"];
 
 	for (const [searchIndex, search] of trace.searches.entries()) {
 		const documents = new Set(search.resultIds.map((result) => result.documentId));
-		const repeated = [...documents].filter((documentId) => seen.has(documentId)).length;
-		overlapBySearch.push(documents.size === 0 ? 0 : repeated / documents.size);
+		const chunks = new Set(search.resultIds.map((result) => result.chunkId));
+		documentOverlapBySearch.push(documents.size === 0 ? 0 : [...documents].filter((documentId) => seenDocuments.has(documentId)).length / documents.size);
+		chunkOverlapBySearch.push(chunks.size === 0 ? 0 : [...chunks].filter((chunkId) => seenChunks.has(chunkId)).length / chunks.size);
 		if (firstExpectedDocument === undefined) {
 			for (const [rank, result] of search.resultIds.entries()) {
 				if (expected.has(result.documentId)) {
@@ -240,10 +246,12 @@ export function scoreSearchDiagnostics(
 				}
 			}
 		}
-		for (const documentId of documents) seen.add(documentId);
+		for (const documentId of documents) seenDocuments.add(documentId);
+		for (const chunkId of chunks) seenChunks.add(chunkId);
 	}
 	return {
-		overlapBySearch,
+		documentOverlapBySearch,
+		chunkOverlapBySearch,
 		...(firstExpectedDocument === undefined ? {} : { firstExpectedDocument }),
 	};
 }

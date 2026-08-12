@@ -30,8 +30,8 @@ it("reduces only allowlisted public Archivist search and publication data", () =
 			outcome: "success",
 			queryRunId: "run-1",
 			evidence: [
-				{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-1", displayName: "doc-a", heading: "Results", text: "raw passage" },
-				{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-2", displayName: "doc-a", heading: "More", text: "another raw passage", vector: [1, 2] },
+				{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-1", displayName: "doc-a", chunkId: "chunk-1", heading: "Results", text: "raw passage" },
+				{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-2", displayName: "doc-a", chunkId: "chunk-2", heading: "More", text: "another raw passage", vector: [1, 2] },
 			],
 			providerPayload: { hidden: true },
 		} },
@@ -50,8 +50,8 @@ it("reduces only allowlisted public Archivist search and publication data", () =
 		result: { details: {
 			kind: "search", outcome: "success", queryRunId: "run-2",
 			evidence: [
-				{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-3", displayName: "doc-a", text: "raw passage" },
-				{ mnemonic: "red-river-elm-0002", evidenceId: "ev-4", displayName: "doc-b", text: "raw passage" },
+				{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-3", displayName: "doc-a", chunkId: "chunk-1", text: "raw passage" },
+				{ mnemonic: "red-river-elm-0002", evidenceId: "ev-4", displayName: "doc-b", chunkId: "chunk-3", text: "raw passage" },
 			],
 		} },
 	}));
@@ -79,8 +79,8 @@ it("reduces only allowlisted public Archivist search and publication data", () =
 
 	const trace = collector.trace();
 	expect(trace.searches).toMatchObject([
-		{ query: "  exact model query?  ", queryRunId: "run-1", outcome: "success", resultIds: [{ documentId: "doc-a", evidenceId: "ev-1", mnemonic: "blue-sky-arch-0001" }, { documentId: "doc-a", evidenceId: "ev-2", mnemonic: "blue-sky-arch-0001" }] },
-		{ query: "second query", queryRunId: "run-2", outcome: "success", resultIds: [{ documentId: "doc-a", evidenceId: "ev-3", mnemonic: "blue-sky-arch-0001" }, { documentId: "doc-b", evidenceId: "ev-4", mnemonic: "red-river-elm-0002" }] },
+		{ query: "  exact model query?  ", queryRunId: "run-1", outcome: "success", resultIds: [{ documentId: "doc-a", chunkId: "chunk-1", evidenceId: "ev-1", mnemonic: "blue-sky-arch-0001" }, { documentId: "doc-a", chunkId: "chunk-2", evidenceId: "ev-2", mnemonic: "blue-sky-arch-0001" }] },
+		{ query: "second query", queryRunId: "run-2", outcome: "success", resultIds: [{ documentId: "doc-a", chunkId: "chunk-1", evidenceId: "ev-3", mnemonic: "blue-sky-arch-0001" }, { documentId: "doc-b", chunkId: "chunk-3", evidenceId: "ev-4", mnemonic: "red-river-elm-0002" }] },
 	]);
 	expect(trace.searches.every((search) => Number.isFinite(search.latencyMs) && search.latencyMs >= 0)).toBe(true);
 	expect(trace.evidenceReads).toEqual({
@@ -101,16 +101,17 @@ it("keeps search and diagnostics order from starts when completions are reversed
 	collector.record(event({ type: "tool_execution_start", toolCallId: "b", toolName: "search_corpus", args: { question: "B" } }));
 	collector.record(event({
 		type: "tool_execution_end", toolCallId: "b", toolName: "search_corpus", isError: false,
-		result: { details: { kind: "search", outcome: "success", queryRunId: "run-b", evidence: [{ mnemonic: "red-river-elm-0002", evidenceId: "ev-b", displayName: "doc-b" }] } },
+		result: { details: { kind: "search", outcome: "success", queryRunId: "run-b", evidence: [{ mnemonic: "red-river-elm-0002", evidenceId: "ev-b", displayName: "doc-b", chunkId: "chunk-b" }] } },
 	}));
 	collector.record(event({
 		type: "tool_execution_end", toolCallId: "a", toolName: "search_corpus", isError: false,
-		result: { details: { kind: "search", outcome: "success", queryRunId: "run-a", evidence: [{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-a", displayName: "doc-a" }] } },
+		result: { details: { kind: "search", outcome: "success", queryRunId: "run-a", evidence: [{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-a", displayName: "doc-a", chunkId: "chunk-a" }] } },
 	}));
 
 	const trace = collector.trace();
 	expect(trace.searches.map((search) => search.query)).toEqual(["A", "B"]);
 	expect(scoreSearchDiagnostics(trace, ["doc-a", "doc-b"])).toMatchObject({
+		documentOverlapBySearch: [0, 0], chunkOverlapBySearch: [0, 0],
 		firstExpectedDocument: { documentId: "doc-a", searchIndex: 0, rank: 1 },
 	});
 });
@@ -127,15 +128,16 @@ it("marks an unfinished public tool call as malformed", () => {
 it("scores set-based overlap and the first expected document deterministically", () => {
 	const collector = createSciFactE2ETraceCollector();
 	for (const [toolCallId, queryRunId, evidence] of [
-		["one", "run-1", [{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-1", displayName: "doc-a" }, { mnemonic: "blue-sky-arch-0001", evidenceId: "ev-2", displayName: "doc-a" }]],
-		["two", "run-2", [{ mnemonic: "red-river-elm-0002", evidenceId: "ev-3", displayName: "doc-b" }, { mnemonic: "blue-sky-arch-0001", evidenceId: "ev-4", displayName: "doc-a" }]],
+		["one", "run-1", [{ mnemonic: "blue-sky-arch-0001", evidenceId: "ev-1", displayName: "doc-a", chunkId: "chunk-a" }, { mnemonic: "blue-sky-arch-0001", evidenceId: "ev-2", displayName: "doc-a", chunkId: "chunk-a" }]],
+		["two", "run-2", [{ mnemonic: "red-river-elm-0002", evidenceId: "ev-3", displayName: "doc-b", chunkId: "chunk-b" }, { mnemonic: "blue-sky-arch-0001", evidenceId: "ev-4", displayName: "doc-a", chunkId: "chunk-a" }]],
 	] as const) {
 		collector.record(event({ type: "tool_execution_start", toolCallId, toolName: "search_corpus", args: { question: queryRunId } }));
 		collector.record(event({ type: "tool_execution_end", toolCallId, toolName: "search_corpus", isError: false, result: { details: { kind: "search", outcome: "success", queryRunId, evidence } } }));
 	}
 
 	expect(scoreSearchDiagnostics(collector.trace(), ["doc-b", "doc-a"])).toEqual({
-		overlapBySearch: [0, 0.5],
+		documentOverlapBySearch: [0, 0.5],
+		chunkOverlapBySearch: [0, 0.5],
 		firstExpectedDocument: { documentId: "doc-a", searchIndex: 0, rank: 1 },
 	});
 });

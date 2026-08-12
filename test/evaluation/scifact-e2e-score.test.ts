@@ -54,6 +54,7 @@ function row(input: {
 	readonly searches?: number;
 	readonly later?: boolean;
 	readonly publication?: boolean;
+	readonly accepted?: boolean;
 	readonly latencyMs?: number;
 	readonly inputTokens?: number;
 	readonly outputTokens?: number;
@@ -90,6 +91,7 @@ function row(input: {
 			expectedRationales: [{ documentId: "doc-1", rationaleSets: [["Quote 0."]] }],
 		},
 		trace: { searches, evidenceReads: { attempts: [], successes: [] }, ...(publication === undefined ? {} : { publication }), malformedEvents: [] },
+		...(input.accepted === false ? {} : { answer: publication?.answer }),
 		issuedEvidence: publication === undefined || noEvidence ? []
 			: input.validCitation === false ? [{ evidenceId: "ev-0", documentId: "doc-1", text: "Different quote." }]
 				: [{ evidenceId: "ev-0", documentId: "doc-1", text: "Quote 0." }],
@@ -119,7 +121,9 @@ it("scores public citations, retrieval, rationale availability, and automatic st
 	});
 	expect(unscorable).toMatchObject({ automaticStance: "UNSCORABLE", stanceCorrect: false, citationValid: false, correctStanceWithValidCitation: false });
 
-	const noEvidence = row({ id: "3", group: "random", expected: "NOT_ENOUGH_EVIDENCE", actual: "NOT_ENOUGH_EVIDENCE" });
+	const unpublished = row({ id: "3", group: "random", expected: "SUPPORT", actual: "SUPPORT", retrieved: true, accepted: false });
+	expect(unpublished).toMatchObject({ automaticStance: "UNSCORABLE", stanceCorrect: false, citationValid: false, correctStanceWithValidCitation: false, publicationSucceeded: false });
+	const noEvidence = row({ id: "4", group: "random", expected: "NOT_ENOUGH_EVIDENCE", actual: "NOT_ENOUGH_EVIDENCE" });
 	expect(noEvidence).toMatchObject({ automaticStance: "NOT_ENOUGH_EVIDENCE", citationValid: null, correctStanceWithValidCitation: null });
 	expect(summarizeSciFactE2E([noEvidence])).toMatchObject({ citationValidityRate: null, correctStanceWithValidCitationRate: null });
 });
@@ -128,8 +132,8 @@ it("uses issued evidence rather than answer citations for rationale availability
 	const question = { id: "1", kind: "verification" as const, selectionGroup: "random" as const, expectedJudgment: "SUPPORT" as const, expectedDocumentIds: ["1"], expectedRationales: [{ documentId: "1", rationaleSets: [["Official rationale."]] }] };
 	const published = answer("grounded", ["Yes, the evidence supports the quoted statement."]);
 	const trace = { searches: [], evidenceReads: { attempts: [], successes: [] }, publication: { status: "grounded" as const, answer: published }, malformedEvents: [] };
-	expect(scoreSciFactE2EQuestion({ question, trace, issuedEvidence: [{ evidenceId: "ev-0", documentId: "1", text: "Official rationale." }], latencyMs: 0 })).toMatchObject({ expectedRationaleAvailable: true, citationValid: false });
-	expect(scoreSciFactE2EQuestion({ question, trace, issuedEvidence: [{ evidenceId: "ev-0", documentId: "1", text: "Quote 0." }], latencyMs: 0 })).toMatchObject({ expectedRationaleAvailable: false, citationValid: true });
+	expect(scoreSciFactE2EQuestion({ question, trace, answer: published, issuedEvidence: [{ evidenceId: "ev-0", documentId: "1", text: "Official rationale." }], latencyMs: 0 })).toMatchObject({ expectedRationaleAvailable: true, citationValid: false });
+	expect(scoreSciFactE2EQuestion({ question, trace, answer: published, issuedEvidence: [{ evidenceId: "ev-0", documentId: "1", text: "Quote 0." }], latencyMs: 0 })).toMatchObject({ expectedRationaleAvailable: false, citationValid: true });
 });
 
 it("summarizes exact denominators, breakdowns, confusion, diagnostics, and null empty rates", () => {
@@ -147,6 +151,7 @@ it("summarizes exact denominators, breakdowns, confusion, diagnostics, and null 
 		confusionMatrix: { SUPPORT: { SUPPORT: 6, CONTRADICT: 1, NOT_ENOUGH_EVIDENCE: 0 }, CONTRADICT: { SUPPORT: 0, CONTRADICT: 6, NOT_ENOUGH_EVIDENCE: 0 }, NOT_ENOUGH_EVIDENCE: { SUPPORT: 0, CONTRADICT: 0, NOT_ENOUGH_EVIDENCE: 6 } },
 		citationValidityRate: 12 / 14, expectedDocumentRetrievalRate: 7 / 20, rationaleAvailabilityRate: 12 / 20,
 		correctStanceWithValidCitationRate: 11 / 14, searchCountDistribution: { 0: 7, 1: 6, 2: 1, 3: 6 },
+		meanDocumentOverlap: 6 / 13, meanChunkOverlap: 0.5, expectedDocumentRetrievalBySearchNumber: { 1: 6 / 20, 2: 1 / 20, 3: 0 },
 		laterSearchLiftRate: 1 / 20, publicationSuccessRate: 19 / 20,
 		totalLatencyMs: 390, totalUsage: { inputTokens: 78, outputTokens: 98 }, totalCost: 39,
 	});
@@ -155,6 +160,6 @@ it("summarizes exact denominators, breakdowns, confusion, diagnostics, and null 
 		count: 0, scorableCount: 0, unscorableCount: 0, agreementRate: null,
 		citationValidityRate: null, expectedDocumentRetrievalRate: null, rationaleAvailabilityRate: null,
 		correctStanceWithValidCitationRate: null, laterSearchLiftRate: null, publicationSuccessRate: null,
-		meanOverlap: null, totalLatencyMs: 0, totalUsage: { inputTokens: 0, outputTokens: 0 }, totalCost: 0,
+		meanDocumentOverlap: null, meanChunkOverlap: null, expectedDocumentRetrievalBySearchNumber: { 1: null, 2: null, 3: null }, totalLatencyMs: 0, totalUsage: { inputTokens: 0, outputTokens: 0 }, totalCost: 0,
 	});
 });

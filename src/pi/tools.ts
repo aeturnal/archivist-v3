@@ -377,7 +377,7 @@ export function createArchivistTools(
 							},
 						);
 					}
-					const evidence = searched.results.slice(0, 8).map(({ mnemonic, evidenceId, displayName, heading, text }) => ({ mnemonic, evidenceId, displayName, heading, text }));
+					const evidence = searched.results.slice(0, 8).map(({ chunkId, mnemonic, evidenceId, displayName, heading, text }) => ({ chunkId, mnemonic, evidenceId, displayName, heading, text }));
 					finishSearchTrace(container, searched.queryRunId, "retrieval_complete", {
 						type: "query_completed",
 						details: { evidenceCount: evidence.length, success: true },

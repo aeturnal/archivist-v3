@@ -33,6 +33,7 @@ export interface SearchServiceDependencies {
 }
 
 export interface SearchResult {
+	readonly chunkId: string;
 	readonly evidenceId: EvidenceId;
 	readonly mnemonic: DocumentSummary["mnemonic"];
 	readonly text: string;
@@ -290,6 +291,7 @@ export class SearchService {
 					mnemonic,
 				);
 				return {
+					chunkId: hit.chunkId,
 					evidenceId: issued.evidenceId,
 					mnemonic: issued.mnemonic,
 					text: issued.text,

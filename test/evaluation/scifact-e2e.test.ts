@@ -64,7 +64,7 @@ function runner(run = vi.fn(async () => ({
 
 it("previews a validated train run without credentials, provider work, or output", async () => {
 	const data = await fixture(); const subject = runner();
-	await expect(runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: subject, confirmProviderCost: false, bundledPolicySha256: "policy", archivistVersion: "1.0.0" })).resolves.toEqual({ kind: "confirmation_required", total: 25, verification: 20, natural: 5, maximumSearches: 75, completed: 0, remaining: 25, model });
+	await expect(runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: subject, confirmProviderCost: false, bundledPolicySha256: "policy", archivistVersion: "1.0.0" })).resolves.toEqual({ kind: "confirmation_required", total: 25, verification: 20, natural: 5, verificationExpectedLabels: { SUPPORT: 7, CONTRADICT: 7, NOT_ENOUGH_EVIDENCE: 6 }, verificationSelectionGroups: { random: 10, difficult: 10 }, maximumSearches: 75, completed: 0, remaining: 25, model });
 	expect(data.check).not.toHaveBeenCalled();
 	expect(subject.run).not.toHaveBeenCalled();
 	await expect(lstat(data.outputDirectory)).rejects.toThrow();
@@ -81,7 +81,7 @@ it("creates the checkpoint before credentials, runs remaining numeric questions 
 	expect(calls).toEqual(["Public question 1", "Public question 2", "Public question 3"]);
 	expect(data.check).toHaveBeenCalledOnce();
 	expect(await readdir(data.outputDirectory)).toEqual(["checkpoint.json"]);
-	await expect(runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: subject, confirmProviderCost: false, bundledPolicySha256: "policy", archivistVersion: "1.0.0" })).resolves.toMatchObject({ completed: 2, remaining: 23 });
+	await expect(runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: subject, confirmProviderCost: false, bundledPolicySha256: "policy", archivistVersion: "1.0.0" })).resolves.toMatchObject({ verificationExpectedLabels: { SUPPORT: 7, CONTRADICT: 7, NOT_ENOUGH_EVIDENCE: 6 }, verificationSelectionGroups: { random: 10, difficult: 10 }, completed: 2, remaining: 23 });
 	await expect(runSciFactE2E({ ...data, corpus: data.source, split: { ...data.split, qrelsSha256: "stale-qrels" }, home: data.app.layout.home, runner: subject, confirmProviderCost: false, bundledPolicySha256: "policy", archivistVersion: "1.0.0" })).rejects.toThrow("identity mismatch");
 
 	const resumed = runner();
@@ -109,7 +109,7 @@ it("normalizes corpus display names only while scoring and binds every train sou
 	const issued = { evidenceId: "evidence-1", displayName: "1.md", text: "Evidence." };
 	(data.app.evidence.getIssued as ReturnType<typeof vi.fn>).mockReturnValue(issued);
 	const subject = runner(vi.fn(async () => ({
-		trace: { searches: [{ query: "Public", queryRunId: "run-1", resultIds: [{ documentId: "1.md", evidenceId: "evidence-1", mnemonic: "blue-sky-arch-0001" }], latencyMs: 0, outcome: "success" as const }], evidenceReads: { attempts: [], successes: [] }, publication: { status: "grounded" as const, rendered: "Public answer.", answer: { status: "grounded" as const, sections: [{ heading: "Answer", claims: [{ text: "Yes, the evidence supports the quoted statement.", citations: [{ evidenceId: "evidence-1", quote: "Evidence." }] }] }], limitations: [] } }, malformedEvents: [] },
+		trace: { searches: [{ query: "Public", queryRunId: "run-1", resultIds: [{ documentId: "1.md", chunkId: "chunk-1", evidenceId: "evidence-1", mnemonic: "blue-sky-arch-0001" }], latencyMs: 0, outcome: "success" as const }], evidenceReads: { attempts: [], successes: [] }, publication: { status: "grounded" as const, rendered: "Public answer.", answer: { status: "grounded" as const, sections: [{ heading: "Answer", claims: [{ text: "Yes, the evidence supports the quoted statement.", citations: [{ evidenceId: "evidence-1", quote: "Evidence." }] }] }], limitations: [] } }, malformedEvents: [] },
 		answer: { status: "grounded" as const, sections: [{ heading: "Answer", claims: [{ text: "Yes, the evidence supports the quoted statement.", citations: [{ evidenceId: "evidence-1", quote: "Evidence." }] }] }], limitations: [] }, latencyMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 },
 	})));
 	await runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: subject, confirmProviderCost: true, bundledPolicySha256: "policy", archivistVersion: "1.0.0" });
@@ -119,12 +119,34 @@ it("normalizes corpus display names only while scoring and binds every train sou
 	expect(metrics.identity).toMatchObject({ corpusManifestSha256: "manifest", queriesSha256: "queries", qrelsSha256: "qrels", verificationSha256: "verification" });
 });
 
+it("does not score a trace-only publication as natural success or citation validity", async () => {
+	const data = await fixture();
+	const subject = runner(vi.fn(async () => ({
+		trace: { searches: [], evidenceReads: { attempts: [], successes: [] }, publication: { status: "grounded" as const, rendered: "Unaccepted answer.", answer: { status: "grounded" as const, sections: [{ heading: "Answer", claims: [{ text: "Yes, the evidence supports the quoted statement.", citations: [{ evidenceId: "evidence-1", quote: "Evidence." }] }] }], limitations: [] } }, malformedEvents: [] },
+		latencyMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 }, failure: "missing_publication" as const,
+	})));
+	await runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: subject, confirmProviderCost: true, bundledPolicySha256: "policy", archivistVersion: "1.0.0" });
+	const run = (await (await import("node:fs/promises")).readFile(join(data.outputDirectory, "run.jsonl"), "utf8")).trim().split("\n").map(JSON.parse) as Array<{ score?: { stanceCorrect: boolean; citationValid: boolean | null; publicationSucceeded: boolean }; natural?: { citationValid: boolean | null; publicationSucceeded: boolean } }>;
+	expect(run.every((row) => row.score?.stanceCorrect !== true && row.score?.citationValid !== true && row.score?.publicationSucceeded !== true && row.natural?.citationValid !== true && row.natural?.publicationSucceeded !== true)).toBe(true);
+	const metrics = JSON.parse(await (await import("node:fs/promises")).readFile(join(data.outputDirectory, "metrics.json"), "utf8"));
+	expect(metrics.naturalMetrics).toMatchObject({ publicationSuccessRate: 0, citationValidityRate: 0 });
+});
+
+it("reports natural citation validity as N/A when no natural row has applicable citations", async () => {
+	const data = await fixture();
+	const noEvidence = { status: "no_evidence" as const, sections: [], limitations: [] };
+	const subject = runner(vi.fn(async () => ({ trace: { searches: [], evidenceReads: { attempts: [], successes: [] }, publication: { status: "no_evidence" as const, rendered: "No evidence.", answer: noEvidence }, malformedEvents: [] }, answer: noEvidence, latencyMs: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 } })));
+	await runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: subject, confirmProviderCost: true, bundledPolicySha256: "policy", archivistVersion: "1.0.0" });
+	const metrics = JSON.parse(await (await import("node:fs/promises")).readFile(join(data.outputDirectory, "metrics.json"), "utf8"));
+	expect(metrics.naturalMetrics.citationValidityRate).toBeNull();
+});
+
 it("publishes resumed natural metrics from saved flags after issued evidence is gone", async () => {
 	const data = await fixture(); let calls = 0;
 	const first = runner(vi.fn(async (question: string) => {
 		calls++;
 		if (question === "Public natural question 2") throw new Error("stop");
-		return { trace: { searches: [{ query: "q", queryRunId: "run", resultIds: [{ documentId: "1.md", evidenceId: "evidence-1", mnemonic: "blue-sky-arch-0001" }], latencyMs: 0, outcome: "success" as const }], evidenceReads: { attempts: [], successes: [] }, publication: { status: "grounded" as const, rendered: "Public answer.", answer: { status: "grounded" as const, sections: [{ heading: "Answer", claims: [{ text: "Yes, the evidence supports the quoted statement.", citations: [{ evidenceId: "evidence-1", quote: "Evidence." }] }] }], limitations: [] } }, malformedEvents: [] }, answer: { status: "grounded" as const, sections: [{ heading: "Answer", claims: [{ text: "Yes, the evidence supports the quoted statement.", citations: [{ evidenceId: "evidence-1", quote: "Evidence." }] }] }], limitations: [] }, latencyMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 } };
+		return { trace: { searches: [{ query: "q", queryRunId: "run", resultIds: [{ documentId: "1.md", chunkId: "chunk-1", evidenceId: "evidence-1", mnemonic: "blue-sky-arch-0001" }], latencyMs: 0, outcome: "success" as const }], evidenceReads: { attempts: [], successes: [] }, publication: { status: "grounded" as const, rendered: "Public answer.", answer: { status: "grounded" as const, sections: [{ heading: "Answer", claims: [{ text: "Yes, the evidence supports the quoted statement.", citations: [{ evidenceId: "evidence-1", quote: "Evidence." }] }] }], limitations: [] } }, malformedEvents: [] }, answer: { status: "grounded" as const, sections: [{ heading: "Answer", claims: [{ text: "Yes, the evidence supports the quoted statement.", citations: [{ evidenceId: "evidence-1", quote: "Evidence." }] }] }], limitations: [] }, latencyMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 } };
 	}));
 	(data.app.evidence.getIssued as ReturnType<typeof vi.fn>).mockReturnValue({ displayName: "1.md", text: "Evidence." });
 	await expect(runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: first, confirmProviderCost: true, bundledPolicySha256: "policy", archivistVersion: "1.0.0" })).rejects.toThrow("stop");

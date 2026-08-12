@@ -252,6 +252,7 @@ it("returns complete exact text with safe public evidence metadata", async () =>
 
 	expect(Object.keys(found).sort()).toEqual(["kind", "queryRunId", "results"]);
 	expect(Object.keys(result).sort()).toEqual([
+		"chunkId",
 		"displayName",
 		"evidenceId",
 		"heading",
@@ -265,7 +266,6 @@ it("returns complete exact text with safe public evidence metadata", async () =>
 		"rowId",
 		"versionId",
 		"documentId",
-		"chunkId",
 		"vector",
 	]) {
 		expect(result).not.toHaveProperty(internalField);

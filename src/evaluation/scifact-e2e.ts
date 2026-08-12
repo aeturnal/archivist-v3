@@ -30,6 +30,8 @@ export interface SciFactE2EPreview {
 	readonly total: number;
 	readonly verification: number;
 	readonly natural: number;
+	readonly verificationExpectedLabels: { readonly SUPPORT: number; readonly CONTRADICT: number; readonly NOT_ENOUGH_EVIDENCE: number };
+	readonly verificationSelectionGroups: { readonly random: number; readonly difficult: number };
 	readonly maximumSearches: number;
 	readonly completed: number;
 	readonly remaining: number;
@@ -89,7 +91,7 @@ function identity(input: {
 		bundledPolicySha256: input.bundledPolicySha256,
 		corpusFingerprint: input.corpusFingerprint,
 		model: input.runner.identity,
-		questionIds: input.manifest.questions.map((question) => question.id).toSorted((left, right) => Number(left) - Number(right)),
+		questions: input.manifest.questions.map((question) => ({ id: question.id, question: question.question })).toSorted((left, right) => Number(left.id) - Number(right.id)),
 		evaluatorVersion: SCIFACT_E2E_EVALUATOR_VERSION,
 	};
 }
@@ -105,7 +107,7 @@ function issuedEvidence(row: SciFactE2EResultRow, sourceIds: ReadonlyMap<string,
 
 function naturalScore(row: SciFactE2EResultRow, question: Extract<SciFactE2EManifest["questions"][number], { readonly kind: "natural" }>, sourceIds: ReadonlyMap<string, string>, evidence: Pick<ArchivistContainer["evidence"], "getIssued">): SciFactE2ENaturalScore {
 	const trace = normalizedTrace(row, sourceIds);
-	return { publicationSucceeded: row.attempt.trace.publication?.status === "grounded", expectedDocumentRetrieved: trace.searches.some((search) => search.resultIds.some((result) => question.expectedDocumentIds.includes(result.documentId))), citationValid: citationValid(row.attempt.answer, issuedEvidence(row, sourceIds, evidence)), searchCount: trace.searches.length, evidenceReadAttempted: trace.evidenceReads.attempts.length > 0, evidenceReadSucceeded: trace.evidenceReads.successes.length > 0 };
+	return { publicationSucceeded: row.attempt.answer !== undefined, expectedDocumentRetrieved: trace.searches.some((search) => search.resultIds.some((result) => question.expectedDocumentIds.includes(result.documentId))), expectedDocumentRetrievedBySearch: trace.searches.map((search) => search.resultIds.some((result) => question.expectedDocumentIds.includes(result.documentId))), citationValid: citationValid(row.attempt.answer, issuedEvidence(row, sourceIds, evidence)), searchCount: trace.searches.length, evidenceReadAttempted: trace.evidenceReads.attempts.length > 0, evidenceReadSucceeded: trace.evidenceReads.successes.length > 0 };
 }
 
 function normalizedTrace(row: SciFactE2EResultRow, sourceIds: ReadonlyMap<string, string>) {
@@ -120,6 +122,7 @@ function score(row: SciFactE2EResultRow, question: SciFactE2EVerificationQuestio
 	return scoreSciFactE2EQuestion({
 		question: { ...question, expectedRationales: claim.evidence.map(({ documentId, rationaleSets }) => ({ documentId, rationaleSets })) },
 		trace: normalizedTrace(row, sourceIds),
+		...(row.attempt.answer === undefined ? {} : { answer: row.attempt.answer }),
 		issuedEvidence: issuedEvidence(row, sourceIds, evidence),
 		latencyMs: row.attempt.latencyMs,
 		usage: { inputTokens: row.attempt.usage.input, outputTokens: row.attempt.usage.output },
@@ -142,7 +145,8 @@ function metrics(input: {
 		count: natural.length,
 		publicationSuccessRate: natural.length === 0 ? null : natural.filter((row) => row.natural.publicationSucceeded).length / natural.length,
 		expectedDocumentRetrievalRate: natural.length === 0 ? null : natural.filter((row) => row.natural.expectedDocumentRetrieved).length / natural.length,
-		citationValidityRate: natural.length === 0 ? null : natural.filter((row) => row.natural.citationValid === true).length / natural.length,
+		citationValidityRate: (() => { const applicable = natural.filter((row) => row.natural.citationValid !== null); return applicable.length === 0 ? null : applicable.filter((row) => row.natural.citationValid).length / applicable.length; })(),
+		expectedDocumentRetrievalBySearchNumber: Object.fromEntries([0, 1, 2].map((index) => [index + 1, natural.length === 0 ? null : natural.filter((row) => row.natural.expectedDocumentRetrievedBySearch[index] === true).length / natural.length])) as Record<1 | 2 | 3, number | null>,
 		searchCountDistribution: natural.reduce<Record<number, number>>((distribution, row) => ({ ...distribution, [row.natural.searchCount]: (distribution[row.natural.searchCount] ?? 0) + 1 }), {}),
 		evidenceReadAttemptRate: natural.length === 0 ? null : natural.filter((row) => row.natural.evidenceReadAttempted).length / natural.length,
 		evidenceReadSuccessRate: natural.length === 0 ? null : natural.filter((row) => row.natural.evidenceReadSucceeded).length / natural.length,
@@ -176,16 +180,21 @@ export async function runSciFactE2E(input: {
 	const sourceIds = new Map(input.corpus.documents.map((document) => [document.normalizedName, document.sourceId]));
 	const runIdentity = identity({ manifest: input.manifest, corpus: input.corpus, split: input.split, reasoning: input.reasoning, runner: input.runner, bundledPolicySha256: input.bundledPolicySha256, corpusFingerprint: corpusFingerprint.value });
 	const questions = [...input.manifest.questions].toSorted((left, right) => Number(left.id) - Number(right.id));
-	const verification = questions.filter((question) => question.kind === "verification").length;
+	const verificationQuestions = questions.filter((question): question is SciFactE2EVerificationQuestion => question.kind === "verification");
+	const verification = verificationQuestions.length;
+	const previewCounts = {
+		verificationExpectedLabels: { SUPPORT: verificationQuestions.filter((question) => question.expectedJudgment === "SUPPORT").length, CONTRADICT: verificationQuestions.filter((question) => question.expectedJudgment === "CONTRADICT").length, NOT_ENOUGH_EVIDENCE: verificationQuestions.filter((question) => question.expectedJudgment === "NOT_ENOUGH_EVIDENCE").length },
+		verificationSelectionGroups: { random: verificationQuestions.filter((question) => question.selectionGroup === "random").length, difficult: verificationQuestions.filter((question) => question.selectionGroup === "difficult").length },
+	};
 
 	if (!input.confirmProviderCost) {
 		try {
 			const checkpoint = await openSciFactE2ECheckpoint({ outputDirectory: input.outputDirectory, identity: runIdentity, create: false });
 			const completed = checkpoint.resultRowsByQuestionId.size;
-			return { kind: "confirmation_required", total: questions.length, verification, natural: questions.length - verification, maximumSearches: questions.length * 3, completed, remaining: questions.length - completed, model: input.runner.identity };
+			return { kind: "confirmation_required", total: questions.length, verification, natural: questions.length - verification, ...previewCounts, maximumSearches: questions.length * 3, completed, remaining: questions.length - completed, model: input.runner.identity };
 		} catch (error) {
 			if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-			return { kind: "confirmation_required", total: questions.length, verification, natural: questions.length - verification, maximumSearches: questions.length * 3, completed: 0, remaining: questions.length, model: input.runner.identity };
+			return { kind: "confirmation_required", total: questions.length, verification, natural: questions.length - verification, ...previewCounts, maximumSearches: questions.length * 3, completed: 0, remaining: questions.length, model: input.runner.identity };
 		}
 	}
 
@@ -197,7 +206,7 @@ export async function runSciFactE2E(input: {
 	for (const question of questions) {
 		if (checkpoint.resultRowsByQuestionId.has(question.id)) continue;
 		const attempt = await input.runner.run(question.question);
-		const row: SciFactE2EResultRow = { questionId: question.id, kind: question.kind, selectionGroup: question.selectionGroup, attempt };
+		const row: SciFactE2EResultRow = { questionId: question.id, question: question.question, kind: question.kind, selectionGroup: question.selectionGroup, attempt };
 		if (question.kind === "verification") {
 			await checkpoint.saveResult({ ...row, score: score(row, question, input.reasoning, sourceIds, input.app.evidence) });
 		} else await checkpoint.saveResult({ ...row, natural: naturalScore(row, question, sourceIds, input.app.evidence) });

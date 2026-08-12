@@ -33,7 +33,7 @@ function assistantUsage(value = usage): AgentSessionEvent {
 function search(call: string, question: string, run = `run-${call}`): AgentSessionEvent[] {
 	return [
 		event({ type: "tool_execution_start", toolCallId: call, toolName: "search_corpus", args: { question } }),
-		event({ type: "tool_execution_end", toolCallId: call, toolName: "search_corpus", isError: false, result: { details: { kind: "search", outcome: "success", queryRunId: run, evidence: [{ mnemonic: "blue-sky-arch-0001", evidenceId: `evidence-${call}`, displayName: "doc.md" }] } } }),
+		event({ type: "tool_execution_end", toolCallId: call, toolName: "search_corpus", isError: false, result: { details: { kind: "search", outcome: "success", queryRunId: run, evidence: [{ mnemonic: "blue-sky-arch-0001", evidenceId: `evidence-${call}`, displayName: "doc.md", chunkId: "chunk-doc" }] } } }),
 	];
 }
 
@@ -114,7 +114,7 @@ it("preserves normal zero through three-search behavior and evidence reads", asy
 	const events = [
 		...search("one", "one"), ...search("two", "two"), ...search("three", "three"),
 		event({ type: "tool_execution_start", toolCallId: "read", toolName: "read_evidence", args: { queryRunId: "run-one", evidenceId: "evidence-one" } }),
-		event({ type: "tool_execution_end", toolCallId: "read", toolName: "read_evidence", isError: false, result: { details: { kind: "evidence", evidence: { mnemonic: "blue-sky-arch-0001", evidenceId: "evidence-one", displayName: "doc.md" } } } }),
+		event({ type: "tool_execution_end", toolCallId: "read", toolName: "read_evidence", isError: false, result: { details: { kind: "evidence", evidence: { mnemonic: "blue-sky-arch-0001", evidenceId: "evidence-one", displayName: "doc.md", chunkId: "chunk-doc" } } } }),
 		...publication("partial"), assistantUsage(),
 	];
 	const fixture = runtime(events, undefined, acceptedTurn());
