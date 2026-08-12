@@ -1,4 +1,3 @@
-import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ArchivistContainer } from "../app/container.js";
 import { assertSameFingerprint, createLayer2Fingerprint } from "../config/fingerprint.js";
@@ -6,6 +5,7 @@ import {
 	openSciFactE2ECheckpoint,
 	SCIFACT_E2E_EVALUATOR_VERSION,
 	type SciFactE2ECheckpointIdentity,
+	type SciFactE2ENaturalScore,
 	type SciFactE2EResultRow,
 } from "./scifact-e2e-checkpoint.js";
 import type {
@@ -21,6 +21,7 @@ import {
 } from "./scifact-e2e-score.js";
 import type { SciFactE2ERunner } from "./scifact-e2e-session.js";
 import type { SciFactReasoningSource } from "./scifact-reasoning-source.js";
+import { canonicalNearestPath } from "./scifact-path.js";
 import { assertDedicatedEvaluationHome, matchSciFactCorpus } from "./scifact-setup.js";
 import type { SciFactCorpusSource, SciFactSplitSource } from "./scifact-source.js";
 
@@ -47,24 +48,8 @@ function inside(root: string, candidate: string): boolean {
 	return path === "" || (!path.startsWith(`..${sep}`) && path !== ".." && !isAbsolute(path));
 }
 
-async function canonicalPath(path: string): Promise<string> {
-	const resolved = resolve(path);
-	let ancestor = resolved;
-	for (;;) {
-		try {
-			await lstat(ancestor);
-			return resolve(await realpath(ancestor), relative(ancestor, resolved));
-		} catch (error) {
-			if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-			const parent = resolve(ancestor, "..");
-			if (parent === ancestor) throw error;
-			ancestor = parent;
-		}
-	}
-}
-
-async function assertIsolatedPaths(outputDirectory: string, sourceRoot: string, home: string): Promise<{ readonly source: string; readonly home: string }> {
-	const [output, source, evaluationHome] = await Promise.all([canonicalPath(outputDirectory), canonicalPath(sourceRoot), canonicalPath(home)]);
+function assertIsolatedPaths(outputDirectory: string, sourceRoot: string, home: string): { readonly source: string; readonly home: string } {
+	const [output, source, evaluationHome] = [canonicalNearestPath(outputDirectory), canonicalNearestPath(sourceRoot), canonicalNearestPath(home)];
 	if ([source, evaluationHome, output].some((left, index, paths) => paths.some((right, rightIndex) => index !== rightIndex && inside(left, right)))) {
 		throw new Error("SciFact end-to-end source, home, and output paths must not overlap.");
 	}
@@ -118,6 +103,11 @@ function issuedEvidence(row: SciFactE2EResultRow, sourceIds: ReadonlyMap<string,
 	}));
 }
 
+function naturalScore(row: SciFactE2EResultRow, question: Extract<SciFactE2EManifest["questions"][number], { readonly kind: "natural" }>, sourceIds: ReadonlyMap<string, string>, evidence: Pick<ArchivistContainer["evidence"], "getIssued">): SciFactE2ENaturalScore {
+	const trace = normalizedTrace(row, sourceIds);
+	return { publicationSucceeded: row.attempt.trace.publication?.status === "grounded", expectedDocumentRetrieved: trace.searches.some((search) => search.resultIds.some((result) => question.expectedDocumentIds.includes(result.documentId))), citationValid: citationValid(row.attempt.answer, issuedEvidence(row, sourceIds, evidence)), searchCount: trace.searches.length, evidenceReadAttempted: trace.evidenceReads.attempts.length > 0, evidenceReadSucceeded: trace.evidenceReads.successes.length > 0 };
+}
+
 function normalizedTrace(row: SciFactE2EResultRow, sourceIds: ReadonlyMap<string, string>) {
 	return { ...row.attempt.trace, searches: row.attempt.trace.searches.map((search) => ({ ...search, resultIds: search.resultIds.map((result) => ({ ...result, documentId: sourceIds.get(result.documentId) ?? result.documentId })) })) };
 }
@@ -146,20 +136,16 @@ function metrics(input: {
 	readonly sourceIds: ReadonlyMap<string, string>;
 	readonly evidence: Pick<ArchivistContainer["evidence"], "getIssued">;
 }) {
-	const questions = new Map(input.manifest.questions.map((question) => [question.id, question]));
 	const scored = [...input.checkpoint.values()].flatMap((row) => row.score === undefined ? [] : [row.score]);
-	const natural = [...input.checkpoint.values()].filter((row) => row.kind === "natural");
+	const natural = [...input.checkpoint.values()].filter((row): row is SciFactE2EResultRow & { readonly natural: SciFactE2ENaturalScore } => row.natural !== undefined);
 	const naturalMetrics = {
 		count: natural.length,
-		publicationSuccessRate: natural.length === 0 ? null : natural.filter((row) => row.attempt.trace.publication !== undefined).length / natural.length,
-		expectedDocumentRetrievalRate: natural.length === 0 ? null : natural.filter((row) => {
-			const question = questions.get(row.questionId)!;
-			return normalizedTrace(row, input.sourceIds).searches.some((search) => search.resultIds.some((result) => question.expectedDocumentIds.includes(result.documentId)));
-		}).length / natural.length,
-		citationValidityRate: natural.length === 0 ? null : natural.reduce((count, row) => count + (citationValid(row.attempt.answer, issuedEvidence(row, input.sourceIds, input.evidence)) === true ? 1 : 0), 0) / natural.length,
-		searchCountDistribution: natural.reduce<Record<number, number>>((distribution, row) => ({ ...distribution, [row.attempt.trace.searches.length]: (distribution[row.attempt.trace.searches.length] ?? 0) + 1 }), {}),
-		evidenceReadAttemptRate: natural.length === 0 ? null : natural.filter((row) => row.attempt.trace.evidenceReads.attempts.length > 0).length / natural.length,
-		evidenceReadSuccessRate: natural.length === 0 ? null : natural.filter((row) => row.attempt.trace.evidenceReads.successes.length > 0).length / natural.length,
+		publicationSuccessRate: natural.length === 0 ? null : natural.filter((row) => row.natural.publicationSucceeded).length / natural.length,
+		expectedDocumentRetrievalRate: natural.length === 0 ? null : natural.filter((row) => row.natural.expectedDocumentRetrieved).length / natural.length,
+		citationValidityRate: natural.length === 0 ? null : natural.filter((row) => row.natural.citationValid === true).length / natural.length,
+		searchCountDistribution: natural.reduce<Record<number, number>>((distribution, row) => ({ ...distribution, [row.natural.searchCount]: (distribution[row.natural.searchCount] ?? 0) + 1 }), {}),
+		evidenceReadAttemptRate: natural.length === 0 ? null : natural.filter((row) => row.natural.evidenceReadAttempted).length / natural.length,
+		evidenceReadSuccessRate: natural.length === 0 ? null : natural.filter((row) => row.natural.evidenceReadSucceeded).length / natural.length,
 		totalLatencyMs: natural.reduce((total, row) => total + row.attempt.latencyMs, 0),
 		totalUsage: natural.reduce((total, row) => ({ input: total.input + row.attempt.usage.input, output: total.output + row.attempt.usage.output, cost: total.cost + row.attempt.usage.cost }), { input: 0, output: 0, cost: 0 }),
 	};
@@ -180,9 +166,9 @@ export async function runSciFactE2E(input: {
 	readonly archivistVersion: string;
 }): Promise<SciFactE2EPreview | SciFactE2ECompleted> {
 	if (input.split.split !== "train" || input.reasoning.split !== "train") throw new Error("SciFact end-to-end evaluation requires train sources.");
-	const paths = await assertIsolatedPaths(input.outputDirectory, input.corpus.root, input.home);
+	const paths = assertIsolatedPaths(input.outputDirectory, input.corpus.root, input.home);
 	const home = assertDedicatedEvaluationHome(paths.home);
-	if (home !== await canonicalPath(input.app.layout.home)) throw new Error("SciFact end-to-end evaluation home does not match the active container.");
+	if (home !== canonicalNearestPath(input.app.layout.home)) throw new Error("SciFact end-to-end evaluation home does not match the active container.");
 	validateManifest(input.manifest);
 	const corpusFingerprint = createLayer2Fingerprint();
 	assertSameFingerprint(await input.app.registry.readFingerprint(), corpusFingerprint);
@@ -214,7 +200,7 @@ export async function runSciFactE2E(input: {
 		const row: SciFactE2EResultRow = { questionId: question.id, kind: question.kind, selectionGroup: question.selectionGroup, attempt };
 		if (question.kind === "verification") {
 			await checkpoint.saveResult({ ...row, score: score(row, question, input.reasoning, sourceIds, input.app.evidence) });
-		} else await checkpoint.saveResult(row);
+		} else await checkpoint.saveResult({ ...row, natural: naturalScore(row, question, sourceIds, input.app.evidence) });
 	}
 	await checkpoint.publish(metrics({ checkpoint: checkpoint.resultRowsByQuestionId, manifest: input.manifest, reasoning: input.reasoning, runIdentity, archivistVersion: input.archivistVersion, sourceIds, evidence: input.app.evidence }));
 	return { kind: "completed", total: questions.length, verification, natural: questions.length - verification };

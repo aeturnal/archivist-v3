@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import type { ArchivistContainer } from "../app/container.js";
+import { canonicalNearestPath } from "./scifact-path.js";
 import {
 	assertSameFingerprint,
 	createLayer2Fingerprint,
@@ -20,8 +21,8 @@ export function assertDedicatedEvaluationHome(
 	home: string,
 	env?: NodeJS.ProcessEnv,
 ): string {
-	const resolvedHome = resolve(home);
-	if (resolvedHome === resolveHome({}) || resolvedHome === resolveHome(env ?? process.env)) {
+	const resolvedHome = canonicalNearestPath(home);
+	if (resolvedHome === canonicalNearestPath(resolveHome({})) || resolvedHome === canonicalNearestPath(resolveHome(env ?? process.env))) {
 		throw new Error("SciFact evaluation requires a dedicated Archivist home.");
 	}
 	return resolvedHome;

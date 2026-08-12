@@ -89,3 +89,33 @@ $ npm run typecheck
 ### Concerns
 
 No provider run was made.
+
+## Fix round 2
+
+### RED
+
+Added regressions for default/configured personal-home symlink aliases, persisted natural flags, strict natural-row parsing, and resume after issued evidence is unavailable. Before implementation the natural checkpoint row was rejected as an invalid result row.
+
+### Fix
+
+- Added one shared nearest-existing-real-path helper. Dedicated-home checks now compare canonical candidate, default, and configured homes, so symlink aliases cannot select a personal home.
+- Added passage-free natural flags to checkpoint rows and bumped checkpoint/evaluator format to v3. Flags are saved immediately after each natural session; `grounded` is the only successful publication status.
+- Natural publication metrics aggregate stored flags only. Resume/publish does not consult the process-local issued-evidence store. Verification scoring is unchanged.
+
+### Verification
+
+```text
+$ npx vitest --run test/evaluation/scifact-setup.test.ts test/evaluation/scifact-e2e.test.ts test/evaluation/scifact-e2e-checkpoint.test.ts test/evaluation/scifact-e2e-score.test.ts
+Test Files  4 passed
+Tests  43 passed
+```
+
+```text
+$ npm run typecheck
+> tsc -p tsconfig.json --noEmit
+(exit 0)
+```
+
+### Concerns
+
+No provider run was made.

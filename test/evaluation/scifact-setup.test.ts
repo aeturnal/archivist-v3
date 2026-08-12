@@ -1,3 +1,4 @@
+import { mkdir, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import type { ArchivistContainer } from "../../src/app/container.js";
@@ -112,15 +113,19 @@ it("rejects the default and configured Archivist homes", async () => {
 	const dedicatedHome = await temporaryDirectory("scifact-evaluation-");
 
 	expect(() => assertDedicatedEvaluationHome(join(dedicatedHome, "evaluation"), {})).not.toThrow();
-	expect(() => assertDedicatedEvaluationHome(
-		join(dedicatedHome, "evaluation"),
-		{ ARCHIVIST_HOME: join(dedicatedHome, "archivist") },
-	)).not.toThrow();
+	expect(() => assertDedicatedEvaluationHome(join(dedicatedHome, "evaluation"), { ARCHIVIST_HOME: join(dedicatedHome, "archivist") })).not.toThrow();
 	expect(() => assertDedicatedEvaluationHome(resolveHome({}), {})).toThrow();
-	expect(() => assertDedicatedEvaluationHome(
-		resolveHome({ ARCHIVIST_HOME: join(dedicatedHome, "archivist") }),
-		{ ARCHIVIST_HOME: join(dedicatedHome, "archivist") },
-	)).toThrow();
+	expect(() => assertDedicatedEvaluationHome(resolveHome({ ARCHIVIST_HOME: join(dedicatedHome, "archivist") }), { ARCHIVIST_HOME: join(dedicatedHome, "archivist") })).toThrow();
+});
+
+it("rejects symlink aliases of default and configured personal homes", async () => {
+	const root = await temporaryDirectory("scifact-evaluation-");
+	const defaultHome = join(root, "default"); const configuredHome = join(root, "configured");
+	await Promise.all([mkdir(defaultHome), mkdir(configuredHome)]);
+	const defaultAlias = join(root, "default-alias"); const configuredAlias = join(root, "configured-alias");
+	await Promise.all([symlink(defaultHome, defaultAlias), symlink(configuredHome, configuredAlias)]);
+	expect(() => assertDedicatedEvaluationHome(defaultAlias, { ARCHIVIST_HOME: defaultHome })).toThrow();
+	expect(() => assertDedicatedEvaluationHome(configuredAlias, { ARCHIVIST_HOME: configuredHome })).toThrow();
 });
 
 it("matches ready versions by normalized name and content hash", async () => {

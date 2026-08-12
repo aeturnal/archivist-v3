@@ -118,3 +118,19 @@ it("normalizes corpus display names only while scoring and binds every train sou
 	expect(metrics.naturalMetrics).toMatchObject({ count: 5, publicationSuccessRate: 1, expectedDocumentRetrievalRate: 1, citationValidityRate: 1 });
 	expect(metrics.identity).toMatchObject({ corpusManifestSha256: "manifest", queriesSha256: "queries", qrelsSha256: "qrels", verificationSha256: "verification" });
 });
+
+it("publishes resumed natural metrics from saved flags after issued evidence is gone", async () => {
+	const data = await fixture(); let calls = 0;
+	const first = runner(vi.fn(async (question: string) => {
+		calls++;
+		if (question === "Public natural question 2") throw new Error("stop");
+		return { trace: { searches: [{ query: "q", queryRunId: "run", resultIds: [{ documentId: "1.md", evidenceId: "evidence-1", mnemonic: "blue-sky-arch-0001" }], latencyMs: 0, outcome: "success" as const }], evidenceReads: { attempts: [], successes: [] }, publication: { status: "grounded" as const, rendered: "Public answer.", answer: { status: "grounded" as const, sections: [{ heading: "Answer", claims: [{ text: "Yes, the evidence supports the quoted statement.", citations: [{ evidenceId: "evidence-1", quote: "Evidence." }] }] }], limitations: [] } }, malformedEvents: [] }, answer: { status: "grounded" as const, sections: [{ heading: "Answer", claims: [{ text: "Yes, the evidence supports the quoted statement.", citations: [{ evidenceId: "evidence-1", quote: "Evidence." }] }] }], limitations: [] }, latencyMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 } };
+	}));
+	(data.app.evidence.getIssued as ReturnType<typeof vi.fn>).mockReturnValue({ displayName: "1.md", text: "Evidence." });
+	await expect(runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: first, confirmProviderCost: true, bundledPolicySha256: "policy", archivistVersion: "1.0.0" })).rejects.toThrow("stop");
+	(data.app.evidence.getIssued as ReturnType<typeof vi.fn>).mockReturnValue(undefined);
+	const resumed = runner();
+	await runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: resumed, confirmProviderCost: true, bundledPolicySha256: "policy", archivistVersion: "1.0.0" });
+	const metrics = JSON.parse(await (await import("node:fs/promises")).readFile(join(data.outputDirectory, "metrics.json"), "utf8"));
+	expect(metrics.naturalMetrics).toMatchObject({ count: 5, publicationSuccessRate: 1, expectedDocumentRetrievalRate: 0.2, citationValidityRate: 0.2 });
+});

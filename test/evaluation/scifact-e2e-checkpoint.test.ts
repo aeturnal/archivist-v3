@@ -23,7 +23,7 @@ import {
 const identity: SciFactE2ECheckpointIdentity = {
 	manifestSha256: "manifest", corpusManifestSha256: "corpus-manifest", queriesSha256: "queries", qrelsSha256: "qrels", verificationSha256: "verification", bundledPolicySha256: "policy", corpusFingerprint: "corpus",
 	model: { provider: "provider", model: "model", thinkingLevel: "high" },
-	questionIds: ["2", "10"], evaluatorVersion: "scifact-e2e-v2",
+	questionIds: ["2", "10"], evaluatorVersion: "scifact-e2e-v3",
 };
 const row = (questionId: "2" | "10"): SciFactE2EResultRow => ({
 	questionId, kind: "verification", selectionGroup: "random",
@@ -117,6 +117,15 @@ it("returns defensive result copies and publishes only private rows", async () =
 	expect(await checkpoint(output)).toMatchObject({ resultRows: [row("2"), row("10")] });
 	await store.publish({ totals: { questions: 2 } });
 	expect((await readFile(join(output, "run.jsonl"), "utf8"))).not.toContain("mutated");
+});
+
+it("persists only complete natural scoring flags", async () => {
+	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
+	const naturalIdentity = { ...identity, questionIds: ["21"] };
+	const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity: naturalIdentity, create: true });
+	const natural = { questionId: "21", kind: "natural" as const, selectionGroup: "natural" as const, attempt: row("2").attempt, natural: { publicationSucceeded: true, expectedDocumentRetrieved: true, citationValid: false, searchCount: 1, evidenceReadAttempted: true, evidenceReadSucceeded: false } };
+	await expect(store.saveResult(natural)).resolves.toBeUndefined();
+	await expect(store.saveResult({ ...natural, natural: { ...natural.natural, searchCount: -1 } })).rejects.toThrow();
 });
 
 it("rejects contradictory accepted-answer and failure checkpoint rows", async () => {
