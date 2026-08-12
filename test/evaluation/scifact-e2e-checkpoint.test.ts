@@ -21,9 +21,9 @@ import {
 } from "../../src/evaluation/scifact-e2e-checkpoint.js";
 
 const identity: SciFactE2ECheckpointIdentity = {
-	manifestSha256: "manifest", bundledPolicySha256: "policy", corpusFingerprint: "corpus",
+	manifestSha256: "manifest", corpusManifestSha256: "corpus-manifest", queriesSha256: "queries", qrelsSha256: "qrels", verificationSha256: "verification", bundledPolicySha256: "policy", corpusFingerprint: "corpus",
 	model: { provider: "provider", model: "model", thinkingLevel: "high" },
-	questionIds: ["2", "10"], evaluatorVersion: "scifact-e2e-v1",
+	questionIds: ["2", "10"], evaluatorVersion: "scifact-e2e-v2",
 };
 const row = (questionId: "2" | "10"): SciFactE2EResultRow => ({
 	questionId, kind: "verification", selectionGroup: "random",
@@ -77,7 +77,7 @@ it("rejects stale identity, malformed keys, symlinks, and non-files without clob
 	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
 	await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true }); const bytes = await readFile(join(output, "checkpoint.json"));
 	for (const mismatch of [
-		{ ...identity, manifestSha256: "wrong" }, { ...identity, bundledPolicySha256: "wrong" }, { ...identity, corpusFingerprint: "wrong" },
+		{ ...identity, manifestSha256: "wrong" }, { ...identity, corpusManifestSha256: "wrong" }, { ...identity, queriesSha256: "wrong" }, { ...identity, qrelsSha256: "wrong" }, { ...identity, verificationSha256: "wrong" }, { ...identity, bundledPolicySha256: "wrong" }, { ...identity, corpusFingerprint: "wrong" },
 		{ ...identity, model: { ...identity.model, model: "wrong" } }, { ...identity, model: { ...identity.model, thinkingLevel: "low" } },
 		{ ...identity, questionIds: ["10", "2"] }, { ...identity, evaluatorVersion: "wrong" as SciFactE2ECheckpointIdentity["evaluatorVersion"] },
 	]) await expect(openSciFactE2ECheckpoint({ outputDirectory: output, identity: mismatch, create: false })).rejects.toThrow();

@@ -1,4 +1,5 @@
 import type { GroundedAnswer } from "../domain/contracts.js";
+import { selectedQuoteMatch } from "../evidence/render.js";
 import type { SciFactE2ESelectionGroup } from "./scifact-e2e-manifest.js";
 import { scoreSearchDiagnostics, type SciFactE2ETrace } from "./scifact-e2e-trace.js";
 import type { SciFactJudgment } from "./scifact-reasoning-source.js";
@@ -17,16 +18,16 @@ type VerificationQuestion = {
 	}[];
 };
 
-export interface SciFactE2EIssuedCitation {
+export interface SciFactE2EIssuedEvidence {
 	readonly evidenceId: string;
 	readonly documentId: string;
-	readonly quote: string;
+	readonly text: string;
 }
 
 export interface SciFactE2EScoreInput {
 	readonly question: VerificationQuestion;
 	readonly trace: SciFactE2ETrace;
-	readonly issuedCitations: readonly SciFactE2EIssuedCitation[];
+	readonly issuedEvidence: readonly SciFactE2EIssuedEvidence[];
 	readonly latencyMs: number;
 	readonly usage?: { readonly inputTokens: number; readonly outputTokens: number };
 	readonly cost?: number;
@@ -130,22 +131,22 @@ function emptyConfusionMatrix(): Record<SciFactJudgment, Record<SciFactJudgment,
 	])) as Record<SciFactJudgment, Record<SciFactJudgment, number>>;
 }
 
-function citationValid(answer: GroundedAnswer | undefined, issued: readonly SciFactE2EIssuedCitation[]): boolean | null {
+export function citationValid(answer: GroundedAnswer | undefined, issued: readonly SciFactE2EIssuedEvidence[]): boolean | null {
 	if (answer === undefined) return false;
 	if (answer.status === "no_evidence" || answer.status === "retrieval_error") return null;
-	const citations = answer.sections.flatMap((section) => section.claims.flatMap((claim) => claim.citations));
-	return citations.every((citation) => issued.some((issuedCitation) =>
-		issuedCitation.evidenceId === citation.evidenceId && issuedCitation.quote === citation.quote,
-	));
+	return answer.sections.flatMap((section) => section.claims.flatMap((claim) => claim.citations)).every((citation) => {
+		const evidence = issued.find((item) => item.evidenceId === citation.evidenceId);
+		return evidence !== undefined && selectedQuoteMatch(citation, { mnemonic: "issued", text: evidence.text, displayName: evidence.documentId, lineStart: 1 }) !== undefined;
+	});
 }
 
 function rationaleAvailable(
 	rationales: VerificationQuestion["expectedRationales"],
-	issued: readonly SciFactE2EIssuedCitation[],
+	issued: readonly SciFactE2EIssuedEvidence[],
 ): boolean {
 	if (rationales === undefined || rationales.length === 0) return false;
 	return rationales.some((evidence) => evidence.rationaleSets.some((set) => set.every((sentence) =>
-		issued.some((citation) => citation.documentId === evidence.documentId && normalized(citation.quote).includes(normalized(sentence))),
+		issued.some((citation) => citation.documentId === evidence.documentId && normalized(citation.text).includes(normalized(sentence))),
 	)));
 }
 
@@ -155,7 +156,7 @@ export function scoreSciFactE2EQuestion(input: SciFactE2EScoreInput): SciFactE2E
 	const answer = trace.publication?.answer;
 	const automaticStance = answer === undefined ? "UNSCORABLE" : deriveSciFactE2EStance(answer);
 	const stanceCorrect = automaticStance === question.expectedJudgment;
-	const validCitation = citationValid(answer, input.issuedCitations);
+	const validCitation = citationValid(answer, input.issuedEvidence);
 	const expectedDocumentRetrieved = diagnostics.firstExpectedDocument !== undefined;
 	return {
 		questionId: question.id,
@@ -165,7 +166,7 @@ export function scoreSciFactE2EQuestion(input: SciFactE2EScoreInput): SciFactE2E
 		stanceCorrect,
 		citationValid: validCitation,
 		expectedDocumentRetrieved,
-		expectedRationaleAvailable: rationaleAvailable(question.expectedRationales, input.issuedCitations),
+		expectedRationaleAvailable: rationaleAvailable(question.expectedRationales, input.issuedEvidence),
 		correctStanceWithValidCitation: validCitation === null ? null : stanceCorrect && validCitation,
 		searchCount: trace.searches.length,
 		overlapBySearch: diagnostics.overlapBySearch,

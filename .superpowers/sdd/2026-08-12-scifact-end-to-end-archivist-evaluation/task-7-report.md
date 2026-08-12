@@ -51,3 +51,41 @@ Vitest emitted only Node's existing SQLite experimental warning. Tests are local
 ## Concerns
 
 No provider run was made. The explicitly requested cost confirmation remains required for one.
+
+## Fix round 1
+
+### RED
+
+Added regressions for checkpoint source provenance, issued-evidence scoring, `<sourceId>.md` normalization, natural aggregates, and overlap/symlink path rejection. Before the fixes, the checkpoint test failed with:
+
+```text
+Invalid SciFact E2E checkpoint identity keys.
+```
+
+The score regression failed because the old scorer consumed answer-derived citation objects rather than trusted issued evidence.
+
+### Fix
+
+- Bumped checkpoint/evaluator formats to v2 and bound corpus manifest, train queries, qrels, and verification digests in strict identity parsing and resume matching.
+- Normalized display names to SciFact IDs only in local scoring. The stored trace remains public and unchanged.
+- Local score input now reads `RunEvidenceStore.getIssued()` after the session for canonical text/document identity. Exact quote validation and rationale availability use that issued evidence, not answer citations. Checkpoint rows retain only existing public answer/trace plus booleans.
+- Canonicalized source, home, and output paths through their nearest existing real ancestor and rejected every pairwise ancestor overlap.
+- Published stored verification scores without recomputation and added natural-row aggregates for publication, retrieval, citation validity, search/evidence use, latency, usage, and cost.
+
+### Verification
+
+```text
+$ npx vitest --run test/evaluation/scifact-e2e.test.ts test/evaluation/scifact-e2e-score.test.ts test/evaluation/scifact-e2e-session.test.ts test/evaluation/scifact-e2e-checkpoint.test.ts
+Test Files  4 passed
+Tests  38 passed
+```
+
+```text
+$ npm run typecheck
+> tsc -p tsconfig.json --noEmit
+(exit 0)
+```
+
+### Concerns
+
+No provider run was made.

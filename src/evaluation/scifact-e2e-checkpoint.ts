@@ -8,11 +8,15 @@ import type { SciFactE2EScore, SciFactE2EStance } from "./scifact-e2e-score.js";
 import type { SciFactE2ETrace } from "./scifact-e2e-trace.js";
 import type { SciFactJudgment } from "./scifact-reasoning-source.js";
 
-export const SCIFACT_E2E_CHECKPOINT_VERSION = "scifact-e2e-checkpoint-v1";
-export const SCIFACT_E2E_EVALUATOR_VERSION = "scifact-e2e-v1";
+export const SCIFACT_E2E_CHECKPOINT_VERSION = "scifact-e2e-checkpoint-v2";
+export const SCIFACT_E2E_EVALUATOR_VERSION = "scifact-e2e-v2";
 
 export interface SciFactE2ECheckpointIdentity {
 	readonly manifestSha256: string;
+	readonly corpusManifestSha256: string;
+	readonly queriesSha256: string;
+	readonly qrelsSha256: string;
+	readonly verificationSha256: string;
 	readonly bundledPolicySha256: string;
 	readonly corpusFingerprint: string;
 	readonly model: SciFactE2ERunnerIdentity;
@@ -54,12 +58,12 @@ function questionId(value: unknown): string { const id = string(value, "question
 function boolean(value: unknown, label: string): boolean { if (typeof value !== "boolean") throw new Error(`Invalid SciFact E2E checkpoint ${label}.`); return value; }
 
 function identity(value: unknown): SciFactE2ECheckpointIdentity {
-	const row = exactObject(value, ["manifestSha256", "bundledPolicySha256", "corpusFingerprint", "model", "questionIds", "evaluatorVersion"], "identity");
+	const row = exactObject(value, ["manifestSha256", "corpusManifestSha256", "queriesSha256", "qrelsSha256", "verificationSha256", "bundledPolicySha256", "corpusFingerprint", "model", "questionIds", "evaluatorVersion"], "identity");
 	const model = exactObject(row.model, ["provider", "model", "thinkingLevel"], "model identity");
 	if (!Array.isArray(row.questionIds) || row.questionIds.length === 0 || row.evaluatorVersion !== SCIFACT_E2E_EVALUATOR_VERSION) throw new Error("Invalid SciFact E2E checkpoint identity.");
 	const questionIds = row.questionIds.map(questionId);
 	if (new Set(questionIds).size !== questionIds.length || questionIds.some((id, index) => index > 0 && Number(questionIds[index - 1]!) >= Number(id))) throw new Error("Invalid SciFact E2E checkpoint identity question IDs.");
-	return { manifestSha256: string(row.manifestSha256, "manifest digest"), bundledPolicySha256: string(row.bundledPolicySha256, "policy digest"), corpusFingerprint: string(row.corpusFingerprint, "corpus fingerprint"), model: { provider: string(model.provider, "model provider"), model: string(model.model, "model"), thinkingLevel: string(model.thinkingLevel, "thinking level") }, questionIds, evaluatorVersion: row.evaluatorVersion };
+	return { manifestSha256: string(row.manifestSha256, "manifest digest"), corpusManifestSha256: string(row.corpusManifestSha256, "corpus manifest digest"), queriesSha256: string(row.queriesSha256, "queries digest"), qrelsSha256: string(row.qrelsSha256, "qrels digest"), verificationSha256: string(row.verificationSha256, "verification digest"), bundledPolicySha256: string(row.bundledPolicySha256, "policy digest"), corpusFingerprint: string(row.corpusFingerprint, "corpus fingerprint"), model: { provider: string(model.provider, "model provider"), model: string(model.model, "model"), thinkingLevel: string(model.thinkingLevel, "thinking level") }, questionIds, evaluatorVersion: row.evaluatorVersion };
 }
 
 function answer(value: unknown): GroundedAnswer {

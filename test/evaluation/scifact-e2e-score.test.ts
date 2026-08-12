@@ -90,9 +90,9 @@ function row(input: {
 			expectedRationales: [{ documentId: "doc-1", rationaleSets: [["Quote 0."]] }],
 		},
 		trace: { searches, evidenceReads: { attempts: [], successes: [] }, ...(publication === undefined ? {} : { publication }), malformedEvents: [] },
-		issuedCitations: publication === undefined || noEvidence ? []
-			: input.validCitation === false ? [{ evidenceId: "ev-0", documentId: "doc-1", quote: "Different quote." }]
-				: [{ evidenceId: "ev-0", documentId: "doc-1", quote: "Quote 0." }],
+		issuedEvidence: publication === undefined || noEvidence ? []
+			: input.validCitation === false ? [{ evidenceId: "ev-0", documentId: "doc-1", text: "Different quote." }]
+				: [{ evidenceId: "ev-0", documentId: "doc-1", text: "Quote 0." }],
 		latencyMs: input.latencyMs ?? 10,
 		usage: { inputTokens: input.inputTokens ?? 1, outputTokens: input.outputTokens ?? 2 },
 		cost: input.cost ?? 0.5,
@@ -115,13 +115,21 @@ it("scores public citations, retrieval, rationale availability, and automatic st
 	const unscorable = scoreSciFactE2EQuestion({
 		question: { id: "2", kind: "verification", selectionGroup: "random", expectedJudgment: "SUPPORT", expectedDocumentIds: [] },
 		trace: { searches: [], evidenceReads: { attempts: [], successes: [] }, publication: { status: "grounded", answer: answer("grounded", ["The findings are encouraging."]) }, malformedEvents: [] },
-		issuedCitations: [], latencyMs: 0,
+		issuedEvidence: [], latencyMs: 0,
 	});
 	expect(unscorable).toMatchObject({ automaticStance: "UNSCORABLE", stanceCorrect: false, citationValid: false, correctStanceWithValidCitation: false });
 
 	const noEvidence = row({ id: "3", group: "random", expected: "NOT_ENOUGH_EVIDENCE", actual: "NOT_ENOUGH_EVIDENCE" });
 	expect(noEvidence).toMatchObject({ automaticStance: "NOT_ENOUGH_EVIDENCE", citationValid: null, correctStanceWithValidCitation: null });
 	expect(summarizeSciFactE2E([noEvidence])).toMatchObject({ citationValidityRate: null, correctStanceWithValidCitationRate: null });
+});
+
+it("uses issued evidence rather than answer citations for rationale availability and quote validation", () => {
+	const question = { id: "1", kind: "verification" as const, selectionGroup: "random" as const, expectedJudgment: "SUPPORT" as const, expectedDocumentIds: ["1"], expectedRationales: [{ documentId: "1", rationaleSets: [["Official rationale."]] }] };
+	const published = answer("grounded", ["Yes, the evidence supports the quoted statement."]);
+	const trace = { searches: [], evidenceReads: { attempts: [], successes: [] }, publication: { status: "grounded" as const, answer: published }, malformedEvents: [] };
+	expect(scoreSciFactE2EQuestion({ question, trace, issuedEvidence: [{ evidenceId: "ev-0", documentId: "1", text: "Official rationale." }], latencyMs: 0 })).toMatchObject({ expectedRationaleAvailable: true, citationValid: false });
+	expect(scoreSciFactE2EQuestion({ question, trace, issuedEvidence: [{ evidenceId: "ev-0", documentId: "1", text: "Quote 0." }], latencyMs: 0 })).toMatchObject({ expectedRationaleAvailable: false, citationValid: true });
 });
 
 it("summarizes exact denominators, breakdowns, confusion, diagnostics, and null empty rates", () => {

@@ -47,6 +47,7 @@ async function fixture() {
 	const app = {
 		layout: { home: join(root, "home") },
 		registry: { readFingerprint: vi.fn(async () => fingerprint), listManagedActiveVersions: vi.fn(async () => active) },
+		evidence: { getIssued: vi.fn(() => undefined) },
 		check,
 	} as unknown as Pick<ArchivistContainer, "layout" | "registry" | "check">;
 	const outputDirectory = join(root, "output");
@@ -81,6 +82,7 @@ it("creates the checkpoint before credentials, runs remaining numeric questions 
 	expect(data.check).toHaveBeenCalledOnce();
 	expect(await readdir(data.outputDirectory)).toEqual(["checkpoint.json"]);
 	await expect(runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: subject, confirmProviderCost: false, bundledPolicySha256: "policy", archivistVersion: "1.0.0" })).resolves.toMatchObject({ completed: 2, remaining: 23 });
+	await expect(runSciFactE2E({ ...data, corpus: data.source, split: { ...data.split, qrelsSha256: "stale-qrels" }, home: data.app.layout.home, runner: subject, confirmProviderCost: false, bundledPolicySha256: "policy", archivistVersion: "1.0.0" })).rejects.toThrow("identity mismatch");
 
 	const resumed = runner();
 	await expect(runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: resumed, confirmProviderCost: true, bundledPolicySha256: "policy", archivistVersion: "1.0.0" })).resolves.toEqual({ kind: "completed", total: 25, verification: 20, natural: 5 });
@@ -96,7 +98,23 @@ it("rejects non-train, mismatched home, stale corpus, and output paths inside so
 	await expect(runSciFactE2E({ ...input, home: join(data.root, "other-home") })).rejects.toThrow();
 	await expect(runSciFactE2E({ ...input, outputDirectory: join(data.source.root, "output") })).rejects.toThrow();
 	await expect(runSciFactE2E({ ...input, outputDirectory: join(input.home, "output") })).rejects.toThrow();
+	await expect(runSciFactE2E({ ...input, home: join(data.source.root, "home") })).rejects.toThrow();
 	await expect(symlink(data.source.root, join(data.root, "source-link"))).resolves.toBeUndefined();
 	await expect(runSciFactE2E({ ...input, outputDirectory: join(data.root, "source-link", "output") })).rejects.toThrow();
 	expect(subject.run).not.toHaveBeenCalled(); expect(data.check).not.toHaveBeenCalled();
+});
+
+it("normalizes corpus display names only while scoring and binds every train source digest", async () => {
+	const data = await fixture();
+	const issued = { evidenceId: "evidence-1", displayName: "1.md", text: "Evidence." };
+	(data.app.evidence.getIssued as ReturnType<typeof vi.fn>).mockReturnValue(issued);
+	const subject = runner(vi.fn(async () => ({
+		trace: { searches: [{ query: "Public", queryRunId: "run-1", resultIds: [{ documentId: "1.md", evidenceId: "evidence-1", mnemonic: "blue-sky-arch-0001" }], latencyMs: 0, outcome: "success" as const }], evidenceReads: { attempts: [], successes: [] }, publication: { status: "grounded" as const, rendered: "Public answer.", answer: { status: "grounded" as const, sections: [{ heading: "Answer", claims: [{ text: "Yes, the evidence supports the quoted statement.", citations: [{ evidenceId: "evidence-1", quote: "Evidence." }] }] }], limitations: [] } }, malformedEvents: [] },
+		answer: { status: "grounded" as const, sections: [{ heading: "Answer", claims: [{ text: "Yes, the evidence supports the quoted statement.", citations: [{ evidenceId: "evidence-1", quote: "Evidence." }] }] }], limitations: [] }, latencyMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 },
+	})));
+	await runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: subject, confirmProviderCost: true, bundledPolicySha256: "policy", archivistVersion: "1.0.0" });
+	const metrics = JSON.parse(await (await import("node:fs/promises")).readFile(join(data.outputDirectory, "metrics.json"), "utf8"));
+	expect(metrics.metrics.expectedDocumentRetrievalRate).toBe(1);
+	expect(metrics.naturalMetrics).toMatchObject({ count: 5, publicationSuccessRate: 1, expectedDocumentRetrievalRate: 1, citationValidityRate: 1 });
+	expect(metrics.identity).toMatchObject({ corpusManifestSha256: "manifest", queriesSha256: "queries", qrelsSha256: "qrels", verificationSha256: "verification" });
 });

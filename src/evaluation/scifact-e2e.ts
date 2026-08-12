@@ -13,9 +13,10 @@ import type {
 	SciFactE2EVerificationQuestion,
 } from "./scifact-e2e-manifest.js";
 import {
+	citationValid,
 	scoreSciFactE2EQuestion,
 	summarizeSciFactE2E,
-	type SciFactE2EIssuedCitation,
+	type SciFactE2EIssuedEvidence,
 	type SciFactE2EScore,
 } from "./scifact-e2e-score.js";
 import type { SciFactE2ERunner } from "./scifact-e2e-session.js";
@@ -46,28 +47,28 @@ function inside(root: string, candidate: string): boolean {
 	return path === "" || (!path.startsWith(`..${sep}`) && path !== ".." && !isAbsolute(path));
 }
 
-async function nearestExistingAncestor(path: string): Promise<string> {
-	let candidate = resolve(path);
+async function canonicalPath(path: string): Promise<string> {
+	const resolved = resolve(path);
+	let ancestor = resolved;
 	for (;;) {
 		try {
-			await lstat(candidate);
-			return realpath(candidate);
+			await lstat(ancestor);
+			return resolve(await realpath(ancestor), relative(ancestor, resolved));
 		} catch (error) {
 			if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-			const parent = resolve(candidate, "..");
-			if (parent === candidate) throw error;
-			candidate = parent;
+			const parent = resolve(ancestor, "..");
+			if (parent === ancestor) throw error;
+			ancestor = parent;
 		}
 	}
 }
 
-async function assertSafeOutput(outputDirectory: string, sourceRoot: string, home: string): Promise<void> {
-	const [output, source, evaluationHome] = await Promise.all([
-		nearestExistingAncestor(outputDirectory), realpath(sourceRoot), realpath(home),
-	]);
-	if (inside(source, output) || inside(evaluationHome, output)) {
-		throw new Error("SciFact end-to-end output must be outside the source and evaluation home.");
+async function assertIsolatedPaths(outputDirectory: string, sourceRoot: string, home: string): Promise<{ readonly source: string; readonly home: string }> {
+	const [output, source, evaluationHome] = await Promise.all([canonicalPath(outputDirectory), canonicalPath(sourceRoot), canonicalPath(home)]);
+	if ([source, evaluationHome, output].some((left, index, paths) => paths.some((right, rightIndex) => index !== rightIndex && inside(left, right)))) {
+		throw new Error("SciFact end-to-end source, home, and output paths must not overlap.");
 	}
+	return { source, home: evaluationHome };
 }
 
 function validateManifest(manifest: SciFactE2EManifest): void {
@@ -87,12 +88,19 @@ function validateManifest(manifest: SciFactE2EManifest): void {
 
 function identity(input: {
 	readonly manifest: SciFactE2EManifest;
+	readonly corpus: SciFactCorpusSource;
+	readonly split: SciFactSplitSource;
+	readonly reasoning: SciFactReasoningSource;
 	readonly runner: SciFactE2ERunner;
 	readonly bundledPolicySha256: string;
 	readonly corpusFingerprint: string;
 }): SciFactE2ECheckpointIdentity {
 	return {
 		manifestSha256: input.manifest.sha256,
+		corpusManifestSha256: input.corpus.manifestSha256,
+		queriesSha256: input.split.queriesSha256,
+		qrelsSha256: input.split.qrelsSha256,
+		verificationSha256: input.reasoning.verificationSha256,
 		bundledPolicySha256: input.bundledPolicySha256,
 		corpusFingerprint: input.corpusFingerprint,
 		model: input.runner.identity,
@@ -101,24 +109,28 @@ function identity(input: {
 	};
 }
 
-function issuedCitations(row: SciFactE2EResultRow): readonly SciFactE2EIssuedCitation[] {
-	const documentsByEvidenceId = new Map(row.attempt.trace.searches.flatMap((search) => search.resultIds.map((result) => [result.evidenceId, result.documentId] as const)));
-	return row.attempt.answer?.sections.flatMap((section) => section.claims.flatMap((claim) => claim.citations.map((citation) => ({
-		evidenceId: citation.evidenceId,
-		documentId: documentsByEvidenceId.get(citation.evidenceId) ?? "unknown",
-		quote: citation.quote,
-	})))) ?? [];
+function issuedEvidence(row: SciFactE2EResultRow, sourceIds: ReadonlyMap<string, string>, evidence: Pick<ArchivistContainer["evidence"], "getIssued">): readonly SciFactE2EIssuedEvidence[] {
+	return row.attempt.trace.searches.flatMap((search) => search.resultIds.flatMap((result) => {
+		const issued = evidence.getIssued(search.queryRunId as never, result.evidenceId as never);
+		if (issued === undefined) return [];
+		const documentId = sourceIds.get(issued.displayName);
+		return documentId === undefined ? [] : [{ evidenceId: result.evidenceId, documentId, text: issued.text }];
+	}));
 }
 
-function score(row: SciFactE2EResultRow, question: SciFactE2EVerificationQuestion, reasoning: SciFactReasoningSource): SciFactE2EScore {
+function normalizedTrace(row: SciFactE2EResultRow, sourceIds: ReadonlyMap<string, string>) {
+	return { ...row.attempt.trace, searches: row.attempt.trace.searches.map((search) => ({ ...search, resultIds: search.resultIds.map((result) => ({ ...result, documentId: sourceIds.get(result.documentId) ?? result.documentId })) })) };
+}
+
+function score(row: SciFactE2EResultRow, question: SciFactE2EVerificationQuestion, reasoning: SciFactReasoningSource, sourceIds: ReadonlyMap<string, string>, evidence: Pick<ArchivistContainer["evidence"], "getIssued">): SciFactE2EScore {
 	const claim = reasoning.claims.find((item) => item.claimId === question.claimId);
 	if (claim === undefined || claim.expectedJudgment !== question.expectedJudgment) {
 		throw new Error(`SciFact end-to-end question source mismatch: ${question.id}.`);
 	}
 	return scoreSciFactE2EQuestion({
 		question: { ...question, expectedRationales: claim.evidence.map(({ documentId, rationaleSets }) => ({ documentId, rationaleSets })) },
-		trace: row.attempt.trace,
-		issuedCitations: issuedCitations(row),
+		trace: normalizedTrace(row, sourceIds),
+		issuedEvidence: issuedEvidence(row, sourceIds, evidence),
 		latencyMs: row.attempt.latencyMs,
 		usage: { inputTokens: row.attempt.usage.input, outputTokens: row.attempt.usage.output },
 		cost: row.attempt.usage.cost,
@@ -131,18 +143,27 @@ function metrics(input: {
 	readonly reasoning: SciFactReasoningSource;
 	readonly runIdentity: SciFactE2ECheckpointIdentity;
 	readonly archivistVersion: string;
+	readonly sourceIds: ReadonlyMap<string, string>;
+	readonly evidence: Pick<ArchivistContainer["evidence"], "getIssued">;
 }) {
 	const questions = new Map(input.manifest.questions.map((question) => [question.id, question]));
-	const scored = [...input.checkpoint.values()].flatMap((row) => {
-		const question = questions.get(row.questionId);
-		return question?.kind === "verification" ? [score(row, question, input.reasoning)] : [];
-	});
-	return {
-		identity: input.runIdentity,
-		versions: { archivist: input.archivistVersion },
-		counts: { total: input.manifest.questions.length, verification: scored.length, natural: input.manifest.questions.length - scored.length },
-		metrics: summarizeSciFactE2E(scored),
+	const scored = [...input.checkpoint.values()].flatMap((row) => row.score === undefined ? [] : [row.score]);
+	const natural = [...input.checkpoint.values()].filter((row) => row.kind === "natural");
+	const naturalMetrics = {
+		count: natural.length,
+		publicationSuccessRate: natural.length === 0 ? null : natural.filter((row) => row.attempt.trace.publication !== undefined).length / natural.length,
+		expectedDocumentRetrievalRate: natural.length === 0 ? null : natural.filter((row) => {
+			const question = questions.get(row.questionId)!;
+			return normalizedTrace(row, input.sourceIds).searches.some((search) => search.resultIds.some((result) => question.expectedDocumentIds.includes(result.documentId)));
+		}).length / natural.length,
+		citationValidityRate: natural.length === 0 ? null : natural.reduce((count, row) => count + (citationValid(row.attempt.answer, issuedEvidence(row, input.sourceIds, input.evidence)) === true ? 1 : 0), 0) / natural.length,
+		searchCountDistribution: natural.reduce<Record<number, number>>((distribution, row) => ({ ...distribution, [row.attempt.trace.searches.length]: (distribution[row.attempt.trace.searches.length] ?? 0) + 1 }), {}),
+		evidenceReadAttemptRate: natural.length === 0 ? null : natural.filter((row) => row.attempt.trace.evidenceReads.attempts.length > 0).length / natural.length,
+		evidenceReadSuccessRate: natural.length === 0 ? null : natural.filter((row) => row.attempt.trace.evidenceReads.successes.length > 0).length / natural.length,
+		totalLatencyMs: natural.reduce((total, row) => total + row.attempt.latencyMs, 0),
+		totalUsage: natural.reduce((total, row) => ({ input: total.input + row.attempt.usage.input, output: total.output + row.attempt.usage.output, cost: total.cost + row.attempt.usage.cost }), { input: 0, output: 0, cost: 0 }),
 	};
+	return { identity: input.runIdentity, versions: { archivist: input.archivistVersion }, counts: { total: input.manifest.questions.length, verification: scored.length, natural: natural.length }, metrics: summarizeSciFactE2E(scored), naturalMetrics };
 }
 
 export async function runSciFactE2E(input: {
@@ -151,7 +172,7 @@ export async function runSciFactE2E(input: {
 	readonly reasoning: SciFactReasoningSource;
 	readonly manifest: SciFactE2EManifest;
 	readonly home: string;
-	readonly app: Pick<ArchivistContainer, "layout" | "registry" | "check">;
+	readonly app: Pick<ArchivistContainer, "layout" | "registry" | "check" | "evidence">;
 	readonly runner: SciFactE2ERunner;
 	readonly outputDirectory: string;
 	readonly confirmProviderCost: boolean;
@@ -159,14 +180,15 @@ export async function runSciFactE2E(input: {
 	readonly archivistVersion: string;
 }): Promise<SciFactE2EPreview | SciFactE2ECompleted> {
 	if (input.split.split !== "train" || input.reasoning.split !== "train") throw new Error("SciFact end-to-end evaluation requires train sources.");
-	const home = assertDedicatedEvaluationHome(input.home);
-	if (home !== resolve(input.app.layout.home)) throw new Error("SciFact end-to-end evaluation home does not match the active container.");
+	const paths = await assertIsolatedPaths(input.outputDirectory, input.corpus.root, input.home);
+	const home = assertDedicatedEvaluationHome(paths.home);
+	if (home !== await canonicalPath(input.app.layout.home)) throw new Error("SciFact end-to-end evaluation home does not match the active container.");
 	validateManifest(input.manifest);
-	await assertSafeOutput(input.outputDirectory, input.corpus.root, home);
 	const corpusFingerprint = createLayer2Fingerprint();
 	assertSameFingerprint(await input.app.registry.readFingerprint(), corpusFingerprint);
 	matchSciFactCorpus(input.corpus, await input.app.registry.listManagedActiveVersions(), true);
-	const runIdentity = identity({ manifest: input.manifest, runner: input.runner, bundledPolicySha256: input.bundledPolicySha256, corpusFingerprint: corpusFingerprint.value });
+	const sourceIds = new Map(input.corpus.documents.map((document) => [document.normalizedName, document.sourceId]));
+	const runIdentity = identity({ manifest: input.manifest, corpus: input.corpus, split: input.split, reasoning: input.reasoning, runner: input.runner, bundledPolicySha256: input.bundledPolicySha256, corpusFingerprint: corpusFingerprint.value });
 	const questions = [...input.manifest.questions].toSorted((left, right) => Number(left.id) - Number(right.id));
 	const verification = questions.filter((question) => question.kind === "verification").length;
 
@@ -191,9 +213,9 @@ export async function runSciFactE2E(input: {
 		const attempt = await input.runner.run(question.question);
 		const row: SciFactE2EResultRow = { questionId: question.id, kind: question.kind, selectionGroup: question.selectionGroup, attempt };
 		if (question.kind === "verification") {
-			await checkpoint.saveResult({ ...row, score: score(row, question, input.reasoning) });
+			await checkpoint.saveResult({ ...row, score: score(row, question, input.reasoning, sourceIds, input.app.evidence) });
 		} else await checkpoint.saveResult(row);
 	}
-	await checkpoint.publish(metrics({ checkpoint: checkpoint.resultRowsByQuestionId, manifest: input.manifest, reasoning: input.reasoning, runIdentity, archivistVersion: input.archivistVersion }));
+	await checkpoint.publish(metrics({ checkpoint: checkpoint.resultRowsByQuestionId, manifest: input.manifest, reasoning: input.reasoning, runIdentity, archivistVersion: input.archivistVersion, sourceIds, evidence: input.app.evidence }));
 	return { kind: "completed", total: questions.length, verification, natural: questions.length - verification };
 }
