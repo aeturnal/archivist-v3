@@ -1,9 +1,11 @@
 import { DatabaseSync } from "node:sqlite";
+import type { MessageEndEvent } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { createArchivistContainer } from "../../src/app/container.js";
 import { createLayer1Fingerprint } from "../../src/config/fingerprint.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import { PublicationTurn } from "../../src/pi/publication-turn.js";
+import { finalizePublicationMessage } from "../../src/pi/publication-guard.js";
 import { SearchTurnGate } from "../../src/pi/search-turn-gate.js";
 import { createArchivistTools } from "../../src/pi/tools.js";
 import type { TrustedIssuedEvidence } from "../../src/evidence/run-store.js";
@@ -36,6 +38,34 @@ class DeferredFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {
 		await this.release.promise;
 		return super.embed(texts);
 	}
+}
+
+type AssistantMessage = Extract<MessageEndEvent["message"], { role: "assistant" }>;
+
+const usage = {
+	input: 0,
+	output: 0,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: 0,
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+function assistantTool(
+	id: string,
+	name: string,
+	arguments_: Record<string, unknown>,
+): AssistantMessage {
+	return {
+		role: "assistant",
+		content: [{ type: "toolCall", id, name, arguments: arguments_ }],
+		api: "openai-responses",
+		provider: "openai",
+		model: "gpt-5",
+		usage,
+		stopReason: "toolUse",
+		timestamp: 0,
+	};
 }
 
 const corpusToolNames = [
@@ -310,6 +340,104 @@ it("redacts invalid grounded answer submissions without accepting a rendering", 
 		details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED" },
 	});
 	expect(turn.pendingRendering()).toBeUndefined();
+});
+
+it("allows one corrected grounded-answer submission through trusted rendering", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const source = await writeFixture(app.layout.home, "correction.md", "# Correction\nExact evidence.");
+	await app.imports.import({ paths: [source], confirmReplacement: false });
+	const turn = new PublicationTurn();
+	const tools = createArchivistTools(app, new SearchTurnGate(), turn);
+	const search = await executeTool(tools, "search_corpus", { question: "exact evidence" });
+	const evidence = (search.details as { evidence: Array<{ evidenceId: string; text: string }> }).evidence[0];
+	if (evidence === undefined) throw new Error("Expected issued evidence.");
+
+	finalizePublicationMessage(turn, assistantTool("submit-1", "submit_grounded_answer", {}));
+	const rejected = await executeTool(tools, "submit_grounded_answer", {
+		status: "grounded",
+		sections: [{ heading: "Answer", claims: [{ text: "Exact evidence.", citations: [{ evidenceId: "ev_unknown", quote: evidence.text }] }] }],
+		limitations: [],
+	});
+	expect(rejected.details).toEqual({ kind: "error", code: "ARCHIVIST_CITATION_EVIDENCE_INVALID" });
+
+	const correction = assistantTool("submit-2", "submit_grounded_answer", {});
+	expect(finalizePublicationMessage(turn, correction)).toEqual(correction);
+	const accepted = await executeTool(tools, "submit_grounded_answer", {
+		status: "grounded",
+		sections: [{ heading: "Answer", claims: [{ text: "Exact evidence.", citations: [{ evidenceId: evidence.evidenceId, quote: evidence.text }] }] }],
+		limitations: [],
+	});
+	expect(accepted.details).toEqual({ kind: "validated_final", status: "grounded" });
+
+	const rendered = finalizePublicationMessage(turn, assistantTool("ignored", "corpus_status", {}));
+	if (rendered.role !== "assistant") throw new Error("Expected an assistant message.");
+	expect(rendered.content).toEqual([expect.objectContaining({ type: "text", text: expect.stringContaining("Exact evidence") })]);
+});
+
+it("ends after a second rejected grounded-answer submission", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const turn = new PublicationTurn();
+	const tools = createArchivistTools(app, undefined, turn);
+
+	finalizePublicationMessage(turn, assistantTool("submit-1", "submit_grounded_answer", {}));
+	await executeTool(tools, "submit_grounded_answer", { status: "invalid" });
+	const correction = assistantTool("submit-2", "submit_grounded_answer", {});
+	expect(finalizePublicationMessage(turn, correction)).toEqual(correction);
+	await executeTool(tools, "submit_grounded_answer", { status: "invalid" });
+
+	expect(finalizePublicationMessage(turn, assistantTool("late", "corpus_status", {}))).toEqual(expect.objectContaining({
+		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+	}));
+});
+
+it("blocks search and evidence reads while a grounded answer is awaiting correction", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const turn = new PublicationTurn();
+	const tools = createArchivistTools(app, new SearchTurnGate(), turn);
+	const search = vi.spyOn(app.search, "search");
+	const read = vi.spyOn(app.evidence, "read");
+
+	finalizePublicationMessage(turn, assistantTool("submit-1", "submit_grounded_answer", {}));
+	await executeTool(tools, "submit_grounded_answer", { status: "invalid" });
+
+	for (const [name, input] of [
+		["search_corpus", { question: "another search" }],
+		["read_evidence", { queryRunId: "run_unknown", evidenceId: "ev_unknown" }],
+	] as const) {
+		expect(await executeTool(tools, name, input)).toMatchObject({
+			details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED" },
+		});
+	}
+	expect(search).not.toHaveBeenCalled();
+	expect(read).not.toHaveBeenCalled();
+});
+
+it("keeps non-correctable grounded-answer failures terminal", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	app.answers.submit = async () => {
+		throw { code: "ARCHIVIST_TOOL_FAILED" };
+	};
+	const turn = new PublicationTurn();
+	const tools = createArchivistTools(app, undefined, turn);
+
+	finalizePublicationMessage(turn, assistantTool("submit-1", "submit_grounded_answer", {}));
+	expect(await executeTool(tools, "submit_grounded_answer", {
+		status: "retrieval_error",
+		sections: [],
+		limitations: ["Retrieval failed."],
+	})).toMatchObject({ details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED" } });
+
+	expect(finalizePublicationMessage(turn, assistantTool("submit-2", "submit_grounded_answer", {}))).toEqual(expect.objectContaining({
+		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+	}));
 });
 
 it("rejects submission execution after the request has completed", async () => {

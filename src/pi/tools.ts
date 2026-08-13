@@ -85,6 +85,11 @@ function error(code: string, terminate = false) {
 	}, terminate);
 }
 
+function isCorrectableAnswerFailure(code: string): boolean {
+	return code === "ARCHIVIST_TOOL_INPUT_INVALID" ||
+		code === "ARCHIVIST_CITATION_EVIDENCE_INVALID";
+}
+
 function renderEvidence(evidence: {
 	readonly mnemonic: string;
 	readonly evidenceId: string;
@@ -330,6 +335,7 @@ export function createArchivistTools(
 			async execute(_toolCallId, params, signal) {
 				const stopped = cancelled(signal);
 				if (stopped !== undefined) return stopped;
+				if (publicationTurn.awaitingCorrection()) return error("ARCHIVIST_TOOL_FAILED");
 				if (!Value.Check(SearchRequestSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
 				const allowance = searchGate?.consume() ?? {
 					allowed: true,
@@ -405,9 +411,10 @@ export function createArchivistTools(
 			description: "Read one complete issued evidence chunk from its query run.",
 			parameters: EvidenceReadRequestSchema,
 			async execute(_toolCallId, params, signal) {
-				publicationTurn.recordEvidenceReadAttempt();
 				const stopped = cancelled(signal);
 				if (stopped !== undefined) return stopped;
+				if (publicationTurn.awaitingCorrection()) return error("ARCHIVIST_TOOL_FAILED");
+				publicationTurn.recordEvidenceReadAttempt();
 				if (!Value.Check(EvidenceReadRequestSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
 				if (!publicationTurn.permitsEvidenceRead(params.queryRunId, params.evidenceId)) {
 					return error("ARCHIVIST_CITATION_EVIDENCE_INVALID");
@@ -432,6 +439,7 @@ export function createArchivistTools(
 				const stopped = cancelled(signal);
 				if (stopped !== undefined) return stopped;
 				if (!Value.Check(AnswerSchema, params)) {
+					publicationTurn.allowCorrection();
 					return error("ARCHIVIST_TOOL_INPUT_INVALID");
 				}
 				if (!publicationTurn.beginSubmission()) {
@@ -450,7 +458,11 @@ export function createArchivistTools(
 						{ kind: "validated_final" as const, status: published.status },
 					);
 				} catch (cause) {
-					return cancelled(signal) ?? error(stableCode(cause));
+					const stoppedAfterCall = cancelled(signal);
+					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
+					const code = stableCode(cause);
+					if (isCorrectableAnswerFailure(code)) publicationTurn.allowCorrection();
+					return error(code);
 				}
 			},
 		}),

@@ -75,6 +75,11 @@ export function finalizePublicationMessage(
 	}
 
 	const submission = groundedAnswerSubmission(message);
+	if (turn.awaitingCorrection() && submission === undefined) {
+		turn.complete();
+		return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
+	}
+
 	if (submission !== undefined) {
 		if (turn.isComplete()) {
 			return replaceContentForPublication(message, []);

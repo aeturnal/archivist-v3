@@ -6,6 +6,8 @@ export class PublicationTurn {
 	#acceptedRendering: string | undefined;
 	#submissionFinalized = false;
 	#submissionStarted = false;
+	#correctionPending = false;
+	#correctionUsed = false;
 	#evidenceReadAttempt = false;
 	#providerFailure = false;
 	#completed = false;
@@ -16,6 +18,8 @@ export class PublicationTurn {
 		this.#acceptedRendering = undefined;
 		this.#submissionFinalized = false;
 		this.#submissionStarted = false;
+		this.#correctionPending = false;
+		this.#correctionUsed = false;
 		this.#evidenceReadAttempt = false;
 		this.#providerFailure = false;
 		this.#completed = false;
@@ -67,7 +71,21 @@ export class PublicationTurn {
 		if (this.#submissionStarted || this.#completed) return false;
 		this.#submissionFinalized = true;
 		this.#submissionStarted = true;
+		this.#correctionPending = false;
 		return true;
+	}
+
+	allowCorrection(): boolean {
+		if (!this.#submissionFinalized || this.#correctionUsed || this.#completed) return false;
+		this.#submissionFinalized = false;
+		this.#submissionStarted = false;
+		this.#correctionPending = true;
+		this.#correctionUsed = true;
+		return true;
+	}
+
+	awaitingCorrection(): boolean {
+		return this.#correctionPending;
 	}
 
 	requiresEnforcement(): boolean {
