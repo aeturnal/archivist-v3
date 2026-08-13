@@ -8,6 +8,8 @@ export class PublicationTurn {
 	#submissionStarted = false;
 	#correctionPending = false;
 	#correctionUsed = false;
+	#reminderPending = false;
+	#reminderUsed = false;
 	#evidenceReadAttempt = false;
 	#providerFailure = false;
 	#completed = false;
@@ -20,6 +22,8 @@ export class PublicationTurn {
 		this.#submissionStarted = false;
 		this.#correctionPending = false;
 		this.#correctionUsed = false;
+		this.#reminderPending = false;
+		this.#reminderUsed = false;
 		this.#evidenceReadAttempt = false;
 		this.#providerFailure = false;
 		this.#completed = false;
@@ -49,6 +53,21 @@ export class PublicationTurn {
 		this.#evidenceReadAttempt = true;
 	}
 
+	hasEvidenceReadAttempt(): boolean {
+		return this.#evidenceReadAttempt;
+	}
+
+	requestReminder(): boolean {
+		if (this.#reminderUsed || this.#completed) return false;
+		this.#reminderPending = true;
+		this.#reminderUsed = true;
+		return true;
+	}
+
+	awaitingReminder(): boolean {
+		return this.#reminderPending;
+	}
+
 	hasSubmissionAttempt(): boolean {
 		return this.#submissionFinalized;
 	}
@@ -63,6 +82,7 @@ export class PublicationTurn {
 
 	finalizeSubmission(): boolean {
 		if (this.#submissionFinalized || this.#completed) return false;
+		this.#reminderPending = false;
 		this.#submissionFinalized = true;
 		return true;
 	}

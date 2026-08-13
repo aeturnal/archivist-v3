@@ -335,12 +335,7 @@ it("isolates Pi managers and resources while using the launch directory and Arch
 			},
 		});
 		expect(guarded).toMatchObject({
-			message: {
-				content: [{
-					type: "text",
-					text: "Archivist could not publish a validated answer.",
-				}],
-			},
+			message: { content: [] },
 		});
 	} finally {
 		await runtime.dispose();

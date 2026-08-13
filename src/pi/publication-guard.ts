@@ -6,6 +6,7 @@ import type {
 import { PublicationTurn } from "./publication-turn.js";
 
 const SAFE_FAILURE = "Archivist could not publish a validated answer.";
+export const PUBLICATION_REMINDER = "call `submit_grounded_answer` now; use `no_evidence` if corpus evidence is insufficient or `retrieval_error` if retrieval failed.";
 
 type FinalizedMessage = MessageEndEvent["message"];
 
@@ -74,16 +75,15 @@ export function finalizePublicationMessage(
 		return replaceContentForPublication(message, [{ type: "text", text: pendingRendering }]);
 	}
 
+	if (turn.isComplete()) return replaceContentForPublication(message, []);
+
 	const submission = groundedAnswerSubmission(message);
-	if (turn.awaitingCorrection() && submission === undefined) {
+	if ((turn.awaitingCorrection() || turn.awaitingReminder()) && submission === undefined) {
 		turn.complete();
 		return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
 	}
 
 	if (submission !== undefined) {
-		if (turn.isComplete()) {
-			return replaceContentForPublication(message, []);
-		}
 		if (hasUnsafeToolExecutionStopReason(message)) {
 			turn.complete();
 			return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
@@ -94,8 +94,6 @@ export function finalizePublicationMessage(
 		turn.complete();
 		return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
 	}
-
-	if (turn.isComplete()) return replaceContentForPublication(message, []);
 
 	if (turn.hasSubmissionAttempt()) {
 		turn.complete();
@@ -121,6 +119,15 @@ export function finalizePublicationMessage(
 		}
 		turn.complete();
 		return replaceContentForPublication(message, [{ type: "text", text: SAFE_FAILURE }]);
+	}
+
+	if (
+		(turn.hasSearches() || turn.hasEvidenceReadAttempt()) &&
+		!turn.hasProviderFailure() &&
+		!hasUnsafeToolExecutionStopReason(message) &&
+		turn.requestReminder()
+	) {
+		return replaceContentForPublication(message, []);
 	}
 
 	if (turn.requiresEnforcement()) {
@@ -159,9 +166,17 @@ export function createPublicationGuard(turn: PublicationTurn): InlineExtension {
 			pi.on("message_start", (event) => {
 				if (event.message.role === "user") turn.reset();
 			});
-			pi.on("message_end", (event) => ({
-				message: finalizePublicationMessage(turn, event.message),
-			}));
+			pi.on("message_end", async (event) => {
+				const message = finalizePublicationMessage(turn, event.message);
+				if (event.message.role === "assistant" && turn.awaitingReminder() && !turn.isComplete()) {
+					await pi.sendMessage({
+						customType: "archivist-publication-reminder",
+						content: PUBLICATION_REMINDER,
+						display: false,
+					}, { deliverAs: "steer" });
+				}
+				return { message };
+			});
 		},
 	};
 }

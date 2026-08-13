@@ -215,16 +215,43 @@ it.each(["error", "aborted", "length"] as const)(
 	},
 );
 
-it("replaces unsubmitted prose after a search with the safe failure", () => {
+it("keeps one reminder turn open after unsubmitted prose following a search", () => {
 	const turn = new PublicationTurn();
 	recordSearch(turn);
 	const message = assistant([{ type: "text", text: "Ungrounded answer." }]);
 
 	expect(finalizePublicationMessage(turn, message)).toEqual({
 		...message,
+		content: [],
+	});
+});
+
+it("safe-fails when the one reminder turn ends without a submission", () => {
+	const turn = new PublicationTurn();
+	recordSearch(turn);
+	finalizePublicationMessage(turn, assistant([{ type: "text", text: "Ungrounded answer." }]));
+	const reminderIgnored = assistant([{ type: "text", text: "Still ungrounded." }]);
+
+	expect(finalizePublicationMessage(turn, reminderIgnored)).toEqual({
+		...reminderIgnored,
 		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
 	});
 });
+
+it.each(["error", "aborted", "length"] as const)(
+	"does not open a reminder after a stopped corpus turn (%s)",
+	(stopReason) => {
+		const turn = new PublicationTurn();
+		recordSearch(turn);
+		const message = assistant([{ type: "text", text: "Ungrounded answer." }], { stopReason });
+
+		expect(finalizePublicationMessage(turn, message)).toEqual({
+			...message,
+			stopReason: "stop",
+			content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+		});
+	},
+);
 
 it("enforces safe failure after a no-search submission that cannot render", () => {
 	const turn = new PublicationTurn();
@@ -353,7 +380,7 @@ it("observes stale and schema-invalid finalized read attempts without removing t
 	const followUp = assistant([{ type: "text", text: "Uncited follow-up." }]);
 	expect(finalizePublicationMessage(turn, followUp)).toEqual({
 		...followUp,
-		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
+		content: [],
 	});
 
 	turn.reset();
@@ -410,6 +437,8 @@ it("blocks later tools and output after the request completes", () => {
 	recordSearch(turn);
 	const failure = assistant([{ type: "text", text: "Unvalidated answer." }]);
 	finalizePublicationMessage(turn, failure);
+	finalizePublicationMessage(turn, assistant([{ type: "text", text: "Reminder ignored." }]));
+	expect(turn.isComplete()).toBe(true);
 	const later = assistant([
 		{ type: "text", text: "Late output." },
 		{ type: "toolCall", id: "rebuild-late", name: "rebuild_corpus", arguments: { confirmed: true } },
@@ -560,6 +589,38 @@ it("suppresses post-search streaming assistant markdown at the renderer boundary
 	expect(renderMarkdown("Corpus reasoning.", { ...streamingAssistant, messageType: "assistant-thinking" })).toBe("");
 	expect(renderMarkdown("Validated answer.", { ...streamingAssistant, isStreaming: false })).toBe("Validated answer.");
 	expect(renderMarkdown("Question", { ...streamingAssistant, messageType: "user" })).toBe("Question");
+});
+
+it("queues exactly the narrow reminder through Pi continuation", async () => {
+	const turn = new PublicationTurn();
+	const handlers = new Map<string, Array<(event: never, context: never) => unknown>>();
+	const sent: unknown[][] = [];
+	const guard = createPublicationGuard(turn);
+	const pi = {
+		on(event: string, handler: (event: never, context: never) => unknown) {
+			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+		},
+		registerMarkdownTransformer() {},
+		sendMessage: async (...args: unknown[]) => { sent.push(args); },
+	} as unknown as ExtensionAPI;
+	if (typeof guard === "function") guard(pi);
+	else guard.factory(pi);
+	const messageEnd = handlers.get("message_end")?.[0];
+	if (messageEnd === undefined) throw new Error("Expected publication-guard message handler.");
+
+	recordSearch(turn);
+	await messageEnd({ type: "message_end", message: assistant([{ type: "text", text: "Ordinary prose." }]) } as never, undefined as never);
+	expect(sent).toEqual([[
+		{
+			customType: "archivist-publication-reminder",
+			content: "call `submit_grounded_answer` now; use `no_evidence` if corpus evidence is insufficient or `retrieval_error` if retrieval failed.",
+			display: false,
+		},
+		{ deliverAs: "steer" },
+	]]);
+
+	await messageEnd({ type: "message_end", message: assistant([{ type: "text", text: "Reminder ignored." }]) } as never, undefined as never);
+	expect(sent).toHaveLength(1);
 });
 
 it("resets publication state for session starts and user messages through the inline guard", async () => {

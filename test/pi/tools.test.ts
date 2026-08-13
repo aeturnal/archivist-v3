@@ -96,6 +96,35 @@ it("exposes exactly nine custom corpus tools including grounded answer submissio
 	expect(tools.every((tool) => !("isTerminal" in tool))).toBe(true);
 });
 
+it("blocks corpus searches and evidence reads while a reminder is pending", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const turn = new PublicationTurn();
+	const tools = createArchivistTools(app, new SearchTurnGate(), turn);
+	turn.recordSearch({ kind: "success", queryRunId: "run" as never, results: [] });
+	finalizePublicationMessage(turn, {
+		role: "assistant",
+		content: [{ type: "text", text: "Ordinary prose." }],
+		api: "openai-responses",
+		provider: "openai",
+		model: "gpt-5",
+		usage,
+		stopReason: "stop",
+		timestamp: 0,
+	});
+
+	await expect(executeTool(tools, "search_corpus", { question: "retry" })).resolves.toMatchObject({
+		details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED" },
+	});
+	await expect(executeTool(tools, "read_evidence", {
+		queryRunId: "run",
+		evidenceId: "evidence",
+	})).resolves.toMatchObject({
+		details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED" },
+	});
+});
+
 it("records every actual search response but not a gate rejection", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),

@@ -335,7 +335,7 @@ export function createArchivistTools(
 			async execute(_toolCallId, params, signal) {
 				const stopped = cancelled(signal);
 				if (stopped !== undefined) return stopped;
-				if (publicationTurn.awaitingCorrection()) return error("ARCHIVIST_TOOL_FAILED");
+				if (publicationTurn.awaitingCorrection() || publicationTurn.awaitingReminder()) return error("ARCHIVIST_TOOL_FAILED");
 				if (!Value.Check(SearchRequestSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
 				const allowance = searchGate?.consume() ?? {
 					allowed: true,
@@ -413,7 +413,7 @@ export function createArchivistTools(
 			async execute(_toolCallId, params, signal) {
 				const stopped = cancelled(signal);
 				if (stopped !== undefined) return stopped;
-				if (publicationTurn.awaitingCorrection()) return error("ARCHIVIST_TOOL_FAILED");
+				if (publicationTurn.awaitingCorrection() || publicationTurn.awaitingReminder()) return error("ARCHIVIST_TOOL_FAILED");
 				publicationTurn.recordEvidenceReadAttempt();
 				if (!Value.Check(EvidenceReadRequestSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
 				if (!publicationTurn.permitsEvidenceRead(params.queryRunId, params.evidenceId)) {
