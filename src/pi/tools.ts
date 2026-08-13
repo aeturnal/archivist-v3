@@ -435,13 +435,14 @@ export function createArchivistTools(
 			label: "Submit grounded answer",
 			description: "Submit a structured answer for citation validation and trusted rendering.",
 			parameters: AnswerSchema,
+			prepareArguments(params) {
+				if (!Value.Check(AnswerSchema, params)) publicationTurn.allowCorrection();
+				return params as never;
+			},
 			async execute(_toolCallId, params, signal) {
 				const stopped = cancelled(signal);
 				if (stopped !== undefined) return stopped;
-				if (!Value.Check(AnswerSchema, params)) {
-					publicationTurn.allowCorrection();
-					return error("ARCHIVIST_TOOL_INPUT_INVALID");
-				}
+				if (!Value.Check(AnswerSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
 				if (!publicationTurn.beginSubmission()) {
 					return error("ARCHIVIST_TOOL_FAILED");
 				}
