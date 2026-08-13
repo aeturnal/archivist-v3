@@ -153,6 +153,22 @@ it("records two bounded submission attempts without leaking calls or results", (
 	}
 });
 
+it("pairs reversed submission ends to start-ordered attempts without leakage", () => {
+	const collector = createSciFactE2ETraceCollector();
+	const answer = { status: "no_evidence", sections: [], limitations: ["No evidence was found."] };
+	collector.record(event({ type: "tool_execution_start", toolCallId: "first", toolName: "submit_grounded_answer", args: { secret: "first args" } }));
+	collector.record(event({ type: "tool_execution_start", toolCallId: "second", toolName: "submit_grounded_answer", args: { ...answer, secret: "second args" } }));
+	collector.record(event({ type: "tool_execution_end", toolCallId: "second", toolName: "submit_grounded_answer", isError: false, result: { details: { kind: "validated_final", status: "no_evidence", raw: "second raw" } } }));
+	collector.record(event({ type: "tool_execution_end", toolCallId: "first", toolName: "submit_grounded_answer", isError: false, result: { details: { kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID", raw: "first raw" } } }));
+	const trace = collector.trace();
+	expect(trace.submissionAttempts).toEqual([
+		{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" },
+		{ started: true, ended: true, outcome: "validated_final", status: "no_evidence", statusMatched: true },
+	]);
+	expect(trace.submission).toEqual({ started: true, ended: true, outcome: "validated_final", status: "no_evidence", statusMatched: true });
+	expect(JSON.stringify({ submissionAttempts: trace.submissionAttempts, submission: trace.submission })).not.toMatch(/first args|second args|first raw|second raw|sections|limitations/u);
+});
+
 it("caps submission diagnostics at the initial attempt and one correction", () => {
 	const collector = createSciFactE2ETraceCollector();
 	for (const toolCallId of ["first", "second", "third"]) {

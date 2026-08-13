@@ -134,11 +134,15 @@ function trace(value: unknown): SciFactE2ETrace {
 	const parsedSubmission = submission(row.submission, true);
 	const expectedSubmission = submissionAttempts.at(-1) ?? { started: false, ended: false };
 	if (!isDeepStrictEqual(parsedSubmission, expectedSubmission)) throw new Error("Invalid SciFact E2E checkpoint final submission.");
-	if (!Object.hasOwn(row, "publication")) return { searches, evidenceReads: { attempts: reads.attempts.map(read), successes }, submissionAttempts, submission: parsedSubmission, malformedEvents };
+	const finalValidated = parsedSubmission.ended && parsedSubmission.outcome === "validated_final" && parsedSubmission.statusMatched === true;
+	if (!Object.hasOwn(row, "publication")) {
+		if (finalValidated) throw new Error("Invalid SciFact E2E checkpoint publication consistency.");
+		return { searches, evidenceReads: { attempts: reads.attempts.map(read), successes }, submissionAttempts, submission: parsedSubmission, malformedEvents };
+	}
 	const publication = exactObject(row.publication, ["answer", ...(Object.hasOwn(row.publication as object, "rendered") ? ["rendered"] : []), "status"], "publication");
 	if (!["grounded", "partial", "weak_evidence", "no_evidence", "retrieval_error"].includes(string(publication.status, "publication status"))) throw new Error("Invalid SciFact E2E checkpoint publication.");
 	const parsedAnswer = answer(publication.answer);
-	if (publication.status !== parsedAnswer.status) throw new Error("Invalid SciFact E2E checkpoint publication status.");
+	if (!finalValidated || publication.status !== parsedSubmission.status || publication.status !== parsedAnswer.status) throw new Error("Invalid SciFact E2E checkpoint publication consistency.");
 	return { searches, evidenceReads: { attempts: reads.attempts.map(read), successes }, submissionAttempts, submission: parsedSubmission, publication: { answer: parsedAnswer, ...(publication.rendered === undefined ? {} : { rendered: string(publication.rendered, "rendered answer") }), status: publication.status as NonNullable<SciFactE2ETrace["publication"]>["status"] }, malformedEvents };
 }
 function attempt(value: unknown): SciFactE2EAttempt {
