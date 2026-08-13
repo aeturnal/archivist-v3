@@ -2,6 +2,9 @@ import type { TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import {
+	SUBMISSION_FAILURE_STAGES,
+} from "../../src/domain/submission-failure-stage.js";
+import {
 	AnswerClaimSchema,
 	AnswerSchema,
 	AnswerSectionSchema,
@@ -132,6 +135,16 @@ const validSchemas: readonly [string, TSchema, unknown][] = [
 		{ code: "ARCHIVIST_TEST", message: "Test failure" },
 	],
 ];
+
+it("allows only the submission failure stages supported by validation paths", () => {
+	expect(SUBMISSION_FAILURE_STAGES).toEqual([
+		"input_validation",
+		"answer_validation",
+		"citation_reference",
+		"citation_quote_mismatch",
+		"unexpected_internal",
+	]);
+});
 
 it.each(validSchemas)("accepts a valid %s", (_name, schema, input) => {
 	expect(Value.Check(schema, input)).toBe(true);
