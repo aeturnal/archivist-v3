@@ -2,6 +2,7 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ArchivistContainer } from "../app/container.js";
+import type { SubmissionFailureStage } from "../domain/submission-failure-stage.js";
 import { PublicationTurn } from "./publication-turn.js";
 import {
 	SEARCHES_PER_USER_MESSAGE,
@@ -83,6 +84,36 @@ function error(code: string, terminate = false) {
 		kind: "error" as const,
 		code: publicCode(code),
 	}, terminate);
+}
+
+function submissionFailureStage(value: unknown): SubmissionFailureStage {
+	const code = typeof value === "string"
+		? value
+		: typeof value === "object" && value !== null && "code" in value
+			? value.code
+			: undefined;
+	if (code === "ARCHIVIST_TOOL_INPUT_INVALID") return "input_validation";
+	if (code === "ARCHIVIST_CITATION_EVIDENCE_INVALID") return "citation_reference";
+	if (code === "ARCHIVIST_CITATION_QUOTE_INVALID") return "citation_quote_mismatch";
+	if (
+		code === "ARCHIVIST_ANSWER_INVALID" ||
+		code === "ARCHIVIST_ANSWER_CLAIMS_FORBIDDEN" ||
+		code === "ARCHIVIST_ANSWER_CLAIM_LIMIT" ||
+		code === "ARCHIVIST_ANSWER_CITATION_REQUIRED" ||
+		code === "ARCHIVIST_CITATION_NO_EVIDENCE_SEARCH_REQUIRED" ||
+		code === "ARCHIVIST_CITATION_SEARCH_REQUIRED" ||
+		code === "ARCHIVIST_CITATION_RETRIEVAL_ERROR_REQUIRED" ||
+		code === "ARCHIVIST_CITATION_NO_EVIDENCE_EMPTY_REQUIRED"
+	) return "answer_validation";
+	return "unexpected_internal";
+}
+
+function submissionError(code: string, source: unknown = code) {
+	return result("The Archivist request could not be completed.", {
+		kind: "error" as const,
+		code: publicCode(code),
+		stage: submissionFailureStage(source),
+	});
 }
 
 function isCorrectableAnswerFailure(code: string): boolean {
@@ -442,9 +473,9 @@ export function createArchivistTools(
 			async execute(_toolCallId, params, signal) {
 				const stopped = cancelled(signal);
 				if (stopped !== undefined) return stopped;
-				if (!Value.Check(AnswerSchema, params)) return error("ARCHIVIST_TOOL_INPUT_INVALID");
+				if (!Value.Check(AnswerSchema, params)) return submissionError("ARCHIVIST_TOOL_INPUT_INVALID");
 				if (!publicationTurn.beginSubmission()) {
-					return error("ARCHIVIST_TOOL_FAILED");
+					return submissionError("ARCHIVIST_TOOL_FAILED");
 				}
 				try {
 					const published = await container.answers.submit({
@@ -463,7 +494,7 @@ export function createArchivistTools(
 					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
 					const code = stableCode(cause);
 					if (isCorrectableAnswerFailure(code)) publicationTurn.allowCorrection();
-					return error(code);
+					return submissionError(code, cause);
 				}
 			},
 		}),

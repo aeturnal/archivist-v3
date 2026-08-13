@@ -366,9 +366,35 @@ it("redacts invalid grounded answer submissions without accepting a rendering", 
 
 	expect(rejected).toEqual({
 		content: [{ type: "text", text: "The Archivist request could not be completed." }],
-		details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED" },
+		details: {
+			kind: "error",
+			code: "ARCHIVIST_TOOL_FAILED",
+			stage: "answer_validation",
+		},
 	});
 	expect(turn.pendingRendering()).toBeUndefined();
+});
+
+it("classifies direct malformed grounded-answer input without exposing it", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const malformed = { status: "invalid", privateAnswer: "do not expose" };
+	const rejected = await executeTool(
+		createArchivistTools(app, undefined, new PublicationTurn()),
+		"submit_grounded_answer",
+		malformed,
+	);
+
+	expect(rejected).toEqual({
+		content: [{ type: "text", text: "The Archivist request could not be completed." }],
+		details: {
+			kind: "error",
+			code: "ARCHIVIST_TOOL_INPUT_INVALID",
+			stage: "input_validation",
+		},
+	});
+	expect(JSON.stringify(rejected)).not.toContain("do not expose");
 });
 
 it("keeps Pi validation output and renders a valid second submission in the agent loop", async () => {
@@ -425,6 +451,54 @@ it("keeps Pi validation output and renders a valid second submission in the agen
 	expect(final.content).toEqual([expect.objectContaining({ type: "text", text: expect.stringContaining("Exact loop evidence") })]);
 });
 
+it("exposes a safe answer-validation stage in Pi execution events", async () => {
+	const [{ runAgentLoop }, { createAssistantMessageEventStream }] = await Promise.all([
+		import(new URL("../../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js", import.meta.url).href),
+		import(new URL("../../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/utils/event-stream.js", import.meta.url).href),
+	]);
+	const app = await makeOfflineContainer({ embeddings: new DeterministicFakeEmbeddingProvider() });
+	const turn = new PublicationTurn();
+	const messages = [
+		assistantTool("submit-semantic-invalid", "submit_grounded_answer", {
+			status: "grounded",
+			sections: [],
+			limitations: [],
+		}),
+		{ ...assistantTool("final", "corpus_status", {}), content: [{ type: "text" as const, text: "Untrusted final prose." }], stopReason: "stop" as const },
+	];
+	const events: Array<{ type: string; [key: string]: unknown }> = [];
+	await runAgentLoop(
+		[{ role: "user", content: [{ type: "text", text: "Question" }], timestamp: 0 }],
+		{ systemPrompt: "", messages: [], tools: createArchivistTools(app, new SearchTurnGate(), turn) },
+		{ model: { provider: "test", id: "test" }, convertToLlm: async (value: unknown) => value },
+		async (event: { type: string; message?: MessageEndEvent["message"] }) => {
+			if (event.type === "message_end" && event.message !== undefined) {
+				Object.assign(event.message, finalizePublicationMessage(turn, event.message));
+			}
+			events.push(event);
+		},
+		undefined,
+		async () => {
+			const stream = createAssistantMessageEventStream();
+			stream.push({ type: "done", reason: messages[0]?.stopReason, message: messages.shift() });
+			return stream;
+		},
+	);
+
+	expect(events.find((event) =>
+		event.type === "tool_execution_end" && event.toolCallId === "submit-semantic-invalid",
+	)).toMatchObject({
+		isError: false,
+		result: {
+			details: {
+				kind: "error",
+				code: "ARCHIVIST_TOOL_FAILED",
+				stage: "answer_validation",
+			},
+		},
+	});
+});
+
 it("allows one corrected grounded-answer submission through trusted rendering", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
@@ -443,7 +517,11 @@ it("allows one corrected grounded-answer submission through trusted rendering", 
 		sections: [{ heading: "Answer", claims: [{ text: "Exact evidence.", citations: [{ evidenceId: "ev_unknown", quote: evidence.text }] }] }],
 		limitations: [],
 	});
-	expect(rejected.details).toEqual({ kind: "error", code: "ARCHIVIST_CITATION_EVIDENCE_INVALID" });
+	expect(rejected.details).toEqual({
+		kind: "error",
+		code: "ARCHIVIST_CITATION_EVIDENCE_INVALID",
+		stage: "citation_reference",
+	});
 
 	const correction = assistantTool("submit-2", "submit_grounded_answer", {});
 	expect(finalizePublicationMessage(turn, correction)).toEqual(correction);
@@ -457,6 +535,32 @@ it("allows one corrected grounded-answer submission through trusted rendering", 
 	const rendered = finalizePublicationMessage(turn, assistantTool("ignored", "corpus_status", {}));
 	if (rendered.role !== "assistant") throw new Error("Expected an assistant message.");
 	expect(rendered.content).toEqual([expect.objectContaining({ type: "text", text: expect.stringContaining("Exact evidence") })]);
+});
+
+it("classifies an exact quote mismatch", async () => {
+	const app = await makeOfflineContainer({
+		embeddings: new DeterministicFakeEmbeddingProvider(),
+	});
+	const source = await writeFixture(app.layout.home, "quote.md", "# Quote\nExact evidence.");
+	await app.imports.import({ paths: [source], confirmReplacement: false });
+	const turn = new PublicationTurn();
+	const tools = createArchivistTools(app, new SearchTurnGate(), turn);
+	const search = await executeTool(tools, "search_corpus", { question: "exact evidence" });
+	const evidence = (search.details as { evidence: Array<{ evidenceId: string }> }).evidence[0];
+	if (evidence === undefined) throw new Error("Expected issued evidence.");
+
+	const rejected = await executeTool(tools, "submit_grounded_answer", {
+		status: "grounded",
+		sections: [{ heading: "Answer", claims: [{ text: "Exact evidence.", citations: [{ evidenceId: evidence.evidenceId, quote: "not in evidence" }] }] }],
+		limitations: [],
+	});
+
+	expect(rejected.details).toEqual({
+		kind: "error",
+		code: "ARCHIVIST_TOOL_FAILED",
+		stage: "citation_quote_mismatch",
+	});
+	expect(JSON.stringify(rejected)).not.toContain("not in evidence");
 });
 
 it("ends after a second rejected grounded-answer submission", async () => {
@@ -517,17 +621,35 @@ it("keeps non-correctable grounded-answer failures terminal", async () => {
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
 	app.answers.submit = async () => {
-		throw { code: "ARCHIVIST_TOOL_FAILED" };
+		throw {
+			code: "PRIVATE_INTERNAL_FAILURE",
+			message: "private provider message",
+			stack: "private stack",
+			providerData: "private raw result",
+		};
 	};
 	const turn = new PublicationTurn();
 	const tools = createArchivistTools(app, undefined, turn);
 
 	finalizePublicationMessage(turn, assistantTool("submit-1", "submit_grounded_answer", {}));
-	expect(await executeTool(tools, "submit_grounded_answer", {
-		status: "retrieval_error",
-		sections: [],
-		limitations: ["Retrieval failed."],
-	})).toMatchObject({ details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED" } });
+	const rejected = await executeTool(tools, "submit_grounded_answer", {
+		status: "grounded",
+		sections: [{ heading: "private answer text", claims: [{
+			text: "private answer text",
+			citations: [{ evidenceId: "ev_private", quote: "private quote and passage" }],
+		}] }],
+		limitations: ["private answer text"],
+	});
+	expect(rejected).toMatchObject({
+		details: {
+			kind: "error",
+			code: "ARCHIVIST_TOOL_FAILED",
+			stage: "unexpected_internal",
+		},
+	});
+	expect(JSON.stringify(rejected)).not.toMatch(
+		/private (answer text|quote and passage|provider message|stack|raw result)/,
+	);
 
 	expect(finalizePublicationMessage(turn, assistantTool("submit-2", "submit_grounded_answer", {}))).toEqual(expect.objectContaining({
 		content: [{ type: "text", text: "Archivist could not publish a validated answer." }],
@@ -554,7 +676,11 @@ it("rejects submission execution after the request has completed", async () => {
 
 	expect(rejected).toEqual({
 		content: [{ type: "text", text: "The Archivist request could not be completed." }],
-		details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED" },
+		details: {
+			kind: "error",
+			code: "ARCHIVIST_TOOL_FAILED",
+			stage: "unexpected_internal",
+		},
 	});
 	expect(submit).not.toHaveBeenCalled();
 });
