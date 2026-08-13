@@ -90,6 +90,18 @@ it("creates the checkpoint before credentials, runs remaining numeric questions 
 	expect(await readdir(data.outputDirectory)).toEqual(["metrics.json", "run.jsonl"]);
 });
 
+it("publishes submission failure stages in final run artifacts", async () => {
+	const data = await fixture();
+	const subject = runner(vi.fn(async () => ({
+		trace: { searches: [], evidenceReads: { attempts: [], successes: [] }, submissionAttempts: [{ started: true, ended: true, outcome: "error" as const, code: "ARCHIVIST_TOOL_INPUT_INVALID", stage: "input_validation" as const }], submission: { started: true, ended: true, outcome: "error" as const, code: "ARCHIVIST_TOOL_INPUT_INVALID", stage: "input_validation" as const }, malformedEvents: [] },
+		latencyMs: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, failure: "missing_publication" as const,
+	})));
+	await runSciFactE2E({ ...data, corpus: data.source, home: data.app.layout.home, runner: subject, confirmProviderCost: true, bundledPolicySha256: "policy", archivistVersion: "1.0.0" });
+	const output = await (await import("node:fs/promises")).readFile(join(data.outputDirectory, "run.jsonl"), "utf8");
+	expect(output).toContain('"submissionAttempts":[{"started":true,"ended":true,"outcome":"error","code":"ARCHIVIST_TOOL_INPUT_INVALID","stage":"input_validation"}]');
+	expect(output).not.toMatch(/args|raw|passages|reasoning|provider/i);
+});
+
 it("rejects non-train, mismatched home, stale corpus, and output paths inside source or home before provider work", async () => {
 	const data = await fixture(); const subject = runner();
 	const input = { ...data, corpus: data.source, home: data.app.layout.home, runner: subject, confirmProviderCost: false, bundledPolicySha256: "policy", archivistVersion: "1.0.0" };

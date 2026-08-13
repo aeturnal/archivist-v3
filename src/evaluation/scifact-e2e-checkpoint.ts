@@ -3,14 +3,15 @@ import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { validateGroundedAnswer, type GroundedAnswer } from "../domain/contracts.js";
 import { isPublicToolCode } from "../pi/tools.js";
+import { SUBMISSION_FAILURE_STAGES, type SubmissionFailureStage } from "../domain/submission-failure-stage.js";
 import type { SciFactE2ESelectionGroup } from "./scifact-e2e-manifest.js";
 import type { SciFactE2EAttempt, SciFactE2ERunnerIdentity } from "./scifact-e2e-session.js";
 import type { SciFactE2EScore, SciFactE2EStance } from "./scifact-e2e-score.js";
 import type { SciFactE2ESubmissionDiagnostic, SciFactE2ETrace } from "./scifact-e2e-trace.js";
 import type { SciFactJudgment } from "./scifact-reasoning-source.js";
 
-export const SCIFACT_E2E_CHECKPOINT_VERSION = "scifact-e2e-checkpoint-v6";
-export const SCIFACT_E2E_EVALUATOR_VERSION = "scifact-e2e-v6";
+export const SCIFACT_E2E_CHECKPOINT_VERSION = "scifact-e2e-checkpoint-v7";
+export const SCIFACT_E2E_EVALUATOR_VERSION = "scifact-e2e-v7";
 
 export interface SciFactE2ECheckpointIdentity {
 	readonly manifestSha256: string;
@@ -69,6 +70,7 @@ function finite(value: unknown, label: string): number { if (typeof value !== "n
 function nonnegative(value: unknown, label: string): number { const result = finite(value, label); if (result < 0) throw new Error(`Invalid SciFact E2E checkpoint ${label}.`); return result; }
 function questionId(value: unknown): string { const id = string(value, "question ID"); if (!decimalId.test(id) || !Number.isSafeInteger(Number(id))) throw new Error("Invalid SciFact E2E checkpoint question ID."); return id; }
 function boolean(value: unknown, label: string): boolean { if (typeof value !== "boolean") throw new Error(`Invalid SciFact E2E checkpoint ${label}.`); return value; }
+function submissionStage(value: unknown): SubmissionFailureStage { if (typeof value !== "string" || !(SUBMISSION_FAILURE_STAGES as readonly string[]).includes(value)) throw new Error("Invalid SciFact E2E checkpoint submission stage."); return value as SubmissionFailureStage; }
 
 function identity(value: unknown): SciFactE2ECheckpointIdentity {
 	const row = exactObject(value, ["manifestSha256", "corpusManifestSha256", "queriesSha256", "qrelsSha256", "verificationSha256", "bundledPolicySha256", "corpusFingerprint", "model", "questions", "evaluatorVersion"], "identity");
@@ -102,10 +104,10 @@ function submission(value: unknown, allowOmitted = false): SciFactE2ESubmissionD
 		return { started, ended: true, outcome: "validated_final", status: row.status, ...(statusMatched ? { statusMatched: boolean(row.statusMatched, "submission status match") } : {}) };
 	}
 	if (row.outcome === "error") {
-		exactObject(row, ["started", "ended", "outcome", "code"], "submission");
+		exactObject(row, ["started", "ended", "outcome", "code", "stage"], "submission");
 		const code = string(row.code, "submission code");
 		if (!isPublicToolCode(code) || code === "ARCHIVIST_TOOL_CANCELLED") throw new Error("Invalid SciFact E2E checkpoint submission.");
-		return { started, ended: true, outcome: "error", code };
+		return { started, ended: true, outcome: "error", code, stage: submissionStage(row.stage) };
 	}
 	if (row.outcome === "cancelled") {
 		exactObject(row, ["started", "ended", "outcome", "code"], "submission");

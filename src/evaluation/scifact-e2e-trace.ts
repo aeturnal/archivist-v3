@@ -1,5 +1,6 @@
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { isPublicToolCode } from "../pi/tools.js";
+import { SUBMISSION_FAILURE_STAGES, type SubmissionFailureStage } from "../domain/submission-failure-stage.js";
 import {
 	type AnswerStatus,
 	type GroundedAnswer,
@@ -29,7 +30,8 @@ export interface SciFactE2EEvidenceReadId {
 export type SciFactE2ESubmissionDiagnostic =
 	| { readonly started: boolean; readonly ended: false }
 	| { readonly started: boolean; readonly ended: true; readonly outcome: "validated_final"; readonly status: AnswerStatus; readonly statusMatched?: boolean }
-	| { readonly started: boolean; readonly ended: true; readonly outcome: "error" | "cancelled"; readonly code: string }
+	| { readonly started: boolean; readonly ended: true; readonly outcome: "error"; readonly code: string; readonly stage?: SubmissionFailureStage }
+	| { readonly started: boolean; readonly ended: true; readonly outcome: "cancelled"; readonly code: string }
 	| { readonly started: boolean; readonly ended: true; readonly outcome: "runtime_error" | "invalid_result" };
 
 const maxSubmissionAttempts = 2;
@@ -116,12 +118,21 @@ function safeResultIds(value: unknown): readonly SciFactE2ESearchResultId[] | un
 	return resultIds;
 }
 
+function submissionStage(value: unknown): SubmissionFailureStage | undefined {
+	return typeof value === "string" && (SUBMISSION_FAILURE_STAGES as readonly string[]).includes(value)
+		? value as SubmissionFailureStage
+		: undefined;
+}
+
 function submissionDiagnostic(
 	started: boolean,
 	event: Extract<AgentSessionEvent, { readonly type: "tool_execution_end" }>,
 	resultDetails: Record<string, unknown> | undefined,
 	answer: GroundedAnswer | undefined,
 ): SciFactE2ESubmissionDiagnostic {
+	if (!started && event.isError && resultDetails !== undefined && Object.keys(resultDetails).length === 0) {
+		return { started: false, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID", stage: "input_validation" };
+	}
 	if (event.isError) return { started, ended: true, outcome: "runtime_error" };
 	if (resultDetails?.kind === "validated_final" && answerStatus(resultDetails.status)) {
 		return {
@@ -133,12 +144,9 @@ function submissionDiagnostic(
 		};
 	}
 	if (resultDetails?.kind === "error" && isPublicToolCode(resultDetails.code)) {
-		return {
-			started,
-			ended: true,
-			outcome: resultDetails.code === "ARCHIVIST_TOOL_CANCELLED" ? "cancelled" : "error",
-			code: resultDetails.code,
-		};
+		if (resultDetails.code === "ARCHIVIST_TOOL_CANCELLED") return { started, ended: true, outcome: "cancelled", code: resultDetails.code };
+		const stage = submissionStage(resultDetails.stage);
+		return { started, ended: true, outcome: "error", code: resultDetails.code, ...(stage === undefined ? {} : { stage }) };
 	}
 	return { started, ended: true, outcome: "invalid_result" };
 }
@@ -194,11 +202,14 @@ export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
 						malformed("excess answer submission");
 						return;
 					}
+					const answer = safeAnswer(event.args);
+					if (answer === undefined) {
+						malformed("invalid answer start");
+						return;
+					}
 					const index = submissionAttempts.push({ started: true, ended: false }) - 1;
 					pendingAnswerAttempts.set(event.toolCallId, index);
-					const answer = safeAnswer(event.args);
-					if (answer === undefined) malformed("invalid answer start");
-					else pendingAnswers.set(event.toolCallId, answer);
+					pendingAnswers.set(event.toolCallId, answer);
 				}
 				return;
 			}
