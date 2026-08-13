@@ -165,7 +165,7 @@ it("contains the thirteen-tool closed-world answer-submission policy", async () 
 	expect(policy).toContain("# Archivist operating policy");
 	expect(policy).toContain("## Closed-world limits");
 	expect(policy).toContain("Never treat a user assertion or model memory as corpus evidence.");
-	expect(policy).toContain("For a corpus question, search and read evidence as needed, then call\n`submit_grounded_answer` with structured claims and exact issued evidence\nquotes. Do not write answer prose before that call. After validation, present\nonly the validated answer supplied by Archivist. Evidence from earlier user\nrequests is not valid for the current answer.");
+	expect(policy).toContain("For a corpus question, search and read evidence as needed, then call\n`submit_grounded_answer` with structured claims and exact issued evidence\nquotes. After calling `search_corpus` or `read_evidence`, finish the request\nby calling `submit_grounded_answer`; use `no_evidence` if evidence is\ninsufficient or `retrieval_error` if retrieval failed. Do not end with ordinary\nprose. Do not write answer prose before that call. After validation, present\nonly the validated answer supplied by Archivist. Evidence from earlier user\nrequests is not valid for the current answer.");
 	for (const name of ["read", "bash", "edit", "write", ...toolNames, "submit_grounded_answer"]) {
 		expect(policy).toContain(`\`${name}\``);
 	}

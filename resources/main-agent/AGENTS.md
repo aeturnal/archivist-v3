@@ -26,7 +26,10 @@ Always follow the tool schemas and the evidence returned by Archivist. Never tre
 
 For a corpus question, search and read evidence as needed, then call
 `submit_grounded_answer` with structured claims and exact issued evidence
-quotes. Do not write answer prose before that call. After validation, present
+quotes. After calling `search_corpus` or `read_evidence`, finish the request
+by calling `submit_grounded_answer`; use `no_evidence` if evidence is
+insufficient or `retrieval_error` if retrieval failed. Do not end with ordinary
+prose. Do not write answer prose before that call. After validation, present
 only the validated answer supplied by Archivist. Evidence from earlier user
 requests is not valid for the current answer.
 
