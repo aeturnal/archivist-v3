@@ -65,7 +65,7 @@ it("reduces only allowlisted public Archivist search and publication data", () =
 	}));
 	collector.record(event({
 		type: "tool_execution_start", toolCallId: "answer-1", toolName: "submit_grounded_answer",
-		args: { status: "grounded", sections: [{ heading: "Answer", claims: [{ text: "The evidence supports it.", citations: [{ evidenceId: "ev-1", quote: "raw passage" }] }] }], limitations: [], hidden: "omit" },
+		args: { status: "grounded", sections: [{ heading: "Answer", claims: [{ text: "The evidence supports it.", citations: [{ evidenceId: "ev-1", quote: "raw passage" }] }] }], limitations: [] },
 	}));
 	collector.record(event({
 		type: "tool_execution_end", toolCallId: "answer-1", toolName: "submit_grounded_answer", isError: false,
@@ -109,7 +109,7 @@ it("retains only allowlisted submission diagnostics for all terminal outcomes", 
 	] as const;
 	for (const fixture of cases) {
 		const collector = createSciFactE2ETraceCollector();
-		if ("start" in fixture) collector.record(event({ type: "tool_execution_start", toolCallId: fixture.name, toolName: "submit_grounded_answer", args: fixture.name === "public error" ? { ...fixture.start, secret: "omit" } : fixture.start }));
+		if ("start" in fixture) collector.record(event({ type: "tool_execution_start", toolCallId: fixture.name, toolName: "submit_grounded_answer", args: fixture.start }));
 		collector.record(event({ type: "tool_execution_end", toolCallId: fixture.name, toolName: "submit_grounded_answer", isError: fixture.end.isError, result: { details: fixture.end.details } }));
 		const trace = collector.trace();
 		expect(trace.submission, fixture.name).toEqual(fixture.expected);
@@ -127,7 +127,7 @@ it("collects only known failure stages and structurally infers malformed pre-val
 	] as const;
 	for (const [stage, expectedStage] of cases) {
 		const collector = createSciFactE2ETraceCollector();
-		collector.record(event({ type: "tool_execution_start", toolCallId: stage, toolName: "submit_grounded_answer", args: { status: "no_evidence", sections: [], limitations: ["No evidence."], privateAnswer: "omit" } }));
+		collector.record(event({ type: "tool_execution_start", toolCallId: stage, toolName: "submit_grounded_answer", args: { status: "no_evidence", sections: [], limitations: ["No evidence."] } }));
 		collector.record(event({ type: "tool_execution_end", toolCallId: stage, toolName: "submit_grounded_answer", isError: false, result: { details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED", stage, raw: "omit" } } }));
 		expect(collector.trace().submission).toEqual({ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_FAILED", stage: expectedStage });
 	}
@@ -144,11 +144,21 @@ it("collects only known failure stages and structurally infers malformed pre-val
 	expect(malformed.trace().submission).toEqual({ started: false, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID", stage: "input_validation" });
 });
 
+it("classifies strict answer-argument rejection before collection without leaking it", () => {
+	const collector = createSciFactE2ETraceCollector();
+	collector.record(event({ type: "tool_execution_start", toolCallId: "strict-invalid", toolName: "submit_grounded_answer", args: { status: "no_evidence", sections: [], limitations: ["No evidence."], sensitiveToken: "do-not-serialize" } }));
+	collector.record(event({ type: "tool_execution_end", toolCallId: "strict-invalid", toolName: "submit_grounded_answer", isError: true, result: { details: {} } }));
+
+	const trace = collector.trace();
+	expect(trace.submissionAttempts).toEqual([{ started: false, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID", stage: "input_validation" }]);
+	expect(JSON.stringify(trace)).not.toMatch(/sensitiveToken|do-not-serialize/u);
+});
+
 it("records two staged failures without leaking calls or results", () => {
 	const collector = createSciFactE2ETraceCollector();
 	for (const [toolCallId, args, details] of [
-		["first", { status: "no_evidence", sections: [], limitations: ["No evidence."], secret: "first secret" }, { kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID", stage: "input_validation", raw: "first result" }],
-		["second", { status: "no_evidence", sections: [], limitations: ["No evidence."], secret: "second secret" }, { kind: "error", code: "ARCHIVIST_TOOL_FAILED", stage: "citation_reference", raw: "second result" }],
+		["first", { status: "no_evidence", sections: [], limitations: ["No evidence."] }, { kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID", stage: "input_validation", raw: "first result" }],
+		["second", { status: "no_evidence", sections: [], limitations: ["No evidence."] }, { kind: "error", code: "ARCHIVIST_TOOL_FAILED", stage: "citation_reference", raw: "second result" }],
 	] as const) {
 		collector.record(event({ type: "tool_execution_start", toolCallId, toolName: "submit_grounded_answer", args }));
 		collector.record(event({ type: "tool_execution_end", toolCallId, toolName: "submit_grounded_answer", isError: false, result: { details } }));
@@ -175,8 +185,8 @@ it("retains a staged invalid attempt before a valid correction", () => {
 it("pairs reversed submission ends to start-ordered attempts without leakage", () => {
 	const collector = createSciFactE2ETraceCollector();
 	const answer = { status: "no_evidence", sections: [], limitations: ["No evidence was found."] };
-	collector.record(event({ type: "tool_execution_start", toolCallId: "first", toolName: "submit_grounded_answer", args: { ...answer, secret: "first args" } }));
-	collector.record(event({ type: "tool_execution_start", toolCallId: "second", toolName: "submit_grounded_answer", args: { ...answer, secret: "second args" } }));
+	collector.record(event({ type: "tool_execution_start", toolCallId: "first", toolName: "submit_grounded_answer", args: answer }));
+	collector.record(event({ type: "tool_execution_start", toolCallId: "second", toolName: "submit_grounded_answer", args: answer }));
 	collector.record(event({ type: "tool_execution_end", toolCallId: "second", toolName: "submit_grounded_answer", isError: false, result: { details: { kind: "validated_final", status: "no_evidence", raw: "second raw" } } }));
 	collector.record(event({ type: "tool_execution_end", toolCallId: "first", toolName: "submit_grounded_answer", isError: false, result: { details: { kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID", raw: "first raw" } } }));
 	const trace = collector.trace();

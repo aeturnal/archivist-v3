@@ -94,11 +94,7 @@ function details(result: unknown): Record<string, unknown> | undefined {
 
 function safeAnswer(value: unknown): GroundedAnswer | undefined {
 	if (!record(value)) return undefined;
-	const validated = validateGroundedAnswer({
-		status: value.status,
-		sections: value.sections,
-		limitations: value.limitations,
-	});
+	const validated = validateGroundedAnswer(value);
 	return validated.ok ? validated.value : undefined;
 }
 
