@@ -65,8 +65,8 @@ function row(input: {
 		query: `query-${index}`,
 		queryRunId: `run-${index}`,
 		resultIds: input.retrieved && (index === (input.later ? 1 : 0))
-			? [{ documentId: "doc-1", evidenceId: "ev-0", mnemonic: "blue-sky-arch-0001" }]
-			: [{ documentId: "other", evidenceId: "other", mnemonic: "red-river-elm-0002" }],
+			? [{ documentId: "doc-1", chunkId: "chunk-0", evidenceId: "ev-0", mnemonic: "blue-sky-arch-0001" }]
+			: [{ documentId: "other", chunkId: "other-chunk", evidenceId: "other", mnemonic: "red-river-elm-0002" }],
 		latencyMs: 5,
 		outcome: "success" as const,
 	}));
@@ -81,6 +81,9 @@ function row(input: {
 					? "The findings are encouraging."
 					: "Yes, the evidence supports the quoted statement."], []),
 	};
+	const submission = publication === undefined
+		? { started: false, ended: false as const }
+		: { started: true, ended: true as const, outcome: "validated_final" as const, status: publication.status, statusMatched: true };
 	return scoreSciFactE2EQuestion({
 		question: {
 			id: input.id,
@@ -90,8 +93,8 @@ function row(input: {
 			expectedDocumentIds,
 			expectedRationales: [{ documentId: "doc-1", rationaleSets: [["Quote 0."]] }],
 		},
-		trace: { searches, evidenceReads: { attempts: [], successes: [] }, ...(publication === undefined ? {} : { publication }), malformedEvents: [] },
-		...(input.accepted === false ? {} : { answer: publication?.answer }),
+		trace: { searches, evidenceReads: { attempts: [], successes: [] }, submission, ...(publication === undefined ? {} : { publication }), malformedEvents: [] },
+		...(input.accepted === false || publication === undefined ? {} : { answer: publication.answer }),
 		issuedEvidence: publication === undefined || noEvidence ? []
 			: input.validCitation === false ? [{ evidenceId: "ev-0", documentId: "doc-1", text: "Different quote." }]
 				: [{ evidenceId: "ev-0", documentId: "doc-1", text: "Quote 0." }],
@@ -116,7 +119,7 @@ it("scores public citations, retrieval, rationale availability, and automatic st
 
 	const unscorable = scoreSciFactE2EQuestion({
 		question: { id: "2", kind: "verification", selectionGroup: "random", expectedJudgment: "SUPPORT", expectedDocumentIds: [] },
-		trace: { searches: [], evidenceReads: { attempts: [], successes: [] }, publication: { status: "grounded", answer: answer("grounded", ["The findings are encouraging."]) }, malformedEvents: [] },
+		trace: { searches: [], evidenceReads: { attempts: [], successes: [] }, submission: { started: true, ended: true, outcome: "validated_final", status: "grounded", statusMatched: true }, publication: { status: "grounded", answer: answer("grounded", ["The findings are encouraging."]) }, malformedEvents: [] },
 		issuedEvidence: [], latencyMs: 0,
 	});
 	expect(unscorable).toMatchObject({ automaticStance: "UNSCORABLE", stanceCorrect: false, citationValid: false, correctStanceWithValidCitation: false });
@@ -131,7 +134,7 @@ it("scores public citations, retrieval, rationale availability, and automatic st
 it("uses issued evidence rather than answer citations for rationale availability and quote validation", () => {
 	const question = { id: "1", kind: "verification" as const, selectionGroup: "random" as const, expectedJudgment: "SUPPORT" as const, expectedDocumentIds: ["1"], expectedRationales: [{ documentId: "1", rationaleSets: [["Official rationale."]] }] };
 	const published = answer("grounded", ["Yes, the evidence supports the quoted statement."]);
-	const trace = { searches: [], evidenceReads: { attempts: [], successes: [] }, publication: { status: "grounded" as const, answer: published }, malformedEvents: [] };
+	const trace = { searches: [], evidenceReads: { attempts: [], successes: [] }, submission: { started: true, ended: true, outcome: "validated_final" as const, status: "grounded" as const, statusMatched: true } as const, publication: { status: "grounded" as const, answer: published }, malformedEvents: [] };
 	expect(scoreSciFactE2EQuestion({ question, trace, answer: published, issuedEvidence: [{ evidenceId: "ev-0", documentId: "1", text: "Official rationale." }], latencyMs: 0 })).toMatchObject({ expectedRationaleAvailable: true, citationValid: false });
 	expect(scoreSciFactE2EQuestion({ question, trace, answer: published, issuedEvidence: [{ evidenceId: "ev-0", documentId: "1", text: "Quote 0." }], latencyMs: 0 })).toMatchObject({ expectedRationaleAvailable: false, citationValid: true });
 });
@@ -151,7 +154,7 @@ it("summarizes exact denominators, breakdowns, confusion, diagnostics, and null 
 		confusionMatrix: { SUPPORT: { SUPPORT: 6, CONTRADICT: 1, NOT_ENOUGH_EVIDENCE: 0 }, CONTRADICT: { SUPPORT: 0, CONTRADICT: 6, NOT_ENOUGH_EVIDENCE: 0 }, NOT_ENOUGH_EVIDENCE: { SUPPORT: 0, CONTRADICT: 0, NOT_ENOUGH_EVIDENCE: 6 } },
 		citationValidityRate: 12 / 14, expectedDocumentRetrievalRate: 7 / 20, rationaleAvailabilityRate: 12 / 20,
 		correctStanceWithValidCitationRate: 11 / 14, searchCountDistribution: { 0: 7, 1: 6, 2: 1, 3: 6 },
-		meanDocumentOverlap: 6 / 13, meanChunkOverlap: 0.5, expectedDocumentRetrievalBySearchNumber: { 1: 6 / 20, 2: 1 / 20, 3: 0 },
+		meanDocumentOverlap: 6 / 13, meanChunkOverlap: 6 / 13, expectedDocumentRetrievalBySearchNumber: { 1: 6 / 20, 2: 1 / 20, 3: 0 },
 		laterSearchLiftRate: 1 / 20, publicationSuccessRate: 19 / 20,
 		totalLatencyMs: 390, totalUsage: { inputTokens: 78, outputTokens: 98 }, totalCost: 39,
 	});

@@ -108,7 +108,7 @@ it("retains only allowlisted submission diagnostics for all terminal outcomes", 
 	] as const;
 	for (const fixture of cases) {
 		const collector = createSciFactE2ETraceCollector();
-		if (fixture.start !== undefined) collector.record(event({ type: "tool_execution_start", toolCallId: fixture.name, toolName: "submit_grounded_answer", args: fixture.name === "public error" ? { ...fixture.start, secret: "omit" } : fixture.start }));
+		if ("start" in fixture) collector.record(event({ type: "tool_execution_start", toolCallId: fixture.name, toolName: "submit_grounded_answer", args: fixture.name === "public error" ? { ...fixture.start, secret: "omit" } : fixture.start }));
 		collector.record(event({ type: "tool_execution_end", toolCallId: fixture.name, toolName: "submit_grounded_answer", isError: fixture.end.isError, result: { details: fixture.end.details } }));
 		const trace = collector.trace();
 		expect(trace.submission, fixture.name).toEqual(fixture.expected);

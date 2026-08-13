@@ -69,7 +69,7 @@ it("atomically creates before work, orders numeric question IDs, resumes immutab
 
 it("persists an evidence-read attempt with its successful read", async () => {
 	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
-	const result = { ...row("2"), attempt: { ...row("2").attempt, trace: { searches: [], evidenceReads: { attempts: [{ queryRunId: "run-1", evidenceId: "evidence-1" }], successes: [{ queryRunId: "run-1", evidenceId: "evidence-1", documentId: "document-1", mnemonic: "blue-sky-arch-0001" }] }, submission: { started: false, ended: false }, malformedEvents: [] } } };
+	const result = { ...row("2"), attempt: { ...row("2").attempt, trace: { searches: [], evidenceReads: { attempts: [{ queryRunId: "run-1", evidenceId: "evidence-1" }], successes: [{ queryRunId: "run-1", evidenceId: "evidence-1", documentId: "document-1", mnemonic: "blue-sky-arch-0001" }] }, submission: { started: false, ended: false as const }, malformedEvents: [] } } };
 	const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true });
 	await store.saveResult(result);
 	expect((await checkpoint(output)).resultRows).toEqual([result]);
@@ -79,16 +79,18 @@ it("round-trips every collector-producible submission state", async () => {
 	const states = [
 		{ started: false, ended: false }, { started: true, ended: false },
 		{ started: false, ended: true, outcome: "validated_final", status: "grounded" },
+		{ started: true, ended: true, outcome: "validated_final", status: "grounded" },
 		{ started: true, ended: true, outcome: "validated_final", status: "grounded", statusMatched: true },
 		{ started: true, ended: true, outcome: "validated_final", status: "partial", statusMatched: false },
-		{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_FAILED" },
-		{ started: true, ended: true, outcome: "cancelled", code: "ARCHIVIST_TOOL_CANCELLED" },
-		{ started: true, ended: true, outcome: "runtime_error" }, { started: false, ended: true, outcome: "invalid_result" },
+		{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_FAILED" }, { started: false, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_FAILED" },
+		{ started: true, ended: true, outcome: "cancelled", code: "ARCHIVIST_TOOL_CANCELLED" }, { started: false, ended: true, outcome: "cancelled", code: "ARCHIVIST_TOOL_CANCELLED" },
+		{ started: true, ended: true, outcome: "runtime_error" }, { started: false, ended: true, outcome: "runtime_error" },
+		{ started: false, ended: true, outcome: "invalid_result" }, { started: true, ended: true, outcome: "invalid_result" },
 	] as const;
 	for (const [index, submission] of states.entries()) {
 		const root = await temporaryDirectory(`scifact-e2e-checkpoint-${index}-`); const output = join(root, "output");
 		const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true });
-		const result = { ...row("2"), attempt: { ...row("2").attempt, trace: { ...row("2").attempt.trace, submission } } };
+		const result = { ...row("2"), attempt: { ...row("2").attempt, trace: { ...row("2").attempt.trace, submission: submission as SciFactE2EResultRow["attempt"]["trace"]["submission"] } } };
 		await store.saveResult(result);
 		expect((await checkpoint(output)).resultRows).toEqual([result]);
 	}
@@ -103,10 +105,15 @@ it("rejects unknown and contradictory submission diagnostics", async () => {
 		{ started: true, ended: true, outcome: "validated_final", status: "grounded", code: "ARCHIVIST_TOOL_FAILED" },
 		{ started: true, ended: true, outcome: "error" },
 		{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_CANCELLED" },
+		{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_FAILED", status: "grounded" },
 		{ started: true, ended: true, outcome: "cancelled", code: "ARCHIVIST_TOOL_FAILED" },
+		{ started: true, ended: true, outcome: "cancelled", code: "ARCHIVIST_TOOL_CANCELLED", status: "grounded" },
 		{ started: true, ended: true, outcome: "runtime_error", code: "ARCHIVIST_TOOL_FAILED" },
+		{ started: true, ended: true, outcome: "runtime_error", status: "grounded" },
 		{ started: true, ended: true, outcome: "invalid_result", code: "ARCHIVIST_TOOL_FAILED" },
+		{ started: true, ended: true, outcome: "invalid_result", status: "grounded" },
 		{ started: false, ended: true, outcome: "validated_final", status: "grounded", statusMatched: true },
+		{ started: true, ended: true, outcome: "validated_final" },
 	]) {
 		const invalid = await checkpoint(output);
 		(invalid.resultRows as { attempt: { trace: { submission: Record<string, unknown> } } }[])[0]!.attempt.trace.submission = submission;
