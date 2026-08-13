@@ -609,7 +609,7 @@ it("queues exactly the narrow reminder through Pi continuation", async () => {
 	if (messageEnd === undefined) throw new Error("Expected publication-guard message handler.");
 
 	recordSearch(turn);
-	await messageEnd({ type: "message_end", message: assistant([{ type: "text", text: "Ordinary prose." }]) } as never, undefined as never);
+	await messageEnd({ type: "message_end", message: assistant([{ type: "text", text: "Ordinary prose." }]) } as never, { hasPendingMessages: () => false } as never);
 	expect(sent).toEqual([[
 		{
 			customType: "archivist-publication-reminder",
@@ -619,7 +619,7 @@ it("queues exactly the narrow reminder through Pi continuation", async () => {
 		{ deliverAs: "steer" },
 	]]);
 
-	await messageEnd({ type: "message_end", message: assistant([{ type: "text", text: "Reminder ignored." }]) } as never, undefined as never);
+	await messageEnd({ type: "message_end", message: assistant([{ type: "text", text: "Reminder ignored." }]) } as never, { hasPendingMessages: () => false } as never);
 	expect(sent).toHaveLength(1);
 });
 

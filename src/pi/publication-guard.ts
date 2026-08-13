@@ -166,9 +166,15 @@ export function createPublicationGuard(turn: PublicationTurn): InlineExtension {
 			pi.on("message_start", (event) => {
 				if (event.message.role === "user") turn.reset();
 			});
-			pi.on("message_end", async (event) => {
+			pi.on("message_end", async (event, context) => {
 				const message = finalizePublicationMessage(turn, event.message);
 				if (event.message.role === "assistant" && turn.awaitingReminder() && !turn.isComplete()) {
+					if (context.hasPendingMessages()) {
+						turn.complete();
+						return {
+							message: replaceContentForPublication(message as FinalizedAssistantMessage, [{ type: "text", text: SAFE_FAILURE }]),
+						};
+					}
 					await pi.sendMessage({
 						customType: "archivist-publication-reminder",
 						content: PUBLICATION_REMINDER,

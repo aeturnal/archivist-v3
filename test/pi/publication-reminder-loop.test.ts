@@ -1,24 +1,53 @@
+import { writeFile } from "node:fs/promises";
 import { expect, it } from "vitest";
-import { Agent } from "../../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/index.js";
 import {
 	createFauxCore,
 	fauxAssistantMessage,
 	fauxToolCall,
 } from "../../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/providers/faux.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
-import { finalizePublicationMessage } from "../../src/pi/publication-guard.js";
-import { PublicationTurn } from "../../src/pi/publication-turn.js";
-import { SearchTurnGate } from "../../src/pi/search-turn-gate.js";
-import { createArchivistTools } from "../../src/pi/tools.js";
+import {
+	createArchivistRuntime,
+	type ArchivistRuntime,
+	type RuntimeSelection,
+} from "../../src/pi/runtime.js";
 import { makeOfflineContainer } from "../helpers.js";
 
-const REMINDER = "call `submit_grounded_answer` now; use `no_evidence` if corpus evidence is insufficient or `retrieval_error` if retrieval failed.";
+const selection = {
+	provider: "openai",
+	modelId: "gpt-5",
+	thinking: "off",
+} satisfies RuntimeSelection;
 
-it("runs the Pi agent loop from search through one reminder to trusted no-evidence rendering", async () => {
+async function scriptedRuntime(responses: Parameters<ReturnType<typeof createFauxCore>["setResponses"]>[0]): Promise<{
+	readonly runtime: ArchivistRuntime;
+	readonly faux: ReturnType<typeof createFauxCore>;
+}> {
 	const app = await makeOfflineContainer({ embeddings: new DeterministicFakeEmbeddingProvider() });
-	const turn = new PublicationTurn();
+	await writeFile(app.layout.piAuth, JSON.stringify({ openai: { type: "api_key", key: "sk-offline-test" } }), { mode: 0o600 });
+	const runtime = await createArchivistRuntime(app, app.layout.home, selection, { inMemory: true });
 	const faux = createFauxCore({ provider: "test" });
-	faux.setResponses([
+	faux.setResponses(responses);
+	runtime.session.agent.streamFunction = faux.streamSimple;
+	return { runtime, faux };
+}
+
+function assistantTexts(runtime: ArchivistRuntime): string[] {
+	return runtime.session.messages
+		.filter((message) => message.role === "assistant")
+		.flatMap((message) => message.content)
+		.filter((block): block is { type: "text"; text: string } => block.type === "text")
+		.map((block) => block.text);
+}
+
+function reminderCount(runtime: ArchivistRuntime): number {
+	return runtime.session.messages.filter(
+		(message) => message.role === "custom" && message.customType === "archivist-publication-reminder",
+	).length;
+}
+
+it("uses the production Pi continuation for search, reminder, submission, and trusted rendering", async () => {
+	const { runtime, faux } = await scriptedRuntime([
 		fauxAssistantMessage(fauxToolCall("search_corpus", { question: "What evidence exists?" })),
 		fauxAssistantMessage("Ordinary untrusted prose."),
 		fauxAssistantMessage(fauxToolCall("submit_grounded_answer", {
@@ -28,29 +57,72 @@ it("runs the Pi agent loop from search through one reminder to trusted no-eviden
 		})),
 		fauxAssistantMessage("Untrusted post-submission prose."),
 	]);
-	const agent = new Agent({
-		initialState: {
-			model: faux.getModel(),
-			systemPrompt: "",
-			thinkingLevel: "off",
-			tools: [...createArchivistTools(app, new SearchTurnGate(), turn)],
+	try {
+		await runtime.session.prompt("Question");
+		expect(assistantTexts(runtime)).toEqual(["No evidence was found in the corpus."]);
+		expect(reminderCount(runtime)).toBe(1);
+		expect(faux.getPendingResponseCount()).toBe(0);
+	} finally {
+		await runtime.dispose();
+	}
+});
+
+it("safe-fails when the production reminder is ignored", async () => {
+	const { runtime } = await scriptedRuntime([
+		fauxAssistantMessage(fauxToolCall("search_corpus", { question: "What evidence exists?" })),
+		fauxAssistantMessage("Ordinary untrusted prose."),
+		fauxAssistantMessage("Reminder ignored."),
+	]);
+	try {
+		await runtime.session.prompt("Question");
+		expect(assistantTexts(runtime)).toEqual(["Archivist could not publish a validated answer."]);
+		expect(reminderCount(runtime)).toBe(1);
+	} finally {
+		await runtime.dispose();
+	}
+});
+
+it("keeps one correctable submission correction after the production reminder", async () => {
+	const { runtime } = await scriptedRuntime([
+		fauxAssistantMessage(fauxToolCall("search_corpus", { question: "What evidence exists?" })),
+		fauxAssistantMessage("Ordinary untrusted prose."),
+		fauxAssistantMessage(fauxToolCall("submit_grounded_answer", { status: "no_evidence" })),
+		fauxAssistantMessage(fauxToolCall("submit_grounded_answer", {
+			status: "no_evidence",
+			sections: [],
+			limitations: [],
+		})),
+		fauxAssistantMessage("Untrusted post-submission prose."),
+	]);
+	try {
+		await runtime.session.prompt("Question");
+		expect(assistantTexts(runtime)).toEqual(["No evidence was found in the corpus."]);
+		expect(reminderCount(runtime)).toBe(1);
+	} finally {
+		await runtime.dispose();
+	}
+});
+
+it("safe-fails instead of injecting a reminder across a prequeued user steer", async () => {
+	let runtime: ArchivistRuntime | undefined;
+	const { runtime: created, faux } = await scriptedRuntime([
+		fauxAssistantMessage(fauxToolCall("search_corpus", { question: "What evidence exists?" })),
+		async () => {
+			await runtime?.session.steer("Next request.");
+			return fauxAssistantMessage("Ordinary untrusted prose.");
 		},
-		streamFn: faux.streamSimple,
-	});
-	const finalized: string[] = [];
-	agent.subscribe(async (event) => {
-		if (event.type !== "message_end" || event.message.role !== "assistant") return;
-		const result = finalizePublicationMessage(turn, event.message);
-		Object.assign(event.message, result);
-		const text = event.message.content.find((block) => block.type === "text");
-		if (text?.type === "text") finalized.push(text.text);
-		if (turn.awaitingReminder()) {
-			agent.steer({ role: "user", content: [{ type: "text", text: REMINDER }], timestamp: 0 });
-		}
-	});
-
-	await agent.prompt("Question");
-
-	expect(finalized).toEqual(["No evidence was found in the corpus."]);
-	expect(faux.getPendingResponseCount()).toBe(0);
+		fauxAssistantMessage("Unrelated next response."),
+	]);
+	runtime = created;
+	try {
+		await runtime.session.prompt("Question");
+		expect(assistantTexts(runtime)).toEqual([
+			"Archivist could not publish a validated answer.",
+			"Unrelated next response.",
+		]);
+		expect(reminderCount(runtime)).toBe(0);
+		expect(faux.getPendingResponseCount()).toBe(0);
+	} finally {
+		await runtime.dispose();
+	}
 });

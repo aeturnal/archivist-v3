@@ -333,7 +333,7 @@ it("isolates Pi managers and resources while using the launch directory and Arch
 				...agentEndEvent().messages[0],
 				content: [{ type: "text", text: "Unvalidated answer." }],
 			},
-		});
+		}, { hasPendingMessages: () => false } as never);
 		expect(guarded).toMatchObject({
 			message: { content: [] },
 		});
