@@ -87,12 +87,41 @@ it("reduces only allowlisted public Archivist search and publication data", () =
 		attempts: [{ queryRunId: "run-1", evidenceId: "ev-1" }],
 		successes: [{ queryRunId: "run-1", evidenceId: "ev-1", documentId: "doc-a", mnemonic: "blue-sky-arch-0001" }],
 	});
+	expect(trace.submission).toEqual({ started: true, ended: true, outcome: "validated_final", status: "grounded", statusMatched: true });
 	expect(trace.publication).toEqual({
 		status: "grounded",
 		answer: { status: "grounded", sections: [{ heading: "Answer", claims: [{ text: "The evidence supports it.", citations: [{ evidenceId: "ev-1", quote: "raw passage" }] }] }], limitations: [] },
 		rendered: "Answer\nThe evidence supports it. [blue-sky-arch-0001]",
 	});
 	expect(JSON.stringify(trace)).not.toMatch(/another raw passage|hiddenReasoning|providerPayload|chainOfThought|vector|secret|"raw"/u);
+});
+
+it("retains only allowlisted submission diagnostics for all terminal outcomes", () => {
+	const cases = [
+		{ name: "validated final", start: { status: "no_evidence", sections: [], limitations: ["No evidence was found."] }, end: { isError: false, details: { kind: "validated_final", status: "no_evidence", raw: "omit" } }, expected: { started: true, ended: true, outcome: "validated_final", status: "no_evidence", statusMatched: true } },
+		{ name: "public error", start: { status: "no_evidence", sections: [], limitations: ["No evidence was found."] }, end: { isError: false, details: { kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID", providerPayload: "omit" } }, expected: { started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" } },
+		{ name: "cancelled", start: { status: "no_evidence", sections: [], limitations: ["No evidence was found."] }, end: { isError: false, details: { kind: "error", code: "ARCHIVIST_TOOL_CANCELLED" } }, expected: { started: true, ended: true, outcome: "cancelled", code: "ARCHIVIST_TOOL_CANCELLED" } },
+		{ name: "runtime error", start: { status: "no_evidence", sections: [], limitations: ["No evidence was found."] }, end: { isError: true, details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED", raw: "omit" } }, expected: { started: true, ended: true, outcome: "runtime_error" } },
+		{ name: "status mismatch", start: { status: "no_evidence", sections: [], limitations: ["No evidence was found."] }, end: { isError: false, details: { kind: "validated_final", status: "partial" } }, expected: { started: true, ended: true, outcome: "validated_final", status: "partial", statusMatched: false } },
+		{ name: "unmatched end", end: { isError: false, details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED", raw: "omit" } }, expected: { started: false, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_FAILED" } },
+	] as const;
+	for (const fixture of cases) {
+		const collector = createSciFactE2ETraceCollector();
+		if (fixture.start !== undefined) collector.record(event({ type: "tool_execution_start", toolCallId: fixture.name, toolName: "submit_grounded_answer", args: fixture.name === "public error" ? { ...fixture.start, secret: "omit" } : fixture.start }));
+		collector.record(event({ type: "tool_execution_end", toolCallId: fixture.name, toolName: "submit_grounded_answer", isError: fixture.end.isError, result: { details: fixture.end.details } }));
+		const trace = collector.trace();
+		expect(trace.submission, fixture.name).toEqual(fixture.expected);
+		if (fixture.expected.outcome !== "validated_final") expect(JSON.stringify(trace), fixture.name).not.toMatch(/secret|providerPayload|raw|omit|sections|limitations/u);
+	}
+});
+
+it("records an omitted submission after three searches without assistant text", () => {
+	const collector = createSciFactE2ETraceCollector();
+	for (const number of [1, 2, 3]) {
+		collector.record(event({ type: "tool_execution_start", toolCallId: `search-${number}`, toolName: "search_corpus", args: { question: `query ${number}` } }));
+		collector.record(event({ type: "tool_execution_end", toolCallId: `search-${number}`, toolName: "search_corpus", isError: false, result: { details: { kind: "search", outcome: "success", queryRunId: `run-${number}`, evidence: [] } } }));
+	}
+	expect(collector.trace()).toMatchObject({ searches: [{}, {}, {}], submission: { started: false, ended: false } });
 });
 
 it("keeps search and diagnostics order from starts when completions are reversed", () => {

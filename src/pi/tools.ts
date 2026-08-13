@@ -70,10 +70,12 @@ const PUBLIC_TOOL_CODES = new Set([
 	"ARCHIVIST_CLEANUP_PENDING",
 ]);
 
+export function isPublicToolCode(value: unknown): value is string {
+	return typeof value === "string" && PUBLIC_TOOL_CODES.has(value);
+}
+
 function publicCode(value: unknown): string {
-	return typeof value === "string" && PUBLIC_TOOL_CODES.has(value)
-		? value
-		: "ARCHIVIST_TOOL_FAILED";
+	return isPublicToolCode(value) ? value : "ARCHIVIST_TOOL_FAILED";
 }
 
 function error(code: string, terminate = false) {

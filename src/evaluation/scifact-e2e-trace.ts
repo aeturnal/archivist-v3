@@ -1,4 +1,5 @@
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { isPublicToolCode } from "../pi/tools.js";
 import {
 	type AnswerStatus,
 	type GroundedAnswer,
@@ -25,6 +26,17 @@ export interface SciFactE2EEvidenceReadId {
 	readonly evidenceId: string;
 }
 
+export type SciFactE2ESubmissionDiagnostic =
+	| { readonly started: boolean; readonly ended: false }
+	| {
+		readonly started: boolean;
+		readonly ended: true;
+		readonly outcome: "validated_final" | "error" | "cancelled" | "runtime_error" | "invalid_result";
+		readonly code?: string;
+		readonly status?: AnswerStatus;
+		readonly statusMatched?: boolean;
+	};
+
 export interface SciFactE2ETrace {
 	readonly searches: readonly SciFactE2ESearch[];
 	readonly evidenceReads: {
@@ -34,6 +46,7 @@ export interface SciFactE2ETrace {
 			readonly mnemonic: string;
 		})[];
 	};
+	readonly submission?: SciFactE2ESubmissionDiagnostic;
 	readonly publication?: {
 		readonly answer: GroundedAnswer;
 		readonly rendered?: string;
@@ -104,6 +117,33 @@ function safeResultIds(value: unknown): readonly SciFactE2ESearchResultId[] | un
 	return resultIds;
 }
 
+function submissionDiagnostic(
+	started: boolean,
+	event: Extract<AgentSessionEvent, { readonly type: "tool_execution_end" }>,
+	resultDetails: Record<string, unknown> | undefined,
+	answer: GroundedAnswer | undefined,
+): SciFactE2ESubmissionDiagnostic {
+	if (event.isError) return { started, ended: true, outcome: "runtime_error" };
+	if (resultDetails?.kind === "validated_final" && answerStatus(resultDetails.status)) {
+		return {
+			started,
+			ended: true,
+			outcome: "validated_final",
+			status: resultDetails.status,
+			...(answer === undefined ? {} : { statusMatched: resultDetails.status === answer.status }),
+		};
+	}
+	if (resultDetails?.kind === "error" && isPublicToolCode(resultDetails.code)) {
+		return {
+			started,
+			ended: true,
+			outcome: resultDetails.code === "ARCHIVIST_TOOL_CANCELLED" ? "cancelled" : "error",
+			code: resultDetails.code,
+		};
+	}
+	return { started, ended: true, outcome: "invalid_result" };
+}
+
 function renderedAssistantText(event: AgentSessionEvent): string | undefined {
 	if (event.type !== "message_end" || event.message.role !== "assistant") return undefined;
 	const blocks = event.message.content;
@@ -119,8 +159,10 @@ export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
 	const pendingSearches = new Map<string, PendingSearch>();
 	const pendingEvidenceReads = new Map<string, PendingEvidenceRead>();
 	const pendingAnswers = new Map<string, GroundedAnswer>();
+	const startedAnswers = new Set<string>();
 	let nextSearchOrdinal = 0;
 	let publication: SciFactE2ETrace["publication"];
+	let submission: SciFactE2ESubmissionDiagnostic = { started: false, ended: false };
 
 	function malformed(message: string): void {
 		malformedEvents.push(message);
@@ -149,6 +191,8 @@ export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
 					attempts.push(attempt);
 					pendingEvidenceReads.set(event.toolCallId, attempt);
 				} else if (event.toolName === "submit_grounded_answer") {
+					submission = { started: true, ended: false };
+					startedAnswers.add(event.toolCallId);
 					const answer = safeAnswer(event.args);
 					if (answer === undefined || pendingAnswers.has(event.toolCallId)) malformed("invalid answer start");
 					else pendingAnswers.set(event.toolCallId, answer);
@@ -190,6 +234,8 @@ export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
 				} else if (event.toolName === "submit_grounded_answer") {
 					const answer = pendingAnswers.get(event.toolCallId);
 					pendingAnswers.delete(event.toolCallId);
+					const started = startedAnswers.delete(event.toolCallId);
+					submission = submissionDiagnostic(started, event, resultDetails, answer);
 					if (answer === undefined || event.isError || resultDetails?.kind !== "validated_final" ||
 						!answerStatus(resultDetails.status) || resultDetails.status !== answer.status) {
 						malformed("invalid answer result");
@@ -215,6 +261,7 @@ export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
 				searches: searches.toSorted((left, right) => left.ordinal - right.ordinal)
 					.map(({ ordinal: _ordinal, ...search }) => search),
 				evidenceReads: { attempts, successes },
+				submission,
 				...(publication === undefined ? {} : { publication }),
 				malformedEvents: [...malformedEvents, ...unfinished],
 			});
