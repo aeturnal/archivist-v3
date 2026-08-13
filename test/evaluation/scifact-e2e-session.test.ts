@@ -157,7 +157,7 @@ it("makes absent, malformed, and destructive normal-tool behavior stable invalid
 	const subject = runner([absent, malformed, destructive]);
 
 	await expect(subject.runner.run("missing")).resolves.toMatchObject({ failure: "missing_publication" });
-	await expect(subject.runner.run("malformed")).resolves.toMatchObject({ failure: "invalid_tool_output", trace: { malformedEvents: ["invalid answer start"] } });
+	await expect(subject.runner.run("malformed")).resolves.toMatchObject({ failure: "invalid_tool_output", trace: { submissionAttempts: [{ started: true, ended: false }], malformedEvents: ["invalid answer start", "unfinished answer submission"] } });
 	await expect(subject.runner.run("destructive")).resolves.toMatchObject({ failure: "destructive_tool_attempt" });
 	for (const fixture of [absent, malformed, destructive]) expect(fixture.dispose).toHaveBeenCalledOnce();
 });

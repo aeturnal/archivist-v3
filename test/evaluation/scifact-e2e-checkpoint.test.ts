@@ -28,7 +28,7 @@ const identity: SciFactE2ECheckpointIdentity = {
 const row = (questionId: "2" | "10"): SciFactE2EResultRow => ({
 	questionId, question: `Public question ${questionId}`, kind: "verification", selectionGroup: "random",
 	attempt: {
-		trace: { searches: [], evidenceReads: { attempts: [], successes: [] }, submission: { started: false, ended: false }, malformedEvents: [] },
+		trace: { searches: [], evidenceReads: { attempts: [], successes: [] }, submissionAttempts: [], submission: { started: false, ended: false }, malformedEvents: [] },
 		latencyMs: 12, usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, cost: 0.6 }, failure: "missing_publication",
 	},
 	score: {
@@ -48,9 +48,35 @@ async function checkpoint(directory: string): Promise<Record<string, unknown>> {
 	return JSON.parse(await readFile(join(directory, "checkpoint.json"), "utf8")) as Record<string, unknown>;
 }
 
-it("uses the v5 checkpoint and evaluator schema", () => {
-	expect(SCIFACT_E2E_CHECKPOINT_VERSION).toBe("scifact-e2e-checkpoint-v5");
-	expect(SCIFACT_E2E_EVALUATOR_VERSION).toBe("scifact-e2e-v5");
+it("uses the v6 checkpoint and evaluator schema", () => {
+	expect(SCIFACT_E2E_CHECKPOINT_VERSION).toBe("scifact-e2e-checkpoint-v6");
+	expect(SCIFACT_E2E_EVALUATOR_VERSION).toBe("scifact-e2e-v6");
+});
+
+it("round-trips bounded submission attempts and rejects unsafe attempt histories", async () => {
+	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
+	const attempts = [
+		{ started: true, ended: true, outcome: "error" as const, code: "ARCHIVIST_TOOL_INPUT_INVALID" },
+		{ started: true, ended: true, outcome: "validated_final" as const, status: "no_evidence" as const, statusMatched: true },
+	];
+	const result = { ...row("2"), attempt: { ...row("2").attempt, trace: { ...row("2").attempt.trace, submissionAttempts: attempts, submission: attempts[1]! } } };
+	const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true });
+	await store.saveResult(result);
+	expect((await checkpoint(output)).resultRows).toEqual([result]);
+	for (const mutation of [
+		{ submissionAttempts: [...attempts, { started: false, ended: true, outcome: "invalid_result" }], submission: attempts[1] },
+		{ submissionAttempts: attempts, submission: attempts[0] },
+		{ submissionAttempts: [{ started: false, ended: false }, attempts[1]], submission: attempts[1] },
+		{ submissionAttempts: [{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_CANCELLED" }], submission: { started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_CANCELLED" } },
+		{ submissionAttempts: [{ started: true, ended: true, outcome: "validated_final", status: "grounded", statusMatched: true, code: "ARCHIVIST_TOOL_FAILED" }], submission: { started: true, ended: true, outcome: "validated_final", status: "grounded", statusMatched: true } },
+		{ submissionAttempts: [{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_FAILED", hidden: "reject" }], submission: { started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_FAILED" } },
+	]) {
+		const invalid = await checkpoint(output);
+		(invalid.resultRows as { attempt: { trace: Record<string, unknown> } }[])[0]!.attempt.trace.submissionAttempts = mutation.submissionAttempts;
+		(invalid.resultRows as { attempt: { trace: Record<string, unknown> } }[])[0]!.attempt.trace.submission = mutation.submission;
+		await writeFile(join(output, "checkpoint.json"), JSON.stringify(invalid));
+		await expect(openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: false })).rejects.toThrow();
+	}
 });
 
 it("atomically creates before work, orders numeric question IDs, resumes immutable rows", async () => {
@@ -69,7 +95,7 @@ it("atomically creates before work, orders numeric question IDs, resumes immutab
 
 it("persists an evidence-read attempt with its successful read", async () => {
 	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
-	const result = { ...row("2"), attempt: { ...row("2").attempt, trace: { searches: [], evidenceReads: { attempts: [{ queryRunId: "run-1", evidenceId: "evidence-1" }], successes: [{ queryRunId: "run-1", evidenceId: "evidence-1", documentId: "document-1", mnemonic: "blue-sky-arch-0001" }] }, submission: { started: false, ended: false as const }, malformedEvents: [] } } };
+	const result = { ...row("2"), attempt: { ...row("2").attempt, trace: { searches: [], evidenceReads: { attempts: [{ queryRunId: "run-1", evidenceId: "evidence-1" }], successes: [{ queryRunId: "run-1", evidenceId: "evidence-1", documentId: "document-1", mnemonic: "blue-sky-arch-0001" }] }, submissionAttempts: [], submission: { started: false, ended: false as const }, malformedEvents: [] } } };
 	const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true });
 	await store.saveResult(result);
 	expect((await checkpoint(output)).resultRows).toEqual([result]);
@@ -90,7 +116,8 @@ it("round-trips every collector-producible submission state", async () => {
 	for (const [index, submission] of states.entries()) {
 		const root = await temporaryDirectory(`scifact-e2e-checkpoint-${index}-`); const output = join(root, "output");
 		const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true });
-		const result = { ...row("2"), attempt: { ...row("2").attempt, trace: { ...row("2").attempt.trace, submission: submission as SciFactE2EResultRow["attempt"]["trace"]["submission"] } } };
+		const submissionAttempts = submission.started || submission.ended ? [submission] : [];
+		const result = { ...row("2"), attempt: { ...row("2").attempt, trace: { ...row("2").attempt.trace, submissionAttempts, submission: submission as SciFactE2EResultRow["attempt"]["trace"]["submission"] } } };
 		await store.saveResult(result);
 		expect((await checkpoint(output)).resultRows).toEqual([result]);
 	}
@@ -192,7 +219,7 @@ it("rejects contradictory accepted-answer and failure checkpoint rows", async ()
 	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output"); await mkdir(output);
 	const accepted = { status: "no_evidence", sections: [], limitations: ["No evidence."] };
 	const valid = {
-		...row("2"), attempt: { trace: { searches: [], evidenceReads: { attempts: [], successes: [] }, submission: { started: true, ended: true, outcome: "validated_final", status: "no_evidence", statusMatched: true }, publication: { answer: accepted, rendered: "No evidence.", status: "no_evidence" }, malformedEvents: [] }, answer: accepted, latencyMs: 12, usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, cost: 0.6 } },
+		...row("2"), attempt: { trace: { searches: [], evidenceReads: { attempts: [], successes: [] }, submissionAttempts: [{ started: true, ended: true, outcome: "validated_final", status: "no_evidence", statusMatched: true }], submission: { started: true, ended: true, outcome: "validated_final", status: "no_evidence", statusMatched: true }, publication: { answer: accepted, rendered: "No evidence.", status: "no_evidence" }, malformedEvents: [] }, answer: accepted, latencyMs: 12, usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, cost: 0.6 } },
 	};
 	for (const corrupt of [
 		{ ...valid, attempt: { ...valid.attempt, trace: { ...valid.attempt.trace, publication: { ...valid.attempt.trace.publication, status: "grounded" } } } },

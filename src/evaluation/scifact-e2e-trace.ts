@@ -32,6 +32,8 @@ export type SciFactE2ESubmissionDiagnostic =
 	| { readonly started: boolean; readonly ended: true; readonly outcome: "error" | "cancelled"; readonly code: string }
 	| { readonly started: boolean; readonly ended: true; readonly outcome: "runtime_error" | "invalid_result" };
 
+const maxSubmissionAttempts = 2;
+
 export interface SciFactE2ETrace {
 	readonly searches: readonly SciFactE2ESearch[];
 	readonly evidenceReads: {
@@ -41,6 +43,8 @@ export interface SciFactE2ETrace {
 			readonly mnemonic: string;
 		})[];
 	};
+	readonly submissionAttempts: readonly SciFactE2ESubmissionDiagnostic[];
+	/** Final attempt summary retained for compatibility. */
 	readonly submission: SciFactE2ESubmissionDiagnostic;
 	readonly publication?: {
 		readonly answer: GroundedAnswer;
@@ -154,10 +158,10 @@ export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
 	const pendingSearches = new Map<string, PendingSearch>();
 	const pendingEvidenceReads = new Map<string, PendingEvidenceRead>();
 	const pendingAnswers = new Map<string, GroundedAnswer>();
-	const startedAnswers = new Set<string>();
+	const pendingAnswerAttempts = new Map<string, number>();
+	const submissionAttempts: SciFactE2ESubmissionDiagnostic[] = [];
 	let nextSearchOrdinal = 0;
 	let publication: SciFactE2ETrace["publication"];
-	let submission: SciFactE2ESubmissionDiagnostic = { started: false, ended: false };
 
 	function malformed(message: string): void {
 		malformedEvents.push(message);
@@ -186,10 +190,14 @@ export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
 					attempts.push(attempt);
 					pendingEvidenceReads.set(event.toolCallId, attempt);
 				} else if (event.toolName === "submit_grounded_answer") {
-					submission = { started: true, ended: false };
-					startedAnswers.add(event.toolCallId);
+					if (pendingAnswerAttempts.has(event.toolCallId) || submissionAttempts.length === maxSubmissionAttempts) {
+						malformed("excess answer submission");
+						return;
+					}
+					const index = submissionAttempts.push({ started: true, ended: false }) - 1;
+					pendingAnswerAttempts.set(event.toolCallId, index);
 					const answer = safeAnswer(event.args);
-					if (answer === undefined || pendingAnswers.has(event.toolCallId)) malformed("invalid answer start");
+					if (answer === undefined) malformed("invalid answer start");
 					else pendingAnswers.set(event.toolCallId, answer);
 				}
 				return;
@@ -229,8 +237,16 @@ export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
 				} else if (event.toolName === "submit_grounded_answer") {
 					const answer = pendingAnswers.get(event.toolCallId);
 					pendingAnswers.delete(event.toolCallId);
-					const started = startedAnswers.delete(event.toolCallId);
-					submission = submissionDiagnostic(started, event, resultDetails, answer);
+					const index = pendingAnswerAttempts.get(event.toolCallId);
+					pendingAnswerAttempts.delete(event.toolCallId);
+					const diagnostic = submissionDiagnostic(index !== undefined, event, resultDetails, answer);
+					if (index === undefined) {
+						if (submissionAttempts.length === maxSubmissionAttempts) {
+							malformed("excess answer submission");
+							return;
+						}
+						submissionAttempts.push(diagnostic);
+					} else submissionAttempts[index] = diagnostic;
 					if (answer === undefined || event.isError || resultDetails?.kind !== "validated_final" ||
 						!answerStatus(resultDetails.status) || resultDetails.status !== answer.status) {
 						malformed("invalid answer result");
@@ -250,13 +266,14 @@ export function createSciFactE2ETraceCollector(): SciFactE2ETraceCollector {
 			const unfinished = [
 				...[...pendingSearches.keys()].map(() => "unfinished search"),
 				...[...pendingEvidenceReads.keys()].map(() => "unfinished evidence read"),
-				...[...pendingAnswers.keys()].map(() => "unfinished answer submission"),
+				...[...pendingAnswerAttempts.keys()].map(() => "unfinished answer submission"),
 			];
 			return structuredClone({
 				searches: searches.toSorted((left, right) => left.ordinal - right.ordinal)
 					.map(({ ordinal: _ordinal, ...search }) => search),
 				evidenceReads: { attempts, successes },
-				submission,
+				submissionAttempts,
+				submission: submissionAttempts.at(-1) ?? { started: false, ended: false },
 				...(publication === undefined ? {} : { publication }),
 				malformedEvents: [...malformedEvents, ...unfinished],
 			});

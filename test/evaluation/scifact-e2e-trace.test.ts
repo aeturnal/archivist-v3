@@ -87,6 +87,7 @@ it("reduces only allowlisted public Archivist search and publication data", () =
 		attempts: [{ queryRunId: "run-1", evidenceId: "ev-1" }],
 		successes: [{ queryRunId: "run-1", evidenceId: "ev-1", documentId: "doc-a", mnemonic: "blue-sky-arch-0001" }],
 	});
+	expect(trace.submissionAttempts).toEqual([{ started: true, ended: true, outcome: "validated_final", status: "grounded", statusMatched: true }]);
 	expect(trace.submission).toEqual({ started: true, ended: true, outcome: "validated_final", status: "grounded", statusMatched: true });
 	expect(trace.publication).toEqual({
 		status: "grounded",
@@ -116,13 +117,61 @@ it("retains only allowlisted submission diagnostics for all terminal outcomes", 
 	}
 });
 
+it("records two bounded submission attempts without leaking calls or results", () => {
+	const valid = { status: "no_evidence", sections: [], limitations: ["No evidence was found."] };
+	const cases = [
+		{ name: "two invalid attempts", events: [
+			{ type: "tool_execution_start", toolCallId: "first", toolName: "submit_grounded_answer", args: { secret: "first secret" } },
+			{ type: "tool_execution_end", toolCallId: "first", toolName: "submit_grounded_answer", isError: false, result: { details: { kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID", raw: "first result" } } },
+			{ type: "tool_execution_start", toolCallId: "second", toolName: "submit_grounded_answer", args: { secret: "second secret" } },
+			{ type: "tool_execution_end", toolCallId: "second", toolName: "submit_grounded_answer", isError: false, result: { details: { kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID", raw: "second result" } } },
+		], attempts: [{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" }, { started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" }] },
+		{ name: "invalid then valid", events: [
+			{ type: "tool_execution_start", toolCallId: "first", toolName: "submit_grounded_answer", args: { secret: "first secret" } },
+			{ type: "tool_execution_end", toolCallId: "first", toolName: "submit_grounded_answer", isError: false, result: { details: { kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" } } },
+			{ type: "tool_execution_start", toolCallId: "second", toolName: "submit_grounded_answer", args: valid },
+			{ type: "tool_execution_end", toolCallId: "second", toolName: "submit_grounded_answer", isError: false, result: { details: { kind: "validated_final", status: "no_evidence", raw: "valid result" } } },
+		], attempts: [{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" }, { started: true, ended: true, outcome: "validated_final", status: "no_evidence", statusMatched: true }] },
+		{ name: "reminder then initial invalid then correction valid", events: [
+			{ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Please submit now." }] } },
+			{ type: "tool_execution_start", toolCallId: "first", toolName: "submit_grounded_answer", args: { secret: "first secret" } },
+			{ type: "tool_execution_end", toolCallId: "first", toolName: "submit_grounded_answer", isError: false, result: { details: { kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" } } },
+			{ type: "tool_execution_start", toolCallId: "second", toolName: "submit_grounded_answer", args: valid },
+			{ type: "tool_execution_end", toolCallId: "second", toolName: "submit_grounded_answer", isError: false, result: { details: { kind: "validated_final", status: "no_evidence" } } },
+		], attempts: [{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" }, { started: true, ended: true, outcome: "validated_final", status: "no_evidence", statusMatched: true }] },
+		{ name: "unmatched end", events: [
+			{ type: "tool_execution_end", toolCallId: "missing", toolName: "submit_grounded_answer", isError: false, result: { details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED", raw: "unmatched result" } } },
+		], attempts: [{ started: false, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_FAILED" }] },
+	] as const;
+	for (const fixture of cases) {
+		const collector = createSciFactE2ETraceCollector();
+		for (const item of fixture.events) collector.record(event(item));
+		const trace = collector.trace();
+		expect(trace.submissionAttempts, fixture.name).toEqual(fixture.attempts);
+		expect(trace.submission, fixture.name).toEqual(fixture.attempts.at(-1) ?? { started: false, ended: false });
+		expect(JSON.stringify({ submissionAttempts: trace.submissionAttempts, submission: trace.submission }), fixture.name).not.toMatch(/first secret|second secret|first result|second result|valid result|unmatched result|sections|limitations|raw/u);
+	}
+});
+
+it("caps submission diagnostics at the initial attempt and one correction", () => {
+	const collector = createSciFactE2ETraceCollector();
+	for (const toolCallId of ["first", "second", "third"]) {
+		collector.record(event({ type: "tool_execution_start", toolCallId, toolName: "submit_grounded_answer", args: {} }));
+		collector.record(event({ type: "tool_execution_end", toolCallId, toolName: "submit_grounded_answer", isError: false, result: { details: { kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" } } }));
+	}
+	expect(collector.trace().submissionAttempts).toEqual([
+		{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" },
+		{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" },
+	]);
+});
+
 it("records an omitted submission after three searches without assistant text", () => {
 	const collector = createSciFactE2ETraceCollector();
 	for (const number of [1, 2, 3]) {
 		collector.record(event({ type: "tool_execution_start", toolCallId: `search-${number}`, toolName: "search_corpus", args: { question: `query ${number}` } }));
 		collector.record(event({ type: "tool_execution_end", toolCallId: `search-${number}`, toolName: "search_corpus", isError: false, result: { details: { kind: "search", outcome: "success", queryRunId: `run-${number}`, evidence: [] } } }));
 	}
-	expect(collector.trace()).toMatchObject({ searches: [{}, {}, {}], submission: { started: false, ended: false } });
+	expect(collector.trace()).toMatchObject({ searches: [{}, {}, {}], submissionAttempts: [], submission: { started: false, ended: false } });
 });
 
 it("keeps search and diagnostics order from starts when completions are reversed", () => {

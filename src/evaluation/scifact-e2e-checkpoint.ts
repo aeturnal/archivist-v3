@@ -9,8 +9,8 @@ import type { SciFactE2EScore, SciFactE2EStance } from "./scifact-e2e-score.js";
 import type { SciFactE2ESubmissionDiagnostic, SciFactE2ETrace } from "./scifact-e2e-trace.js";
 import type { SciFactJudgment } from "./scifact-reasoning-source.js";
 
-export const SCIFACT_E2E_CHECKPOINT_VERSION = "scifact-e2e-checkpoint-v5";
-export const SCIFACT_E2E_EVALUATOR_VERSION = "scifact-e2e-v5";
+export const SCIFACT_E2E_CHECKPOINT_VERSION = "scifact-e2e-checkpoint-v6";
+export const SCIFACT_E2E_EVALUATOR_VERSION = "scifact-e2e-v6";
 
 export interface SciFactE2ECheckpointIdentity {
 	readonly manifestSha256: string;
@@ -84,13 +84,14 @@ function answer(value: unknown): GroundedAnswer {
 	if (!parsed.ok) throw new Error("Invalid SciFact E2E checkpoint answer.");
 	return structuredClone(parsed.value);
 }
-function submission(value: unknown): SciFactE2ESubmissionDiagnostic {
+function submission(value: unknown, allowOmitted = false): SciFactE2ESubmissionDiagnostic {
 	const row = value as Record<string, unknown>;
 	if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("Invalid SciFact E2E checkpoint submission.");
 	const started = boolean(row.started, "submission start");
 	const ended = boolean(row.ended, "submission end");
 	if (!ended) {
 		exactObject(row, ["started", "ended"], "submission");
+		if (!started && !allowOmitted) throw new Error("Invalid SciFact E2E checkpoint submission.");
 		return { started, ended };
 	}
 	if (!Object.hasOwn(row, "outcome") || !["validated_final", "error", "cancelled", "runtime_error", "invalid_result"].includes(row.outcome as string)) throw new Error("Invalid SciFact E2E checkpoint submission.");
@@ -119,7 +120,7 @@ function answerStatus(value: unknown): value is NonNullable<SciFactE2ETrace["pub
 	return value === "grounded" || value === "partial" || value === "weak_evidence" || value === "no_evidence" || value === "retrieval_error";
 }
 function trace(value: unknown): SciFactE2ETrace {
-	const row = exactObject(value, ["searches", "evidenceReads", "submission", ...(Object.hasOwn(value as object, "publication") ? ["publication"] : []), "malformedEvents"], "trace");
+	const row = exactObject(value, ["searches", "evidenceReads", "submissionAttempts", "submission", ...(Object.hasOwn(value as object, "publication") ? ["publication"] : []), "malformedEvents"], "trace");
 	if (!Array.isArray(row.searches) || !Array.isArray(row.malformedEvents)) throw new Error("Invalid SciFact E2E checkpoint trace.");
 	const searches = row.searches.map((value) => { const search = exactObject(value, ["query", "queryRunId", "resultIds", "latencyMs", "outcome"], "search"); if (!Array.isArray(search.resultIds) || (search.outcome !== "success" && search.outcome !== "retrieval_error")) throw new Error("Invalid SciFact E2E checkpoint search."); return { query: string(search.query, "search query"), queryRunId: string(search.queryRunId, "query run ID"), resultIds: search.resultIds.map((value) => { const result = exactObject(value, ["documentId", "chunkId", "evidenceId", "mnemonic"], "search result"); return { documentId: string(result.documentId, "document ID"), chunkId: string(result.chunkId, "chunk ID"), evidenceId: string(result.evidenceId, "evidence ID"), mnemonic: string(result.mnemonic, "mnemonic") }; }), latencyMs: nonnegative(search.latencyMs, "search latency"), outcome: search.outcome as "success" | "retrieval_error" }; });
 	const reads = exactObject(row.evidenceReads, ["attempts", "successes"], "evidence reads");
@@ -127,13 +128,18 @@ function trace(value: unknown): SciFactE2ETrace {
 	const read = (value: unknown) => { const read = exactObject(value, ["queryRunId", "evidenceId"], "evidence read"); return { queryRunId: string(read.queryRunId, "query run ID"), evidenceId: string(read.evidenceId, "evidence ID") }; };
 	const successes = reads.successes.map((value) => { const success = exactObject(value, ["queryRunId", "evidenceId", "documentId", "mnemonic"], "evidence read success"); return { queryRunId: string(success.queryRunId, "query run ID"), evidenceId: string(success.evidenceId, "evidence ID"), documentId: string(success.documentId, "document ID"), mnemonic: string(success.mnemonic, "mnemonic") }; });
 	const malformedEvents = row.malformedEvents.map((value) => string(value, "malformed event"));
-	const parsedSubmission = submission(row.submission);
-	if (!Object.hasOwn(row, "publication")) return { searches, evidenceReads: { attempts: reads.attempts.map(read), successes }, submission: parsedSubmission, malformedEvents };
+	if (!Array.isArray(row.submissionAttempts) || row.submissionAttempts.length > 2) throw new Error("Invalid SciFact E2E checkpoint submission attempts.");
+	const submissionAttempts = row.submissionAttempts.map((value) => submission(value));
+	if (submissionAttempts.some((attempt, index) => !attempt.ended && index !== submissionAttempts.length - 1)) throw new Error("Invalid SciFact E2E checkpoint submission attempt order.");
+	const parsedSubmission = submission(row.submission, true);
+	const expectedSubmission = submissionAttempts.at(-1) ?? { started: false, ended: false };
+	if (!isDeepStrictEqual(parsedSubmission, expectedSubmission)) throw new Error("Invalid SciFact E2E checkpoint final submission.");
+	if (!Object.hasOwn(row, "publication")) return { searches, evidenceReads: { attempts: reads.attempts.map(read), successes }, submissionAttempts, submission: parsedSubmission, malformedEvents };
 	const publication = exactObject(row.publication, ["answer", ...(Object.hasOwn(row.publication as object, "rendered") ? ["rendered"] : []), "status"], "publication");
 	if (!["grounded", "partial", "weak_evidence", "no_evidence", "retrieval_error"].includes(string(publication.status, "publication status"))) throw new Error("Invalid SciFact E2E checkpoint publication.");
 	const parsedAnswer = answer(publication.answer);
 	if (publication.status !== parsedAnswer.status) throw new Error("Invalid SciFact E2E checkpoint publication status.");
-	return { searches, evidenceReads: { attempts: reads.attempts.map(read), successes }, submission: parsedSubmission, publication: { answer: parsedAnswer, ...(publication.rendered === undefined ? {} : { rendered: string(publication.rendered, "rendered answer") }), status: publication.status as NonNullable<SciFactE2ETrace["publication"]>["status"] }, malformedEvents };
+	return { searches, evidenceReads: { attempts: reads.attempts.map(read), successes }, submissionAttempts, submission: parsedSubmission, publication: { answer: parsedAnswer, ...(publication.rendered === undefined ? {} : { rendered: string(publication.rendered, "rendered answer") }), status: publication.status as NonNullable<SciFactE2ETrace["publication"]>["status"] }, malformedEvents };
 }
 function attempt(value: unknown): SciFactE2EAttempt {
 	const row = value as Record<string, unknown>;
