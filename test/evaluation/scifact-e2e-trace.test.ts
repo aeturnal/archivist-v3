@@ -104,6 +104,7 @@ it("retains only allowlisted submission diagnostics for all terminal outcomes", 
 		{ name: "runtime error", start: { status: "no_evidence", sections: [], limitations: ["No evidence was found."] }, end: { isError: true, details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED", raw: "omit" } }, expected: { started: true, ended: true, outcome: "runtime_error" } },
 		{ name: "status mismatch", start: { status: "no_evidence", sections: [], limitations: ["No evidence was found."] }, end: { isError: false, details: { kind: "validated_final", status: "partial" } }, expected: { started: true, ended: true, outcome: "validated_final", status: "partial", statusMatched: false } },
 		{ name: "unmatched end", end: { isError: false, details: { kind: "error", code: "ARCHIVIST_TOOL_FAILED", raw: "omit" } }, expected: { started: false, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_FAILED" } },
+		{ name: "unknown details", end: { isError: false, details: { kind: "unknown", code: "ARCHIVIST_TOOL_FAILED", providerPayload: "omit" } }, expected: { started: false, ended: true, outcome: "invalid_result" } },
 	] as const;
 	for (const fixture of cases) {
 		const collector = createSciFactE2ETraceCollector();

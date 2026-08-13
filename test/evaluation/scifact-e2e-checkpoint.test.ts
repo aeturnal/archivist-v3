@@ -75,15 +75,44 @@ it("persists an evidence-read attempt with its successful read", async () => {
 	expect((await checkpoint(output)).resultRows).toEqual([result]);
 });
 
-it("round-trips submission diagnostics and rejects unknown submission keys", async () => {
+it("round-trips every collector-producible submission state", async () => {
+	const states = [
+		{ started: false, ended: false }, { started: true, ended: false },
+		{ started: false, ended: true, outcome: "validated_final", status: "grounded" },
+		{ started: true, ended: true, outcome: "validated_final", status: "grounded", statusMatched: true },
+		{ started: true, ended: true, outcome: "validated_final", status: "partial", statusMatched: false },
+		{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_FAILED" },
+		{ started: true, ended: true, outcome: "cancelled", code: "ARCHIVIST_TOOL_CANCELLED" },
+		{ started: true, ended: true, outcome: "runtime_error" }, { started: false, ended: true, outcome: "invalid_result" },
+	] as const;
+	for (const [index, submission] of states.entries()) {
+		const root = await temporaryDirectory(`scifact-e2e-checkpoint-${index}-`); const output = join(root, "output");
+		const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true });
+		const result = { ...row("2"), attempt: { ...row("2").attempt, trace: { ...row("2").attempt.trace, submission } } };
+		await store.saveResult(result);
+		expect((await checkpoint(output)).resultRows).toEqual([result]);
+	}
+});
+
+it("rejects unknown and contradictory submission diagnostics", async () => {
 	const root = await temporaryDirectory("scifact-e2e-checkpoint-"); const output = join(root, "output");
 	const store = await openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: true });
 	await store.saveResult(row("2"));
-	expect((await checkpoint(output)).resultRows).toEqual([row("2")]);
-	const invalid = await checkpoint(output);
-	((invalid.resultRows as { attempt: { trace: { submission: Record<string, unknown> } } }[])[0]!.attempt.trace.submission).extra = true;
-	await writeFile(join(output, "checkpoint.json"), JSON.stringify(invalid));
-	await expect(openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: false })).rejects.toThrow();
+	for (const submission of [
+		{ started: false, ended: false, extra: true },
+		{ started: true, ended: true, outcome: "validated_final", status: "grounded", code: "ARCHIVIST_TOOL_FAILED" },
+		{ started: true, ended: true, outcome: "error" },
+		{ started: true, ended: true, outcome: "error", code: "ARCHIVIST_TOOL_CANCELLED" },
+		{ started: true, ended: true, outcome: "cancelled", code: "ARCHIVIST_TOOL_FAILED" },
+		{ started: true, ended: true, outcome: "runtime_error", code: "ARCHIVIST_TOOL_FAILED" },
+		{ started: true, ended: true, outcome: "invalid_result", code: "ARCHIVIST_TOOL_FAILED" },
+		{ started: false, ended: true, outcome: "validated_final", status: "grounded", statusMatched: true },
+	]) {
+		const invalid = await checkpoint(output);
+		(invalid.resultRows as { attempt: { trace: { submission: Record<string, unknown> } } }[])[0]!.attempt.trace.submission = submission;
+		await writeFile(join(output, "checkpoint.json"), JSON.stringify(invalid));
+		await expect(openSciFactE2ECheckpoint({ outputDirectory: output, identity, create: false })).rejects.toThrow();
+	}
 });
 
 it("recovers owned temporary files only on confirmed resume", async () => {

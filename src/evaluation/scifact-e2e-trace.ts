@@ -28,14 +28,9 @@ export interface SciFactE2EEvidenceReadId {
 
 export type SciFactE2ESubmissionDiagnostic =
 	| { readonly started: boolean; readonly ended: false }
-	| {
-		readonly started: boolean;
-		readonly ended: true;
-		readonly outcome: "validated_final" | "error" | "cancelled" | "runtime_error" | "invalid_result";
-		readonly code?: string;
-		readonly status?: AnswerStatus;
-		readonly statusMatched?: boolean;
-	};
+	| { readonly started: boolean; readonly ended: true; readonly outcome: "validated_final"; readonly status: AnswerStatus; readonly statusMatched?: boolean }
+	| { readonly started: boolean; readonly ended: true; readonly outcome: "error" | "cancelled"; readonly code: string }
+	| { readonly started: boolean; readonly ended: true; readonly outcome: "runtime_error" | "invalid_result" };
 
 export interface SciFactE2ETrace {
 	readonly searches: readonly SciFactE2ESearch[];
@@ -46,7 +41,7 @@ export interface SciFactE2ETrace {
 			readonly mnemonic: string;
 		})[];
 	};
-	readonly submission?: SciFactE2ESubmissionDiagnostic;
+	readonly submission: SciFactE2ESubmissionDiagnostic;
 	readonly publication?: {
 		readonly answer: GroundedAnswer;
 		readonly rendered?: string;

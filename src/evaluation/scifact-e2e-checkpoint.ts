@@ -94,15 +94,25 @@ function submission(value: unknown): SciFactE2ESubmissionDiagnostic {
 		return { started, ended };
 	}
 	if (!Object.hasOwn(row, "outcome") || !["validated_final", "error", "cancelled", "runtime_error", "invalid_result"].includes(row.outcome as string)) throw new Error("Invalid SciFact E2E checkpoint submission.");
-	const optional = (key: "code" | "status" | "statusMatched") => Object.hasOwn(row, key);
-	const keys = ["started", "ended", "outcome", ...(optional("code") ? ["code"] : []), ...(optional("status") ? ["status"] : []), ...(optional("statusMatched") ? ["statusMatched"] : [])];
-	exactObject(row, keys, "submission");
 	if (row.outcome === "validated_final") {
-		if (!answerStatus(row.status) || optional("code") || (optional("statusMatched") && !started)) throw new Error("Invalid SciFact E2E checkpoint submission.");
-		return { started, ended: true, outcome: "validated_final", status: row.status, ...(optional("statusMatched") ? { statusMatched: boolean(row.statusMatched, "submission status match") } : {}) };
+		const statusMatched = Object.hasOwn(row, "statusMatched");
+		exactObject(row, ["started", "ended", "outcome", "status", ...(statusMatched ? ["statusMatched"] : [])], "submission");
+		if (!answerStatus(row.status) || (statusMatched && !started)) throw new Error("Invalid SciFact E2E checkpoint submission.");
+		return { started, ended: true, outcome: "validated_final", status: row.status, ...(statusMatched ? { statusMatched: boolean(row.statusMatched, "submission status match") } : {}) };
 	}
-	if (optional("status") || optional("statusMatched") || (optional("code") && (!string(row.code, "submission code") || !isPublicToolCode(row.code)))) throw new Error("Invalid SciFact E2E checkpoint submission.");
-	return { started, ended: true, outcome: row.outcome as Exclude<SciFactE2ESubmissionDiagnostic, { readonly ended: false }> ["outcome"], ...(optional("code") ? { code: row.code as string } : {}) };
+	if (row.outcome === "error") {
+		exactObject(row, ["started", "ended", "outcome", "code"], "submission");
+		const code = string(row.code, "submission code");
+		if (!isPublicToolCode(code) || code === "ARCHIVIST_TOOL_CANCELLED") throw new Error("Invalid SciFact E2E checkpoint submission.");
+		return { started, ended: true, outcome: "error", code };
+	}
+	if (row.outcome === "cancelled") {
+		exactObject(row, ["started", "ended", "outcome", "code"], "submission");
+		if (row.code !== "ARCHIVIST_TOOL_CANCELLED") throw new Error("Invalid SciFact E2E checkpoint submission.");
+		return { started, ended: true, outcome: "cancelled", code: row.code };
+	}
+	exactObject(row, ["started", "ended", "outcome"], "submission");
+	return { started, ended: true, outcome: row.outcome as "runtime_error" | "invalid_result" };
 }
 
 function answerStatus(value: unknown): value is NonNullable<SciFactE2ETrace["publication"]>["status"] {
