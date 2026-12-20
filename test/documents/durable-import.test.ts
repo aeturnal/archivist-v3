@@ -7,6 +7,7 @@ import { CleanupService } from "../../src/documents/cleanup-service.js";
 import type { DocumentChunker } from "../../src/documents/docling-worker-client.js";
 import { nonVectorChunkPayloadDigest } from "../../src/storage/chunk-payload.js";
 import type {
+	CorpusRegistry,
 	DocumentId,
 	DocumentMnemonic,
 	VersionId,
@@ -28,6 +29,19 @@ function failOnce<Target extends object>(target: Target, method: PropertyKey): T
 				}
 				return Reflect.apply(value, source, arguments_);
 			};
+		},
+	});
+}
+
+function hideFirstActiveHashLookup<Target extends CorpusRegistry>(target: Target): Target {
+	let first = true;
+	return new Proxy(target, {
+		get(source, property, receiver) {
+			if (property === "findActiveByContentHash") return (...args: Parameters<Target["findActiveByContentHash"]>) => {
+				if (first) { first = false; return Promise.resolve(undefined); }
+				return source.findActiveByContentHash(...args);
+			};
+			return Reflect.get(source, property, receiver);
 		},
 	});
 }
@@ -234,8 +248,9 @@ it("durably retries staged-source deletion before failing an active duplicate im
 			};
 		},
 	});
-	const cleanup = new CleanupService({ registry: app.registry, index: app.index, sources });
-	const report = await app.makeImportService({ sources, cleanup }).import({
+	const registry = hideFirstActiveHashLookup(app.registry);
+	const cleanup = new CleanupService({ registry, index: app.index, sources });
+	const report = await app.makeImportService({ registry, sources, cleanup }).import({
 		paths: [duplicate],
 		confirmReplacement: false,
 	});
@@ -278,6 +293,22 @@ it("durably retries staged-source deletion before failing an active duplicate im
 	await expectOldEvidenceToRemain(app, active, contents);
 });
 
+it("fails a known duplicate with a missing managed source without staging", async () => {
+	const app = await makeLayer2Container();
+	const first = await writeFixture(app.layout.home, "first.md", "missing source evidence");
+	const alias = await writeFixture(app.layout.home, "alias.md", "missing source evidence");
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	const [active] = await app.registry.listActive();
+	if (active === undefined) throw new Error("Expected an active document.");
+	const dir = join(app.layout.sourcesDir, active.documentId);
+	const [name] = await readdir(dir);
+	if (name === undefined) throw new Error("Expected managed source.");
+	await unlink(join(dir, name));
+	expect((await app.imports.import({ paths: [alias], confirmReplacement: false })).items[0]).toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_IMPORT_FAILED" } });
+	expect(await app.registry.listPendingCleanup(25)).toEqual([]);
+	expect(await app.registry.listActiveVersionIds()).toEqual([active.activeVersionId]);
+});
+
 it("fails a cross-name duplicate when the winning managed source is corrupted and retains cleanup ownership", async () => {
 	const app = await makeLayer2Container();
 	const contents = "# Shared\ncorrupted winning source";
@@ -292,7 +323,8 @@ it("fails a cross-name duplicate when the winning managed source is corrupted an
 	const corrupted = "corrupted winning managed source";
 	await writeFile(join(documentDir, winningSourceName), corrupted);
 
-	const report = await app.imports.import({
+	const registry = hideFirstActiveHashLookup(app.registry);
+	const report = await app.makeImportService({ registry }).import({
 		paths: [duplicate],
 		confirmReplacement: false,
 	});
@@ -392,8 +424,9 @@ it.each(["missing", "corrupt"] as const)(
 					},
 				})
 			: app.index;
-		const cleanup = new CleanupService({ registry: app.registry, index, sources: app.sources });
-		const report = await app.makeImportService({ index, cleanup }).import({
+		const registry = hideFirstActiveHashLookup(app.registry);
+		const cleanup = new CleanupService({ registry, index, sources: app.sources });
+		const report = await app.makeImportService({ registry, index, cleanup }).import({
 			paths: [duplicate],
 			confirmReplacement: false,
 		});
@@ -454,7 +487,7 @@ it("fails closed with the stable public error when duplicate cleanup scheduling 
 	const first = await writeFixture(app.layout.home, "one/first.md", contents);
 	const duplicate = await writeFixture(app.layout.home, "two/duplicate.md", contents);
 	await app.imports.import({ paths: [first], confirmReplacement: false });
-	const registry = failOnce(app.registry, "scheduleStagedSourceCleanup");
+	const registry = hideFirstActiveHashLookup(failOnce(app.registry, "scheduleStagedSourceCleanup"));
 	const cleanup = new CleanupService({ registry, index: app.index, sources: app.sources });
 
 	expect(await app.makeImportService({ registry, cleanup }).import({

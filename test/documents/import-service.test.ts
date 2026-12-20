@@ -618,6 +618,120 @@ it("returns the registered mnemonic when different names contain identical conte
 	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
 });
 
+it("skips a known different-name duplicate without staging or changing metadata", async () => {
+	const app = await makeOfflineImportService();
+	const first = await writeFixture(app.layout.home, "one/first.md", "shared bytes");
+	const alias = await writeFixture(app.layout.home, "two/alias.md", "shared bytes");
+	await app.imports.import({ paths: [first], confirmReplacement: false, batchLabel: "original" });
+	const before = await app.registry.listManagedActiveVersions();
+	let stages = 0;
+	const sources = new Proxy(app.sources, {
+		get(target, property, receiver) {
+			const value = Reflect.get(target, property, receiver);
+			if (property !== "stageFromOriginal") return value;
+			return (...args: Parameters<typeof target.stageFromOriginal>) => { stages++; return target.stageFromOriginal(...args); };
+		},
+	});
+	const imports = new ImportService({ ...app, sources, fingerprint: app.layout.fingerprint });
+	const report = await imports.import({ paths: [alias], confirmReplacement: false, batchLabel: "other" });
+	expect(report.items[0]).toMatchObject({ outcome: "skipped", mnemonic: before[0]?.mnemonic });
+	expect(stages).toBe(0);
+	expect(await app.registry.listManagedActiveVersions()).toEqual(before);
+	expect(await app.registry.listPendingCleanup(10)).toEqual([]);
+});
+
+it.each(["first.md", "alias.md"])("fails instead of skipping %s when the active pointer changes during verification", async (name) => {
+	const app = await makeOfflineImportService();
+	const first = await writeFixture(app.layout.home, "one/first.md", "shared bytes");
+	const alias = await writeFixture(app.layout.home, `two/${name}`, "shared bytes");
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	let verified = false;
+	const index = new Proxy(app.index, {
+		get(target, property, receiver) {
+			const value = Reflect.get(target, property, receiver);
+			if (property !== "verify") return value;
+			return async (...args: Parameters<typeof target.verify>) => {
+				const result = await target.verify(...args);
+				verified = true;
+				return result;
+			};
+		},
+	});
+	const registry = new Proxy(app.registry, {
+		get(target, property, receiver) {
+			if (property === "getActive") return async (id: DocumentId) => verified ? undefined : target.getActive(id);
+			return Reflect.get(target, property, receiver);
+		},
+	});
+	const imports = new ImportService({ ...app, registry, index, fingerprint: app.layout.fingerprint });
+	expect((await imports.import({ paths: [alias], confirmReplacement: false })).items[0]).toMatchObject({ outcome: "failed" });
+});
+
+it("cleans the staged loser and skips a verified winner of a pending insertion race", async () => {
+	const app = await makeOfflineImportService();
+	const winner = await writeFixture(app.layout.home, "winner.md", "race evidence");
+	const loser = await writeFixture(app.layout.home, "loser.md", "race evidence");
+	const registry = new Proxy(app.registry, {
+		get(target, property, receiver) {
+			if (property === "createPending") return async (input: Parameters<typeof target.createPending>[0]) => {
+				expect((await app.imports.import({ paths: [winner], confirmReplacement: false })).items[0]?.outcome).toBe("imported");
+				return target.createPending(input);
+			};
+			return Reflect.get(target, property, receiver);
+		},
+	});
+	const imports = new ImportService({ ...app, registry, fingerprint: app.layout.fingerprint });
+	expect((await imports.import({ paths: [loser], confirmReplacement: false })).items[0]).toMatchObject({ outcome: "skipped" });
+	expect(await app.registry.listActive()).toHaveLength(1);
+	expect(await app.registry.listPendingCleanup(10)).toEqual([]);
+	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
+});
+
+it("fails a pending duplicate race if the winner's index is damaged", async () => {
+	const app = await makeOfflineImportService();
+	const winner = await writeFixture(app.layout.home, "winner.md", "race evidence");
+	const loser = await writeFixture(app.layout.home, "loser.md", "race evidence");
+	const registry = new Proxy(app.registry, {
+		get(target, property, receiver) {
+			if (property === "createPending") return async (input: Parameters<typeof target.createPending>[0]) => {
+				await app.imports.import({ paths: [winner], confirmReplacement: false });
+				const [active] = await app.registry.listActive();
+				if (active === undefined) throw new Error("Expected winner.");
+				await app.index.deleteVersion(active.activeVersionId);
+				return target.createPending(input);
+			};
+			return Reflect.get(target, property, receiver);
+		},
+	});
+	const imports = new ImportService({ ...app, registry, fingerprint: app.layout.fingerprint });
+	expect((await imports.import({ paths: [loser], confirmReplacement: false })).items[0]).toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" } });
+	const [cleanup] = await app.registry.listPendingCleanup(10);
+	expect(cleanup).toMatchObject({ kind: "staged_source" });
+	if (cleanup === undefined) throw new Error("Expected staged cleanup.");
+	await app.cleanup.run(cleanup.cleanupId);
+	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
+});
+
+it("does not turn an unrelated pending-insert error into a skip even if a winner appears", async () => {
+	const app = await makeOfflineImportService();
+	const winner = await writeFixture(app.layout.home, "winner.md", "race evidence");
+	const loser = await writeFixture(app.layout.home, "loser.md", "race evidence");
+	const registry = new Proxy(app.registry, {
+		get(target, property, receiver) {
+			if (property === "createPending") return async () => {
+				await app.imports.import({ paths: [winner], confirmReplacement: false });
+				throw new Error("private failure");
+			};
+			return Reflect.get(target, property, receiver);
+		},
+	});
+	const imports = new ImportService({ ...app, registry, fingerprint: app.layout.fingerprint });
+	const report = await imports.import({ paths: [loser], confirmReplacement: false });
+	expect(report.items[0]).toEqual({ normalizedName: "loser.md", outcome: "failed", error: { code: "ARCHIVIST_IMPORT_FAILED", message: "The document import could not be completed." } });
+	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
+	expect(await app.registry.listPendingCleanup(10)).toEqual([]);
+});
+
 it("imports and skips concurrent identical content without duplicate artifacts", async () => {
 	const iterations = 5;
 	const embeddings = new ControlledEmbeddingProvider(iterations);

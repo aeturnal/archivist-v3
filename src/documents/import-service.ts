@@ -296,6 +296,12 @@ export class ImportService {
 				};
 			}
 
+			const existing = await this.dependencies.registry.findActiveByContentHash(file.contentHash);
+			if (existing !== undefined) {
+				await this.verifyActive(existing);
+				return { normalizedName: file.normalizedName, mnemonic: existing.mnemonic, outcome: "skipped" };
+			}
+
 			identity = opaqueIdentity(summary?.displayName ?? file.displayName, summary?.documentId);
 			const expectedActiveVersionId = active?.versionId;
 			const copy = await this.dependencies.sources.stageFromOriginal({
@@ -319,6 +325,7 @@ export class ImportService {
 				staged = false;
 				await this.verifyActive(duplicate);
 				await this.dependencies.cleanup.run(cleanupId);
+				await this.assertActivePointer(duplicate);
 				return {
 					normalizedName: file.normalizedName,
 					mnemonic: duplicate.mnemonic,
@@ -326,18 +333,34 @@ export class ImportService {
 				};
 			}
 			const mnemonic = this.dependencies.mnemonics.fromContentHash(copy.contentHash);
-			const created = await this.dependencies.registry.createPending({
-				...identity,
-				batch: batch.current,
-				mnemonic,
-				normalizedName: summary?.normalizedName ?? file.normalizedName,
-				displayName: summary?.displayName ?? file.displayName,
-				contentHash: copy.contentHash,
-				mediaType: copy.mediaType,
-				expectedChunkCount: 0,
-				indexFingerprint: this.dependencies.fingerprint.value,
-				...(expectedActiveVersionId === undefined ? {} : { expectedActiveVersionId }),
-			});
+			let created: Awaited<ReturnType<CorpusRegistry["createPending"]>>;
+			try {
+				created = await this.dependencies.registry.createPending({
+					...identity,
+					batch: batch.current,
+					mnemonic,
+					normalizedName: summary?.normalizedName ?? file.normalizedName,
+					displayName: summary?.displayName ?? file.displayName,
+					contentHash: copy.contentHash,
+					mediaType: copy.mediaType,
+					expectedChunkCount: 0,
+					indexFingerprint: this.dependencies.fingerprint.value,
+					...(expectedActiveVersionId === undefined ? {} : { expectedActiveVersionId }),
+				});
+			} catch (error) {
+				if (!isStableError(error) || error.code !== "ARCHIVIST_DOCUMENT_DUPLICATE") throw error;
+				const cleanupId = await this.dependencies.registry.scheduleStagedSourceCleanup(identity.documentId, identity.versionId);
+				staged = false;
+				const winner = await this.dependencies.registry.findActiveByContentHash(copy.contentHash);
+				if (winner === undefined) {
+					await this.dependencies.cleanup.run(cleanupId);
+					throw error;
+				}
+				await this.verifyActive(winner);
+				await this.dependencies.cleanup.run(cleanupId);
+				await this.assertActivePointer(winner);
+				return { normalizedName: file.normalizedName, mnemonic: winner.mnemonic, outcome: "skipped" };
+			}
 			pending = created;
 			if (batch.current.kind === "generated" && batch.current.allocatedLabel === undefined) {
 				batch.current = { ...batch.current, allocatedLabel: created.batchLabel };
@@ -449,6 +472,12 @@ export class ImportService {
 			await this.dependencies.registry.expectedChunks(active.versionId),
 			this.dependencies.fingerprint,
 		);
+		await this.assertActivePointer(active);
+	}
+
+	private async assertActivePointer(active: { readonly documentId: DocumentId; readonly versionId: VersionId }): Promise<void> {
+		const current = await this.dependencies.registry.getActive(active.documentId);
+		if (current?.versionId !== active.versionId) throw new ImportServiceError(importFailure());
 	}
 
 	private async embedChunks(
