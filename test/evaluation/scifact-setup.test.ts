@@ -1,6 +1,7 @@
-import { mkdir, symlink } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ArchivistContainer } from "../../src/app/container.js";
 import { createLayer2Fingerprint } from "../../src/config/fingerprint.js";
 import { resolveHome } from "../../src/config/layout.js";
@@ -15,7 +16,7 @@ import {
 	matchSciFactCorpus,
 	setupSciFactCorpus,
 } from "../../src/evaluation/scifact-setup.js";
-import { temporaryDirectory, writeFixture } from "../helpers.js";
+import { makeOfflineContainer, temporaryDirectory, writeFixture } from "../helpers.js";
 
 function readyVersion(
 	versionId: string,
@@ -133,13 +134,48 @@ it("rejects symlink aliases of default and configured personal homes", async () 
 
 it("matches ready versions by normalized name and content hash", async () => {
 	const source = await sourceFixture();
-	const active = [readyVersion("version-one", "1.md", "hash-one")];
+	const first = readyVersion("version-one", "1.md", "hash-one");
+	const second = readyVersion("version-two", "2.md", "hash-two");
+	const active = [first];
 
 	expect(matchSciFactCorpus(source, active, false)).toEqual({
 		missingPaths: [source.documents[1]!.absolutePath],
 		sourceIdByVersionId: new Map([["version-one", "1"]]),
 	});
 	expect(() => matchSciFactCorpus(source, active, true)).toThrow();
+	expect(() => matchSciFactCorpus(source, [first, { ...first, versionId: "duplicate" }], false))
+		.toThrow("SciFact corpus has duplicate active document: 1.md.");
+	expect(() => matchSciFactCorpus(source, [readyVersion("unexpected", "unexpected.md", "hash-unexpected")], false))
+		.toThrow("SciFact corpus has an unrelated active document: unexpected.md.");
+	expect(matchSciFactCorpus(source, [first, second], true)).toEqual({
+		missingPaths: [],
+		sourceIdByVersionId: new Map([[first.versionId, "1"], [second.versionId, "2"]]),
+	});
+});
+
+it("rejects ambiguous same-name imports before SciFact setup", async () => {
+	const source = await sourceFixture();
+	const contentHash = async (path: string) => createHash("sha256").update(await readFile(path)).digest("hex");
+	const documents = await Promise.all(source.documents.map(async (document) => ({
+		...document,
+		contentHash: await contentHash(document.absolutePath),
+	})));
+	const fixtureSource = { ...source, documents };
+	const app = await makeOfflineContainer();
+	const original = fixtureSource.documents[0]!;
+	const imported = await writeFixture(app.layout.home, "fixture/1.md", await readFile(original.absolutePath, "utf8"));
+	const alias = await writeFixture(app.layout.home, "fixture/other/1.md", "Different fixture document.\n");
+	await app.imports.import({ paths: [imported, alias] });
+	const importSpy = vi.spyOn(app.imports, "import");
+
+	await expect(setupSciFactCorpus({
+		source: fixtureSource,
+		app,
+		home: dedicatedHome(source),
+		env: {},
+		confirmProviderCost: true,
+	})).rejects.toThrow("SciFact corpus has conflicting content for: 1.md.");
+	expect(importSpy).not.toHaveBeenCalled();
 });
 
 it("previews without provider cost and then resumes only missing prepared paths", async () => {
