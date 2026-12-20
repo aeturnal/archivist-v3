@@ -12,7 +12,7 @@
 
 ## Closeout
 
-The storage milestone is complete **under the revised Windows contract** and was integrated into local `main` at `4575862`, along with the separate Windows settings-lock fix. See the [progress notes](2026-12-20-file-publication-recovery-progress.md) for test results and remaining release limits. Checked items were completed; any change in how a task was verified is noted below.
+The implementation was integrated into local `main` at `4575862` under the revised Windows contract, along with the separate Windows settings-lock fix. A subsequent independent review reopened Task 4. The [reviewed follow-up](2026-12-20-preserve-occupied-destination.md) was integrated at `403a643`: once a publication collision is recorded, cleanup preserves the occupied destination even if the staged entry disappears. See the [progress notes](2026-12-20-file-publication-recovery-progress.md) for evidence and release limits.
 
 ## Global Constraints
 
@@ -54,6 +54,7 @@ The storage milestone is complete **under the revised Windows contract** and was
 - [x] Retain no-overwrite hard-link publication and verify finalization on both platforms using the shared directory helper from Task 3.
 - [x] Reproduce and fix failed-import cleanup deleting an occupied destination. The regression exercises replacement and a recovery retry, rather than only calling the discard helper. Preserve cleanup ordering and registry behavior.
 - [x] Run `test/documents/managed-source.test.ts` on both platforms and record the platform-specific skips.
+- [x] Preserve an occupied destination when retrying cleanup after the staged entry disappears, once the collision has been recorded. See the [follow-up plan](2026-12-20-preserve-occupied-destination.md) for the Windows reproduction, fix, and cross-platform verification.
 
 ### Task 5: Test interrupted replacements (test-only unless a case exposes a bug)
 
@@ -79,4 +80,4 @@ The storage milestone is complete **under the revised Windows contract** and was
 - [x] Run `npm run build` on native Windows and Debian WSL.
 - [x] Run the focused storage, profile, rebuild, and end-to-end suites on both platforms, including completed replacement and confirmed removal.
 - [x] Run a real-Docling import and search with fake embeddings on each platform.
-- [x] Review the branch and record results and limits. The focused milestone passed; the full suites still have baseline failures. Integration is local only, not a release sign-off.
+- [x] Review the branch and record results and limits. The focused suites passed, and the reviewed Task 4 follow-up is integrated locally. The full suites are not green; this is not a release sign-off.
