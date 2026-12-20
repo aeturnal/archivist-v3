@@ -22,7 +22,7 @@ SqliteCorpusRegistry.prototype.markState = async function (versionId, state, pat
 	}
 };
 try {
-	const request = { paths: [source], replacement: { mnemonic: app.mnemonics.normalize(mnemonic) } };
+	const request = { paths: [source], batchLabel: "Revision", replacement: { mnemonic: app.mnemonics.normalize(mnemonic) } };
 	const [preview] = (await app.imports.import(request)).items;
 	if (preview?.outcome !== "replacement_confirmation_required") throw new Error("Expected a replacement preview.");
 	const report = await app.imports.import({ ...request, replacement: { ...request.replacement, previewRef: preview.previewRef } });

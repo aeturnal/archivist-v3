@@ -1,6 +1,6 @@
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
@@ -23,10 +23,9 @@ it.each([
 	const app = await makeOfflineContainer();
 	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nold evidence");
 	const replacement = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nnew evidence");
-	expect((await app.imports.import({ paths: [first] })).items[0]?.outcome).toBe("imported");
+	expect((await app.imports.import({ paths: [first], batchLabel: "Original" })).items[0]?.outcome).toBe("imported");
 	const [old] = await app.registry.listActive();
 	if (!old) throw new Error("Expected an active document.");
-	await app.dispose();
 
 	const child = fork(fileURLToPath(new URL("../fixtures/interrupted-replacement.ts", import.meta.url)),
 		[app.layout.home, replacement, old.mnemonic, state], { execArgv: ["--import", "tsx"] });
@@ -40,9 +39,16 @@ it.each([
 		]);
 		expect(message).toMatchObject({ state, versionId: expect.any(String) });
 		versionId = message.versionId;
+		expect(await app.registry.listActive()).toEqual([old]);
+		expect(await readFile(join(app.layout.sourcesDir, old.documentId, `${old.activeVersionId}.md`), "utf8"))
+			.toContain("old evidence");
+		expect(await app.search.search("guide")).toMatchObject({
+			kind: "success", results: [{ text: expect.stringContaining("old evidence") }],
+		});
 	} finally {
 		child.kill("SIGKILL");
 		await closed;
+		await app.dispose();
 	}
 
 	const directory = join(app.layout.sourcesDir, old.documentId);
@@ -58,11 +64,18 @@ it.each([
 		expect(embeddingProvider.calls).toBe(0);
 		const activeVersionId = activates ? versionId : old.activeVersionId;
 		expect(await reopened.registry.listActiveVersionIds()).toEqual([activeVersionId]);
+		expect(await reopened.registry.listActive()).toMatchObject([{
+			documentId: old.documentId, activeVersionId, batchLabel: activates ? "Revision" : "Original",
+		}]);
+		expect(await reopened.registry.counts()).toEqual({ incompleteVersionCount: 0, pendingCleanupCount: 0 });
 		expect(await readdir(directory)).toEqual([`${activeVersionId}.md`]);
-		expect(await reopened.search.search("What is in the guide?")).toMatchObject({
+		const result = await reopened.search.search("What is in the guide?");
+		expect(result).toMatchObject({
 			kind: "success",
 			results: [{ text: expect.stringContaining(activates ? "new evidence" : "old evidence") }],
 		});
+		expect(JSON.stringify(result.results)).not.toContain(activates ? "old evidence" : "new evidence");
+		if (activates) expect(await reopened.registry.findActiveByMnemonic(old.mnemonic)).toBeUndefined();
 	} finally {
 		await reopened.dispose();
 	}
