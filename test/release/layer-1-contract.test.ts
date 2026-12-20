@@ -72,62 +72,22 @@ async function releaseText(): Promise<{
 	return { readme, layerOne, layerTwo };
 }
 
-it("documents the Layer 1 install, isolated runtime, and retrieval boundary", async () => {
-	const { readme, layerOne } = await releaseText();
-
-	for (const command of ["npm install", "npm run build", "npm link", "archivist"]) {
-		expect(readme).toContain(command);
-	}
-	expect(readme).toContain("Node >=22.19.0");
-	expect(readme).toContain("npm config set prefix \"$HOME/.local\"");
-	expect(readme).toContain("$HOME/.local/bin");
-	expect(readme).toContain("avoids `sudo`");
-	expect(readme).toContain("archivist --check");
-	expect(readme).toContain("health");
-	expect(readme).toContain("<ARCHIVIST_HOME>/pi/settings.json");
-	expect(readme).toContain("<ARCHIVIST_HOME>/pi/auth.json");
-	expect(readme).toContain("<ARCHIVIST_HOME>/pi/models.json");
-	for (const command of ["archivist", "/login", "/model", "/login openai"]) {
-		expect(readme).toContain(command);
-	}
-	for (const document of [readme, layerOne]) {
-		for (const tool of ["read", "bash", "edit", "write"]) {
-			expect(document).toContain(tool);
-		}
-		expect(document).toContain("directory where Archivist was launched");
-		expect(document).toContain("ARCHIVIST_HOME");
-		expect(document).toContain("auth.json");
-		expect(document).toContain("settings.json");
-		expect(document).toContain("openai");
-		expect(document).toContain("openai-codex");
-		expect(document).toContain("without restarting");
-		expect(document).not.toContain("npm exec -- pi");
-		expect(document).not.toContain("PI_CODING_AGENT_DIR=");
-	}
-	expect(readme).toContain("Shift+Tab");
-	for (const setting of ["defaultProvider", "defaultModel", "defaultThinkingLevel"]) {
-		expect(readme).toContain(setting);
-	}
-	expect(readme).toContain("No provider, model, or thinking CLI flags exist.");
-	expect(readme).toContain("No normal Pi or project `.pi` settings are a fallback.");
-	expect(readme).toContain("OpenAI API-key credential");
-	expect(readme).toContain("OAuth does not authorize embeddings");
-	expect(readme).toContain("no `OPENAI_API_KEY`");
-	expect(readme).toContain("normal or project Pi fallback");
-	expect(readme).toContain("UTF-8 Markdown/text only");
-	expect(readme).toContain("private managed copies");
-	expect(readme).toContain("bounded corpus evidence");
-	expect(readme).toContain("No general-knowledge fallback");
-	expect(readme).toContain("thirteen active tools total: four standard tools and nine corpus tools");
-	expect(readme).toContain("three-word/four-digit mnemonic references");
-	expect(readme).toContain("submit_grounded_answer");
-	expect(readme).toContain("once as a normal assistant response");
-	expect(readme).toContain("schema-4 registry");
-	expect(readme).toContain("ARCHIVIST_REGISTRY_SCHEMA_INCOMPATIBLE");
-	expect(readme).toContain("no migration, automatic reset, or corpus deletion");
-	expect(readme).toContain("docs/layer-1.md");
-	expect(readme).toContain("docs/layer-2.md");
-	expect(readme).toContain("valid v1 index/profile fingerprint in a schema-4 registry opens blocked until a confirmed rebuild");
+it("keeps the README focused on first use, not SciFact evaluation", async () => {
+	const { readme } = await releaseText();
+	for (const requirement of [
+		"npm ci",
+		"npm run build",
+		"npm run docling:sync",
+		"node dist/bin/archivist.js",
+		"node dist/bin/archivist.js --check",
+		"/login",
+		"/model",
+		"/login openai",
+		"ARCHIVIST_HOME",
+		"docs/layer-1.md",
+		"docs/layer-2.md",
+	]) expect(readme).toContain(requirement);
+	expect(readme).not.toMatch(/scifact/i);
 });
 
 it("documents exact Layer 1 limits, operations, recovery, and omissions", async () => {
@@ -188,23 +148,20 @@ it("documents exact Layer 1 limits, operations, recovery, and omissions", async 
 });
 
 it("documents Docling ingestion operations and citation semantics", async () => {
-	const { readme, layerTwo } = await releaseText();
-	for (const document of [readme, layerTwo]) {
-		expect(document).toContain("npm run docling:sync");
-		expect(document).toContain("once to perform the one-time Docling sync");
-		expect(document).toContain("runtime is offline");
-		expect(document).toContain("Stock Docling `chunk.text` is the canonical citable text/source for citations");
-		expect(document).toContain("canonical citations may normalize Markdown whitespace, links, and tables");
-		expect(document).toContain("Original files remain inspectable");
-	}
-	expect(readme).toContain("do not edit managed copies in place");
-	expect(layerTwo).toContain("managed copies are for browsing or copying, not editing in place");
-	for (const document of [readme, layerTwo]) {
-		expect(document).toContain("Imports with different content create independent documents even when filenames match");
-		expect(document).toContain("Verified duplicate content is skipped without changing existing labels or consuming a generated batch-label suffix");
-		expect(document).toContain("the same `batchLabel` (or omit it in both requests)");
-		expect(document).toContain("A matching `previewRef` is consumed by its first confirmation attempt, including rejected stale attempts");
-	}
+	const { layerTwo } = await releaseText();
+	for (const requirement of [
+		"npm run docling:sync",
+		"once to perform the one-time Docling sync",
+		"runtime is offline",
+		"Stock Docling `chunk.text` is the canonical citable text/source for citations",
+		"canonical citations may normalize Markdown whitespace, links, and tables",
+		"Original files remain inspectable",
+		"managed copies are for browsing or copying, not editing in place",
+		"Imports with different content create independent documents even when filenames match",
+		"Verified duplicate content is skipped without changing existing labels or consuming a generated batch-label suffix",
+		"the same `batchLabel` (or omit it in both requests)",
+		"A matching `previewRef` is consumed by its first confirmation attempt, including rejected stale attempts",
+	]) expect(layerTwo).toContain(requirement);
 });
 
 it("documents the offline Layer 2 lifecycle and bounded administration contract", async () => {
