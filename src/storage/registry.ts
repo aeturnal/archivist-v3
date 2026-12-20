@@ -328,12 +328,6 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 			const { batch, ...version } = input;
 			return this.transaction(() => {
 				this.assertNoRunningRebuild();
-				if (this.database.prepare("SELECT 1 FROM document_versions WHERE content_hash = ? LIMIT 1").get(input.contentHash) !== undefined) {
-					throw duplicateDocument();
-				}
-				if (this.database.prepare("SELECT 1 FROM document_versions WHERE mnemonic = ? AND content_hash <> ? LIMIT 1").get(input.mnemonic, input.contentHash) !== undefined) {
-					throw mnemonicCollision();
-				}
 				const existing = this.database.prepare(`
 					SELECT d.active_version_id, d.normalized_name, d.display_name, v.state AS active_state
 					FROM documents AS d
@@ -341,15 +335,20 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 						ON v.document_id = d.document_id AND v.version_id = d.active_version_id
 					WHERE d.document_id = ?
 				`).get(input.documentId) as SqlRow | undefined;
-				if (input.expectedActiveVersionId === undefined) {
-					if (existing !== undefined) throw registryError();
-				} else if (
+				if (input.expectedActiveVersionId !== undefined && (
 					existing === undefined ||
 					existing.active_version_id !== input.expectedActiveVersionId ||
 					existing.active_state !== "ready"
-				) {
+				)) {
 					throw replacementStale();
 				}
+				if (this.database.prepare("SELECT 1 FROM document_versions WHERE content_hash = ? LIMIT 1").get(input.contentHash) !== undefined) {
+					throw duplicateDocument();
+				}
+				if (this.database.prepare("SELECT 1 FROM document_versions WHERE mnemonic = ? AND content_hash <> ? LIMIT 1").get(input.mnemonic, input.contentHash) !== undefined) {
+					throw mnemonicCollision();
+				}
+				if (input.expectedActiveVersionId === undefined && existing !== undefined) throw registryError();
 				const batchLabel = this.allocateBatchLabel(batch);
 				const now = Date.now();
 				if (existing === undefined) {

@@ -32,6 +32,7 @@ import type {
 	ImportRequest,
 	IndexFingerprint,
 	IndexedChunk,
+	PendingDocumentVersion,
 	ReadyDocumentVersion,
 	StableError,
 	VectorIndex,
@@ -319,7 +320,7 @@ export class ImportService {
 	): Promise<ImportItem> {
 		let identity: OpaqueIdentity | undefined;
 		let staged = false;
-		let pending: (OpaqueIdentity & { readonly mnemonic: DocumentMnemonic }) | undefined;
+		let pending: PendingDocumentVersion | undefined;
 		let activated = false;
 
 		try {
@@ -386,7 +387,7 @@ export class ImportService {
 				};
 			}
 			const mnemonic = this.dependencies.mnemonics.fromContentHash(copy.contentHash);
-			let created: Awaited<ReturnType<CorpusRegistry["createPending"]>>;
+			let created: PendingDocumentVersion;
 			try {
 				created = await this.dependencies.registry.createPending({
 					...identity,
@@ -480,7 +481,7 @@ export class ImportService {
 					await this.dependencies.cleanup.run(activation.cleanupId);
 				} catch {
 					return {
-						normalizedName: file.normalizedName,
+						normalizedName: created.normalizedName,
 						mnemonic: created.mnemonic,
 						outcome: "imported",
 						cleanupPending: true,
@@ -488,7 +489,7 @@ export class ImportService {
 				}
 			}
 			return {
-				normalizedName: file.normalizedName,
+				normalizedName: created.normalizedName,
 				mnemonic: created.mnemonic,
 				outcome: "imported",
 			};
@@ -496,7 +497,7 @@ export class ImportService {
 			const failure = publicFailure(error);
 			if (activated && pending !== undefined) {
 				return {
-					normalizedName: file.normalizedName,
+					normalizedName: pending.normalizedName,
 					mnemonic: pending.mnemonic,
 					outcome: "imported",
 					cleanupPending: true,

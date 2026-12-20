@@ -570,6 +570,31 @@ it("preserves a destination found occupied by recovery after the staged name dis
 	expect(await app.registry.getActive(work.documentId)).toBeUndefined();
 });
 
+it.each(["missing", "present"])("preserves an occupied final across reopen with a %s staged name", async (stage) => {
+	const app = await makeLayer2Container();
+	const documentId = "doc_staged_only";
+	const versionId = "ver_staged_only";
+	const originalPath = await writeFixture(app.layout.home, "candidate.md", "staged candidate");
+	await app.sources.stageFromOriginal({ originalPath, documentId, versionId, mediaType: "text/markdown" });
+	const final = join(app.layout.sourcesDir, documentId, `${versionId}.md`);
+	await writeFile(final, "existing destination", { flag: "wx", mode: 0o600 });
+	const cleanupId = await app.registry.scheduleStagedSourceCleanup(documentId, versionId);
+	if (stage === "missing") await unlink(`${final}.staged`);
+	app.registry.close();
+
+	const registry = await SqliteCorpusRegistry.open(app.layout.registryPath, app.mnemonics, app.layout.fingerprint);
+	try {
+		const cleanup = new CleanupService({ registry, index: app.index, sources: app.sources });
+		const report = await cleanup.runPending(RECOVERY_ITEM_LIMIT);
+		await expect(readFile(final, "utf8")).resolves.toBe("existing destination");
+		await expect(app.sources.readStaged(documentId, versionId)).rejects.toThrow("Managed source does not exist.");
+		expect(report).toEqual({ completed: 1, remaining: 0 });
+		expect(await registry.getCleanup(cleanupId)).toBeUndefined();
+	} finally {
+		registry.close();
+	}
+});
+
 it("recovers a crash after the final hard link but before the staged unlink", async () => {
 	const app = await makeLayer2Container();
 	const work = await seedIndexedNeverActive(app, "dual-name.md", "# Dual\nsource");

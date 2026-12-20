@@ -52,7 +52,7 @@ export class CleanupService implements CleanupServiceLike {
 
 		record = await this.dependencies.registry.getCleanup(cleanupId);
 		if (record?.step === "vectors_deleted") {
-			if (record.preserveFinal) {
+			if (record.kind === "staged_source" || record.preserveFinal) {
 				await this.dependencies.sources.discardStaged(record.documentId, record.versionId);
 			} else {
 				await this.dependencies.sources.discard(record.documentId, record.versionId);

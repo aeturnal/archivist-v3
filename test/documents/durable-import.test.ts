@@ -458,10 +458,10 @@ it("uses the target display name and incoming extension for a replacement", asyn
 	const batchLabel = "  Replacement  ";
 	const confirmation = await previewReplacement(app.imports, replacement, before.mnemonic, batchLabel);
 	expect(await app.registry.listManagedActiveVersions()).toEqual([before]);
-	expect((await app.imports.import(confirmation)).items[0])
-		.toMatchObject({ outcome: "imported" });
+	const report = await app.imports.import(confirmation);
 	const [active] = await app.registry.listManagedActiveVersions();
 	if (active === undefined) throw new Error("Expected an active document.");
+	expect(report.items).toEqual([{ normalizedName: "guide.md", mnemonic: active.mnemonic, outcome: "imported" }]);
 	expect(active).toMatchObject({ batchLabel, displayName: "Guide.MD", normalizedName: "guide.md", mediaType: "text/plain" });
 	expect(await readdir(join(app.layout.sourcesDir, active.documentId))).toEqual([expect.stringMatching(/^Guide--.*\.txt$/)]);
 });
@@ -554,7 +554,9 @@ it("fails a known duplicate with a missing managed source without staging", asyn
 	const [name] = await readdir(dir);
 	if (name === undefined) throw new Error("Expected managed source.");
 	await unlink(join(dir, name));
+	const stage = vi.spyOn(app.sources, "stageFromOriginal");
 	expect((await app.imports.import({ paths: [alias] })).items[0]).toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_IMPORT_FAILED" } });
+	expect(stage).not.toHaveBeenCalled();
 	expect(await app.registry.listPendingCleanup(25)).toEqual([]);
 	expect(await app.registry.listActiveVersionIds()).toEqual([active.activeVersionId]);
 });
@@ -1095,14 +1097,18 @@ it("activates once then leaves durable cleanup when immediate cleanup fails", as
 	const imports = app.makeImportService({
 		cleanup: failOnce(app.cleanup, "run"),
 	});
-	const changed = await writeFixture(app.layout.home, "next/guide.md", "# Guide\nnew");
+	const changed = await writeFixture(app.layout.home, "next/Other.txt", "Guide with new evidence");
 
 	const report = await replaceDocument(imports, changed, old.mnemonic);
 
-	expect(report.items[0]).toMatchObject({
+	const active = await app.registry.getActive(old.documentId);
+	expect(active?.versionId).not.toBe(old.activeVersionId);
+	expect(report.items).toEqual([{
+		normalizedName: "guide.md",
+		mnemonic: active?.mnemonic,
 		outcome: "imported",
 		cleanupPending: true,
-	});
+	}]);
 	expect((await app.registry.counts()).pendingCleanupCount).toBe(1);
 	expect((await app.health.status()).health).toBe("recovering");
 });

@@ -576,6 +576,42 @@ it("requires an exact ready active version for a replacement and no document for
 	})).rejects.toMatchObject({ code: "ARCHIVIST_REPLACEMENT_STALE" });
 });
 
+it.each([
+	["pending duplicate", "ARCHIVIST_DOCUMENT_DUPLICATE"],
+	["retained inactive duplicate", "ARCHIVIST_DOCUMENT_DUPLICATE"],
+	["mnemonic collision", "ARCHIVIST_MNEMONIC_COLLISION"],
+])("reports a stale replacement before checking for a %s", async (conflict, uniquenessCode) => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const original = await seedReadyVersion(app, { documentId: "doc_stale", versionId: "ver_stale_original" });
+	const winner = await seedIndexedVersion(app, {
+		documentId: original.documentId, versionId: "ver_stale_winner", expectedActiveVersionId: original.versionId,
+	});
+	await app.registry.recordVerification(winner.versionId, 1);
+	await app.registry.activateReady(winner.versionId);
+
+	const freshHash = createHash("sha256").update("candidate").digest("hex");
+	const candidate = {
+		...original,
+		versionId: "ver_stale_candidate",
+		batch: { kind: "generated", batchId: "stale_batch", base: "Import 2026-12-20T12:00:00.000Z" } as const,
+		contentHash: conflict === "retained inactive duplicate" ? original.contentHash : freshHash,
+		mnemonic: conflict === "pending duplicate" ? app.mnemonics.fromContentHash(freshHash) : original.mnemonic,
+	};
+	if (conflict === "pending duplicate") {
+		await app.registry.createPending({
+			...candidate, documentId: "doc_duplicate", versionId: "ver_duplicate", batch: { kind: "supplied", label: "Fixture" },
+		});
+	}
+	const before = await Promise.all([app.registry.listActive(), app.registry.listIncomplete(25), app.registry.listPendingCleanup(25)]);
+	await expect(app.registry.createPending({ ...candidate, expectedActiveVersionId: original.versionId }))
+		.rejects.toMatchObject({ code: "ARCHIVIST_REPLACEMENT_STALE" });
+	// Adds retain uniqueness errors even when the document ID is already registered.
+	await expect(app.registry.createPending(candidate)).rejects.toMatchObject({ code: uniquenessCode });
+	expect(await Promise.all([app.registry.listActive(), app.registry.listIncomplete(25), app.registry.listPendingCleanup(25)]))
+		.toEqual(before);
+});
+
 it("inactivates all confirmed removal targets before external cleanup", async () => {
 	const app = await makeRegistryFixture(createLayer2Fingerprint());
 	registries.add(app.registry);
