@@ -51,6 +51,8 @@ The evaluation home needs isolated embedding and conversational credentials: the
 
 Plain `archivist` always starts the Archivist TUI. No provider, model, or thinking CLI flags exist. The bare command uses the exact provider, model, and thinking defaults in `<ARCHIVIST_HOME>/pi/settings.json`. Its credentials and models come only from `<ARCHIVIST_HOME>/pi/auth.json` and `<ARCHIVIST_HOME>/pi/models.json`. No normal Pi or project `.pi` settings are a fallback.
 
+On Windows, the default home is `%USERPROFILE%\.archivist`. If you set `ARCHIVIST_HOME`, use an absolute path to a private local folder. Archivist relies on Windows permissions inherited from the parent folder; it does not make a shared or synced folder private. The home can contain login credentials, session logs, and managed document copies.
+
 On first launch, the TUI shows one setup notice. Complete the setup in that same TUI:
 
 ```text
