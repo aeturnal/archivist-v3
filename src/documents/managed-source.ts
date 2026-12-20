@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import {
 	link,
@@ -9,7 +9,7 @@ import {
 	unlink,
 	type FileHandle,
 } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { MANAGED_SOURCE_DESTINATION_OCCUPIED, type DocumentId, type VersionId } from "../domain/contracts.js";
 
 export interface ManagedCopy {
@@ -47,6 +47,16 @@ const supportedExtensions = Object.keys(
 	supportedMediaTypes,
 ) as SupportedExtension[];
 const opaqueIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+export function newManagedVersionId(displayName: string): VersionId {
+	const name = basename(displayName);
+	const stem = name.slice(0, name.length - extname(name).length).normalize("NFC")
+		.replace(/[^A-Za-z0-9_-]+/g, "_")
+		.replace(/^[_-]+|[_-]+$/g, "")
+		.slice(0, 48)
+		.replace(/^[_-]+|[_-]+$/g, "");
+	return `${stem || "document"}--${randomUUID()}`;
+}
 
 class ManagedSourceError extends Error {}
 

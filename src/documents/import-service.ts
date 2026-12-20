@@ -12,6 +12,7 @@ import {
 import type { CleanupServiceLike } from "./cleanup-service.js";
 import {
 	ManagedSourceDestinationOccupiedError,
+	newManagedVersionId,
 	type ManagedCopy,
 	type StageManagedSourceInput,
 } from "./managed-source.js";
@@ -198,8 +199,8 @@ function publicFailure(error: unknown): StableError {
 	return isStableError(error) ? publicImportFailures[error.code] ?? importFailure() : importFailure();
 }
 
-function opaqueIdentity(documentId: DocumentId = randomUUID()): OpaqueIdentity {
-	return { documentId, versionId: randomUUID() };
+function opaqueIdentity(displayName: string, documentId: DocumentId = randomUUID()): OpaqueIdentity {
+	return { documentId, versionId: newManagedVersionId(displayName) };
 }
 
 function assertHash(bytes: Uint8Array, expected: string): void {
@@ -287,7 +288,7 @@ export class ImportService {
 				};
 			}
 
-			identity = opaqueIdentity(summary?.documentId);
+			identity = opaqueIdentity(summary?.displayName ?? file.displayName, summary?.documentId);
 			const expectedActiveVersionId = active?.versionId;
 			const copy = await this.dependencies.sources.stageFromOriginal({
 				originalPath: file.originalPath,

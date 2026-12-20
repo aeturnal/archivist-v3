@@ -111,6 +111,26 @@ function failStateOnce<Target extends object>(target: Target, state: string): {
 	};
 }
 
+it("retains a recognizable basename in a durable managed import", async () => {
+	const app = await makeLayer2Container();
+	const source = await writeFixture(app.layout.home, "Notes.md", "# Notes\nmanaged evidence");
+	expect((await app.imports.import({ paths: [source], confirmReplacement: false })).items[0]).toMatchObject({ outcome: "imported" });
+	const [active] = await app.registry.listActive();
+	if (active === undefined) throw new Error("Expected an active document.");
+	expect(await readdir(join(app.layout.sourcesDir, active.documentId))).toEqual([expect.stringMatching(/^Notes--.*\.md$/)]);
+});
+
+it("uses the target display name and incoming extension for a replacement", async () => {
+	const app = await makeLayer2Container();
+	const first = await writeFixture(app.layout.home, "one/Guide.MD", "# Guide\nold");
+	const replacement = await writeFixture(app.layout.home, "two/gUiDe.Md", "# Guide\nnew");
+	await app.imports.import({ paths: [first], confirmReplacement: false });
+	expect((await app.imports.import({ paths: [replacement], confirmReplacement: true })).items[0]).toMatchObject({ outcome: "imported" });
+	const [active] = await app.registry.listActive();
+	if (active === undefined) throw new Error("Expected an active document.");
+	expect(await readdir(join(app.layout.sourcesDir, active.documentId))).toEqual([expect.stringMatching(/^Guide--.*\.md$/)]);
+});
+
 it("durably retries staged-source deletion before failing an active duplicate import", async () => {
 	const app = await makeLayer2Container();
 	const contents = "# Shared\ntrusted active evidence";

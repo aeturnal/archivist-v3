@@ -74,8 +74,36 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 	};
 });
 
-import { ManagedSourceDestinationOccupiedError, ManagedSourceStore } from "../../src/documents/managed-source.js";
+import { ManagedSourceDestinationOccupiedError, ManagedSourceStore, newManagedVersionId } from "../../src/documents/managed-source.js";
 import { temporaryLayout, writeFixture } from "../helpers.js";
+
+it("creates recognizable portable version IDs", async () => {
+	const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+	for (const [name, stem] of [["Notes.md", "Notes"], ["CON.md", "CON"], ["bad<>:name .md", "bad_name"], ["💾.md", "document"], [`${"a".repeat(70)}.md`, "a".repeat(48)]] as const) {
+		expect(newManagedVersionId(name)).toMatch(new RegExp(`^${stem}--${uuid}$`));
+	}
+	const first = newManagedVersionId("Notes.md");
+	const sibling = newManagedVersionId("notes.md");
+	expect(first.toLowerCase()).not.toBe(sibling.toLowerCase());
+	const layout = await temporaryLayout();
+	const original = await writeFixture(layout.home, "notes.md", "notes");
+	const store = new ManagedSourceStore(layout.sourcesDir);
+	const stage = (versionId: string) => store.stageFromOriginal({ originalPath: original, documentId: "doc_names", versionId, mediaType: "text/markdown" });
+	await stage(first);
+	await stage(sibling);
+	await store.finalize("doc_names", sibling);
+	expect(Buffer.from(await store.readFinal("doc_names", sibling)).toString()).toBe("notes");
+	const occupied = join(layout.sourcesDir, "doc_names", `${first}.md`);
+	await writeFile(occupied, "occupied", { mode: 0o600 });
+	await expect(store.finalize("doc_names", first)).rejects.toBeInstanceOf(ManagedSourceDestinationOccupiedError);
+	await expect(store.discard("doc_names", first)).rejects.toThrow();
+	expect(await readFile(occupied, "utf8")).toBe("occupied");
+	expect(Buffer.from(await store.readStaged("doc_names", first)).toString()).toBe("notes");
+	await store.discardStaged("doc_names", first);
+	expect(Buffer.from(await store.readFinal("doc_names", sibling)).toString()).toBe("notes");
+	await store.discard("doc_names", sibling);
+	expect(await readFile(occupied, "utf8")).toBe("occupied");
+});
 
 type ExactReadState = "staged" | "final";
 
