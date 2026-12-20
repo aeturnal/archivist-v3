@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { link, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, readdir, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { createArchivistContainer } from "../../src/app/container.js";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -292,6 +292,48 @@ it("consumes a preview bound to the target version and selected input", async ()
 	} finally {
 		await reopened.dispose();
 	}
+});
+
+it.each(["missing", "directory"] as const)("reports a %s previewed source as stale and consumes the reference", async (change) => {
+	const app = await makeLayer2Container();
+	await app.seedActive("guide.md", "target evidence");
+	const [target] = await app.registry.listActive();
+	if (!target) throw new Error("Expected an active target.");
+	const path = await writeFixture(app.layout.home, "candidate.md", "replacement evidence");
+	const confirmation = await previewReplacement(app.imports, path, target.mnemonic);
+	const displaced = `${path}.original`;
+	await rename(path, displaced);
+	if (change === "directory") await mkdir(path);
+
+	const stage = vi.spyOn(app.sources, "stageFromOriginal");
+	const stale = { items: [{ outcome: "failed", error: { code: "ARCHIVIST_REPLACEMENT_STALE" } }] };
+	await expect(app.imports.import(confirmation)).resolves.toMatchObject(stale);
+	if (change === "directory") await rmdir(path);
+	await rename(displaced, path);
+	await expect(app.imports.import(confirmation)).resolves.toMatchObject(stale);
+	expect(stage).not.toHaveBeenCalled();
+	expect(await app.registry.listActive()).toEqual([target]);
+});
+
+it.each([false, true])("reports stale when the confirmed duplicate target changes during verification (rows already verified: %s)", async (verifiedFirst) => {
+	const app = await makeLayer2Container();
+	const path = await writeFixture(app.layout.home, "guide.md", "target evidence");
+	await app.imports.import({ paths: [path] });
+	const [target] = await app.registry.listActive();
+	if (!target) throw new Error("Expected an active target.");
+	const confirmation = await previewReplacement(app.imports, path, target.mnemonic);
+	const originalVerify = app.index.verify.bind(app.index);
+	vi.spyOn(app.index, "verify").mockImplementationOnce(async (...args) => {
+		const verified = verifiedFirst ? await originalVerify(...args) : undefined;
+		expect(await app.corpus.remove({ mnemonics: [target.mnemonic], confirmed: true })).toMatchObject({ outcome: "removed" });
+		return verified ?? originalVerify(...args);
+	});
+	const stage = vi.spyOn(app.sources, "stageFromOriginal");
+	expect((await app.imports.import(confirmation)).items[0]).toMatchObject({
+		outcome: "failed", error: { code: "ARCHIVIST_REPLACEMENT_STALE" },
+	});
+	expect(stage).not.toHaveBeenCalled();
+	expect(await app.registry.listActive()).toEqual([]);
 });
 
 it("verifies a different active duplicate before skipping a confirmed replacement", async () => {

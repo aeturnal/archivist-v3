@@ -42,14 +42,19 @@ class ImportRequestError extends Error {
 	public constructor(
 		public readonly code: string,
 		message: string,
+		public readonly selectionMismatch = false,
 	) {
 		super(message);
 		this.name = "ImportRequestError";
 	}
 }
 
-function fail(code: string, message: string): never {
-	throw new ImportRequestError(code, message);
+function fail(code: string, message: string, selectionMismatch = false): never {
+	throw new ImportRequestError(code, message, selectionMismatch);
+}
+
+export function isImportSelectionMismatch(error: unknown): boolean {
+	return isImportRequestError(error) && error.selectionMismatch;
 }
 
 function failPathLimit(): never {
@@ -59,10 +64,11 @@ function failPathLimit(): never {
 	);
 }
 
-function failInvalidSource(): never {
+function failInvalidSource(selectionMismatch = true): never {
 	fail(
 		"ARCHIVIST_IMPORT_SOURCE_INVALID",
 		"An import source must be a supported regular file or directory.",
+		selectionMismatch,
 	);
 }
 
@@ -190,7 +196,7 @@ async function hashFile(
 			if (bytesRead === 0) break;
 			byteLength += bytesRead;
 			if (selectedByteLength + byteLength > maximumSelectedBytes) {
-				fail("ARCHIVIST_IMPORT_SIZE_LIMIT", "An import cannot exceed 100 MiB.");
+				fail("ARCHIVIST_IMPORT_SIZE_LIMIT", "An import cannot exceed 100 MiB.", true);
 			}
 			hash.update(buffer.subarray(0, bytesRead));
 		}
@@ -205,7 +211,9 @@ async function hashFile(
 		return { byteLength, contentHash: hash.digest("hex"), sourceIdentity: { dev: openedDetails.dev, ino: openedDetails.ino } };
 	} catch (error) {
 		if (isImportRequestError(error)) throw error;
-		failInvalidSource();
+		// Missing or replaced paths invalidate a preview; unrelated I/O errors do not become stale.
+		const code = (error as NodeJS.ErrnoException | null)?.code;
+		failInvalidSource(code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP" || code === "EISDIR");
 	} finally {
 		await close(handle);
 	}
@@ -215,9 +223,7 @@ export function normalizeReplacementName(path: string): string {
 	return basename(path).normalize("NFC").toLowerCase();
 }
 
-export async function selectImportFiles(
-	request: unknown,
-): Promise<readonly SelectedImportFile[]> {
+export function validateImportRequest(request: unknown): asserts request is ImportRequest {
 	if (!Value.Check(ImportRequestSchema, request)) {
 		if (
 			typeof request === "object" &&
@@ -234,17 +240,23 @@ export async function selectImportFiles(
 		);
 	}
 
-	const validatedRequest: ImportRequest = Value.Clone(request);
-	if (validatedRequest.replacement !== undefined && validatedRequest.paths.length !== 1) {
+	if (request.replacement !== undefined && request.paths.length !== 1) {
 		fail("ARCHIVIST_IMPORT_REQUEST_INVALID", "A replacement requires exactly one explicit file path.");
 	}
-	if (!validatedRequest.paths.every((path) => isAbsolute(path))) {
+	if (!request.paths.every((path) => isAbsolute(path))) {
 		fail(
 			"ARCHIVIST_IMPORT_PATH_INVALID",
 			"Every import path must be absolute.",
 		);
 	}
+}
 
+export async function selectImportFiles(request: unknown): Promise<readonly SelectedImportFile[]> {
+	validateImportRequest(request);
+	return selectValidatedImportFiles(Value.Clone(request));
+}
+
+export async function selectValidatedImportFiles(validatedRequest: ImportRequest): Promise<readonly SelectedImportFile[]> {
 	// hashFile validates the explicit regular file without expanding a directory.
 	const selectedPaths = validatedRequest.replacement === undefined
 		? await expandSelectedPaths(validatedRequest.paths)

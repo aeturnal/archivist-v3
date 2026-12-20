@@ -1,11 +1,15 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { resolve } from "node:path";
 import type { DoclingChunkDraft } from "./docling-chunks.js";
 import type {
 	ChunkingSession,
 	DocumentChunker,
 } from "./docling-worker-client.js";
 import {
-	selectImportFiles,
+	isImportSelectionMismatch,
+	normalizeReplacementName,
+	selectValidatedImportFiles,
+	validateImportRequest,
 	type SelectedImportFile,
 } from "./import-request.js";
 import type { CleanupServiceLike } from "./cleanup-service.js";
@@ -260,7 +264,25 @@ export class ImportService {
 			const preview = ref !== undefined && this.latestPreview?.ref === ref ? this.latestPreview : undefined;
 			// The queue serializes preview publication and takes the matching ref before any attempt can await I/O.
 			if (preview !== undefined || (replacement != null && ref === undefined)) this.latestPreview = undefined;
-			const files = await selectImportFiles(request);
+			validateImportRequest(request);
+			let files: readonly SelectedImportFile[];
+			try {
+				if (ref !== undefined && replacement !== undefined) {
+					if (preview === undefined || preview.batchLabel !== request.batchLabel ||
+						preview.input.originalPath !== resolve(request.paths[0]!) ||
+						preview.target.mnemonic !== this.normalizeTarget(replacement.mnemonic, replacementStale)) {
+						throw new ImportServiceError(replacementStale);
+					}
+					await this.assertActivePointer(preview.target, replacementStale);
+				}
+				files = await selectValidatedImportFiles(request);
+			} catch (error) {
+				if (ref === undefined || !(isImportSelectionMismatch(error) ||
+					(error instanceof ImportServiceError && error.stableError === replacementStale))) throw error;
+				return { items: [{
+					normalizedName: normalizeReplacementName(request.paths[0]!), outcome: "failed", error: replacementStale,
+				}] };
+			}
 			const batch: { current: ImportBatchLabel } = {
 				current: request.batchLabel === undefined
 					? { kind: "generated", batchId: randomUUID(), base: `Import ${new Date(Date.now()).toISOString()}` }
@@ -298,8 +320,8 @@ export class ImportService {
 			let target: ReadyDocumentVersion | undefined;
 			if (request.replacement !== undefined) {
 				const { mnemonic, previewRef } = request.replacement;
-				const normalizedMnemonic = this.normalizeTarget(mnemonic, previewRef === undefined ? targetUnknown : replacementStale);
 				if (previewRef === undefined) {
+					const normalizedMnemonic = this.normalizeTarget(mnemonic, targetUnknown);
 					await this.dependencies.health.assertImportable();
 					const active = await this.dependencies.registry.findActiveByMnemonic(normalizedMnemonic);
 					if (active === undefined) throw new ImportServiceError(targetUnknown);
@@ -311,8 +333,7 @@ export class ImportService {
 						outcome: "replacement_confirmation_required", previewRef: ref,
 					};
 				}
-				if (preview === undefined || preview.target.mnemonic !== normalizedMnemonic ||
-					preview.batchLabel !== request.batchLabel || !sameSelectedInput(preview.input, file)) {
+				if (preview === undefined || !sameSelectedInput(preview.input, file)) {
 					throw new ImportServiceError(replacementStale);
 				}
 				target = preview.target;
@@ -322,7 +343,7 @@ export class ImportService {
 
 			const existing = await this.dependencies.registry.findActiveByContentHash(file.contentHash);
 			if (existing !== undefined) {
-				await this.verifyActive(existing);
+				await this.verifyActive(existing, target);
 				if (target !== undefined) await this.assertActivePointer(target, replacementStale);
 				return { normalizedName: file.normalizedName, mnemonic: existing.mnemonic, outcome: "skipped" };
 			}
@@ -349,7 +370,7 @@ export class ImportService {
 					identity.versionId,
 				);
 				staged = false;
-				await this.verifyActive(duplicate);
+				await this.verifyActive(duplicate, target);
 				await this.dependencies.cleanup.run(cleanupId);
 				await this.assertSkipPointers(duplicate, target);
 				return {
@@ -382,7 +403,7 @@ export class ImportService {
 					await this.dependencies.cleanup.run(cleanupId);
 					throw error;
 				}
-				await this.verifyActive(winner);
+				await this.verifyActive(winner, target);
 				await this.dependencies.cleanup.run(cleanupId);
 				await this.assertSkipPointers(winner, target);
 				return { normalizedName: file.normalizedName, mnemonic: winner.mnemonic, outcome: "skipped" };
@@ -502,17 +523,24 @@ export class ImportService {
 		readonly documentId: DocumentId;
 		readonly versionId: VersionId;
 		readonly contentHash: string;
-	}): Promise<void> {
-		assertHash(
-			await this.dependencies.sources.readFinal(active.documentId, active.versionId),
-			active.contentHash,
-		);
-		await this.dependencies.index.verify(
-			active.versionId,
-			await this.dependencies.registry.expectedChunks(active.versionId),
-			this.dependencies.fingerprint,
-		);
-		await this.assertActivePointer(active);
+	}, target?: OpaqueIdentity): Promise<void> {
+		const confirmedTarget = target?.documentId === active.documentId && target.versionId === active.versionId;
+		try {
+			assertHash(
+				await this.dependencies.sources.readFinal(active.documentId, active.versionId),
+				active.contentHash,
+			);
+			await this.dependencies.index.verify(
+				active.versionId,
+				await this.dependencies.registry.expectedChunks(active.versionId),
+				this.dependencies.fingerprint,
+			);
+		} catch (error) {
+			// Concurrent retirement may have removed this version's evidence during verification.
+			if (confirmedTarget) await this.assertActivePointer(active, replacementStale);
+			throw error;
+		}
+		await this.assertActivePointer(active, confirmedTarget ? replacementStale : undefined);
 	}
 
 	private async assertActivePointer(active: OpaqueIdentity, failure = importFailure()): Promise<void> {

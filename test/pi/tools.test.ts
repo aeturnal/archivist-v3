@@ -1,3 +1,4 @@
+import { unlink } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import type { MessageEndEvent } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
@@ -1329,7 +1330,7 @@ it("reports replacement confirmations with active public mnemonics", async () =>
 	expect(JSON.stringify(report)).not.toMatch(/documentId|versionId|activeVersionId|contentHash|private[-.]/);
 });
 
-it("rejects legacy basename confirmation and asks for a fresh preview when stale", async () => {
+it("rejects legacy basename confirmation and asks for a fresh preview when an unknown ref has a missing source", async () => {
 	const app = await makeOfflineContainer({ embeddings: new DeterministicFakeEmbeddingProvider() });
 	const tools = createArchivistTools(app);
 	const first = await writeFixture(app.layout.home, "first/Guide.md", "original evidence");
@@ -1340,6 +1341,11 @@ it("rejects legacy basename confirmation and asks for a fresh preview when stale
 	if (!target) throw new Error("Expected an active target.");
 	const legacy = await executeTool(tools, "ingest_documents", { paths: [candidate], confirmReplacement: true });
 	expect(legacy.details).toEqual({ kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" });
+	await unlink(candidate);
+	const malformed = await executeTool(tools, "ingest_documents", {
+		paths: [candidate], replacement: { mnemonic: target.mnemonic, previewRef: "not-a-uuid" },
+	});
+	expect(malformed.details).toEqual({ kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" });
 	const stale = await executeTool(tools, "ingest_documents", {
 		paths: [candidate], replacement: { mnemonic: target.mnemonic, previewRef: "2365ccd2-a328-4e7b-b437-4c72ad4fea5d" },
 	});

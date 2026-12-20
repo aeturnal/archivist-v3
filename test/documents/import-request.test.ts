@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
 	appendFile,
 	mkdir,
@@ -15,9 +16,9 @@ import {
 	selectImportFiles,
 	type SelectedImportFile,
 } from "../../src/documents/import-request.js";
-import { temporaryDirectory, writeFixture } from "../helpers.js";
+import { makeLayer2Container, previewReplacement, temporaryDirectory, writeFixture } from "../helpers.js";
 
-const fileSystemProbe = vi.hoisted(() => ({ lstatCalls: 0 }));
+const fileSystemProbe = vi.hoisted(() => ({ lstatCalls: 0, deniedPath: undefined as string | undefined }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -25,6 +26,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 		...actual,
 		lstat: async (...arguments_: Parameters<typeof actual.lstat>) => {
 			fileSystemProbe.lstatCalls += 1;
+			if (arguments_[0] === fileSystemProbe.deniedPath) throw Object.assign(new Error("injected inaccessible source"), { code: "EACCES" });
 			return actual.lstat(...arguments_);
 		},
 	};
@@ -102,6 +104,31 @@ it("validates the strict TypeBox request before any filesystem access", async ()
 		});
 	}
 	expect(fileSystemProbe.lstatCalls).toBe(0);
+});
+
+it("rejects unknown refs without probing the filesystem and preserves operational selection errors", async () => {
+	const app = await makeLayer2Container();
+	await app.seedActive("guide.md", "target evidence");
+	const [target] = await app.registry.listActive();
+	if (!target) throw new Error("Expected an active target.");
+	const path = await writeFixture(app.layout.home, "candidate.md", "candidate evidence");
+	const confirmation = await previewReplacement(app.imports, path, target.mnemonic);
+	const invalidSource = {
+		code: "ARCHIVIST_IMPORT_SOURCE_INVALID",
+		message: "An import source must be a supported regular file or directory.",
+	};
+	fileSystemProbe.deniedPath = path;
+	try {
+		const before = fileSystemProbe.lstatCalls;
+		expect((await app.imports.import({ paths: [path], replacement: { mnemonic: target.mnemonic, previewRef: randomUUID() } })).items[0])
+			.toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_REPLACEMENT_STALE" } });
+		expect(fileSystemProbe.lstatCalls).toBe(before);
+		await expect(app.imports.import(confirmation)).rejects.toMatchObject(invalidSource);
+		await expect(app.imports.import({ paths: [path] })).rejects.toMatchObject(invalidSource);
+		await expect(app.imports.import({ paths: [path], replacement: { mnemonic: target.mnemonic } })).rejects.toMatchObject(invalidSource);
+	} finally {
+		fileSystemProbe.deniedPath = undefined;
+	}
 });
 
 it("rejects directory expansion and multiple paths for replacement", async () => {
