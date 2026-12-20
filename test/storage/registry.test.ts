@@ -478,6 +478,7 @@ it("returns records only through ready active joins", async () => {
 	const active = await registry.createPending(versionInput("active", layout.fingerprint, {
 		displayName: "Active.md",
 		contentHash: contentHash("active-private-hash"),
+		batch: { kind: "supplied", label: "Notes\0😀 end" },
 	}));
 	await advanceToIndexed(registry, active.versionId, 1);
 	await registry.activateReady(active.versionId);
@@ -488,6 +489,7 @@ it("returns records only through ready active joins", async () => {
 		displayName: "Active.md",
 		normalizedName: "active.md",
 		activeVersionId: "ver_active",
+		batchLabel: "Notes\0😀 end",
 		mediaType: "text/markdown",
 		chunkCount: 1,
 	} as const;
@@ -496,9 +498,10 @@ it("returns records only through ready active joins", async () => {
 		...active,
 		state: "ready",
 		actualChunkCount: 1,
-		batchLabel: "Fixture",
+		batchLabel: "Notes\0😀 end",
 	});
 	expect(await registry.listActive()).toEqual([summary]);
+	expect(await registry.getActiveByVersionIds([active.versionId])).toEqual([summary]);
 	expect(await registry.listActiveVersionIds()).toEqual(["ver_active"]);
 	expect(await registry.findByNormalizedName("inactive.md")).toBeUndefined();
 	expect(await registry.findByNormalizedName("active.md")).toEqual(summary);

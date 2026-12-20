@@ -37,6 +37,7 @@ const documentSummary = {
 	displayName: "Document",
 	normalizedName: "document.md",
 	activeVersionId: "version-1",
+	batchLabel: "Batch\0😀",
 	mediaType: "text/markdown",
 	chunkCount: 1,
 } as const;
@@ -319,6 +320,11 @@ describe("public removal mnemonic", () => {
 	});
 });
 
+it("requires a batch label in document summaries", () => {
+	const { batchLabel: _batchLabel, ...withoutLabel } = documentSummary;
+	expect(Value.Check(DocumentSummarySchema, withoutLabel)).toBe(false);
+});
+
 describe("document summary mnemonic", () => {
 	it.each([
 		"mn1:senso-udell-coarb-3389",
@@ -339,7 +345,7 @@ describe("document summary mnemonic", () => {
 });
 
 describe("import bounds", () => {
-	it.each([["", false], ["  Q4 Notes  ", true], ["  ", true]] as const)(
+	it.each([["", false], ["  Q4 Notes  ", true], ["  ", true], ["A\0😀", true], ["\ud800", false], ["\udc00", false], ["x\ud800y", false]] as const)(
 		"validates batch label %j as %s",
 		(batchLabel, expected) => {
 			expect(Value.Check(ImportRequestSchema, {

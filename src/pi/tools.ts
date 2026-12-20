@@ -310,10 +310,11 @@ export function createArchivistTools(
 					const documents = await container.registry.listActive();
 					const stoppedAfterCall = cancelled(signal);
 					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
-					const publicDocuments = documents.map(({ mnemonic, displayName, normalizedName, mediaType, chunkCount }) => ({
+					const publicDocuments = documents.map(({ mnemonic, displayName, normalizedName, batchLabel, mediaType, chunkCount }) => ({
 						mnemonic,
 						displayName,
 						normalizedName,
+						batchLabel,
 						mediaType,
 						chunkCount,
 					}));
@@ -321,7 +322,7 @@ export function createArchivistTools(
 						publicDocuments.length === 0
 							? "No active documents."
 							: publicDocuments.map((document) =>
-								`[${document.mnemonic}] ${document.displayName} — ${document.mediaType} — ${document.chunkCount} chunks`,
+								`[${document.mnemonic}] ${document.displayName} — ${document.batchLabel} — ${document.mediaType} — ${document.chunkCount} chunks`,
 							).join("\n"),
 						{ kind: "documents" as const, documents: publicDocuments },
 					);

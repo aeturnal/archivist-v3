@@ -402,7 +402,7 @@ export const ImportRequestSchema = Type.Object(
 		}),
 		confirmReplacement: Type.Boolean(),
 		confirmBatch: Type.Optional(Type.Boolean()),
-		batchLabel: Type.Optional(Type.String({ minLength: 1 })),
+		batchLabel: Type.Optional(Type.String({ minLength: 1, pattern: "^[^\\uD800-\\uDFFF]*(?![\\s\\S])" })),
 	},
 	{ additionalProperties: false },
 );
@@ -415,6 +415,7 @@ export const DocumentSummarySchema = Type.Object(
 		displayName: Type.String({ minLength: 1 }),
 		normalizedName: Type.String({ minLength: 1 }),
 		activeVersionId: VersionIdSchema,
+		batchLabel: Type.String({ minLength: 1 }),
 		mediaType: Type.Union([
 			Type.Literal("text/markdown"),
 			Type.Literal("text/plain"),

@@ -731,6 +731,7 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	const ingested = await executeTool(tools, "ingest_documents", {
 		paths: [originalPath],
 		confirmReplacement: false,
+		batchLabel: "  Batch\0😀 end  ",
 	});
 	expect(JSON.stringify(ingested)).not.toContain(originalPath);
 	expect(JSON.stringify(ingested)).not.toContain("hash");
@@ -748,14 +749,15 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 
 	const listed = await executeTool(tools, "list_documents", {});
 	expect(listed.details).toMatchObject({
-		documents: [{ mnemonic: expect.any(String), displayName: "source.md" }],
+		documents: [{ mnemonic: expect.any(String), displayName: "source.md", batchLabel: "  Batch\0😀 end  " }],
 	});
-	expect(JSON.stringify(listed.details)).not.toMatch(/documentId|versionId|activeVersionId|contentHash/);
+	expect(JSON.stringify(listed)).not.toContain(originalPath);
+	expect(JSON.stringify(listed)).not.toMatch(/documentId|versionId|activeVersionId|contentHash/i);
 	const mnemonic = (listed.details as { documents: Array<{ mnemonic: string }> }).documents[0]!.mnemonic;
 	expect(listed).toMatchObject({
 		content: [{
 			type: "text",
-			text: expect.stringContaining(`[${mnemonic}] source.md`),
+			text: `[${mnemonic}] source.md —   Batch\0😀 end   — text/markdown — 1 chunks`,
 		}],
 	});
 	const inspected = await executeTool(tools, "inspect_document", { mnemonic: `  ${mnemonic}\n` });
