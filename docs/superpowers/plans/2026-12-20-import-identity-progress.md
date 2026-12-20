@@ -67,4 +67,32 @@ Final Windows focused gates:
 | `npm test -- test/e2e --maxWorkers=1` | 0 | 10 / 0 / 1 |
 | `npm test -- test/evaluation/scifact-setup.test.ts test/scripts/setup-scifact-eval.test.ts --maxWorkers=1` | 1 | 17 / 1 / 0 |
 
-Residual failures reproduced on the baseline; the suites are not green. Stop before Task 15 pending approval to carry those baseline failures into independent branch review. No merge, push, installation, live provider, migration, or release sign-off.
+Residual failures reproduced on the baseline; the suites are not green. The user approved carrying these failures into independent branch review only. No merge, push, installation, live provider, migration, or release sign-off.
+
+## Task 15 — independent final branch review
+
+Independent reviewer job-13 reviewed exact committed range `91957a21cd05f873e153f3e2bc404d344f5002e8..824002d3c8e6a975f1cc1ccb7aac0deb1d87d6d4` and requested three changes. A single fix wave (`b43d590f81da74dbc72edec6d4d175d8ddb8877d`, job-14) and scoped re-review cover the updated committed code range. The reviewer confirmed all three original findings addressed:
+
+| Finding | Disposition |
+|---|---|
+| Medium: staged-only cleanup could delete an occupied final when the staged name was gone; pre-existing, newly reachable through the insert-race path | Staged-only records now delete only staged files. Reopen regressions cover present and missing staged entries and keep the occupied final. |
+| Medium: duplicate or mnemonic-collision check could mask a stale replacement target | Check the expected active pointer before uniqueness for replacements only. Regressions cover pending and retained inactive content and mnemonic collision; add error precedence is unchanged. |
+| Low: replacement success reported the incoming normalized filename, not the target's retained name | Both normal and cleanup-pending success report the retained name; mixed-name fixtures cover both. |
+
+The missing-source skip test now directly asserts that staging did not run. Generated-label continuation after removal of all earlier rows remains covered at registry level only; the extra import-level case is deferred.
+
+**One low finding remains:** staged-only cleanup can leave an empty managed document directory after a duplicate race. It does not leave an untracked document or vector in the reviewed path, and deleting an unrelated final is worse than leaving an empty folder. Defer nonrecursive empty-folder removal; repeated races can accumulate empty directories. This is an explicit disposition, not a claim of a findings-free review. No additional code changes are authorized by the disposition.
+
+### Reverification of `b43d590`
+
+Targeted fix tests first ran on the prior implementation and produced seven expected failures; with the fix they report eight passes (including the no-staging assertion that already held). Exact selector:
+
+```sh
+npm test -- test/documents/recovery.test.ts test/storage/registry-lifecycle.test.ts test/documents/durable-import.test.ts --maxWorkers=1 -t 'preserves an occupied final across reopen|reports a stale replacement before checking|uses the target display name and incoming extension|activates once then leaves durable cleanup|fails a known duplicate with a missing managed source'
+```
+
+`npm run typecheck` and `npm run build` exited 0 on both OSes. Debian `npm test -- test/documents test/storage/registry-lifecycle.test.ts test/e2e --maxWorkers=1` exited 0 (315 passed, 3 skipped). Final Debian full shards with the Task 14 commands: **1,339 passed, 2 failed, 8 skipped** (245/0/1, 365/0/1, 340/2/4, 389/0/2 by shard); the two policy assertions match baseline. The offline real Docling smoke command above passed again on both platforms (one passed, one filtered each).
+
+Windows `npm test -- test/documents test/storage test/e2e --maxWorkers=1` exited 1 (375 passed, 1 failed, 19 skipped), solely the baseline registry teardown `EBUSY`. `npm test -- test/documents test/storage/registry-lifecycle.test.ts --maxWorkers=1` passed (290 passed, 16 skipped). Final Windows full shards with the Task 14 commands: **1,266 passed, 29 failed, 52 skipped** (231/4/10, 352/3/11, 317/16/13, 366/6/18 by shard); all 31 failure-title/leading-error pairs, including teardown, matched unchanged `91957a2`. One previous Windows failure did not recur. Raw Windows evidence: `task-15-win-*.log` in the ignored SDD workspace. Raw Debian and smoke evidence: OS temp `archivist-task14-22zIXf/task15`.
+
+**Review disposition:** original findings addressed, one low empty-directory finding deferred with the limit above. The reviewed product tip is `b43d590`; the subsequent review-verdict commit changes only this evidence ledger and is outside that product range. Neither full suite is green, and offline restart smoke does not establish Windows power-loss durability. Leave the branch and worktree in place; no local integration, push, installation, or release was authorized.
