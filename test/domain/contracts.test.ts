@@ -95,7 +95,7 @@ const validSchemas: readonly [string, TSchema, unknown][] = [
 	[
 		"import request",
 		ImportRequestSchema,
-		{ paths: ["/tmp/document.md"], confirmReplacement: false },
+		{ paths: ["/tmp/document.md"] },
 	],
 	["document summary", DocumentSummarySchema, documentSummary],
 	[
@@ -345,11 +345,24 @@ describe("document summary mnemonic", () => {
 });
 
 describe("import bounds", () => {
+	it("accepts only the strict replacement shape and an optional UUID reference", () => {
+		const paths = ["/tmp/document.md"];
+		const mnemonic = "senso-udell-coarb-3389";
+		const previewRef = "2365ccd2-a328-4e7b-b437-4c72ad4fea5d";
+		for (const replacement of [{ mnemonic }, { mnemonic, previewRef }]) {
+			expect(Value.Check(ImportRequestSchema, { paths, replacement })).toBe(true);
+		}
+		for (const replacement of [{ previewRef }, { mnemonic, previewRef: "not-a-uuid" },
+			{ mnemonic, previewRef: `${previewRef}\n` }, { mnemonic, previewRef, documentId: "internal" }]) {
+			expect(Value.Check(ImportRequestSchema, { paths, replacement })).toBe(false);
+		}
+		expect(Value.Check(ImportRequestSchema, { paths, confirmReplacement: false })).toBe(false);
+	});
 	it.each([["", false], ["  Q4 Notes  ", true], ["  ", true], ["A\0😀", true], ["\ud800", false], ["\udc00", false], ["x\ud800y", false]] as const)(
 		"validates batch label %j as %s",
 		(batchLabel, expected) => {
 			expect(Value.Check(ImportRequestSchema, {
-				paths: ["/tmp/document.md"], confirmReplacement: false, batchLabel,
+				paths: ["/tmp/document.md"], batchLabel,
 			})).toBe(expected);
 		},
 	);
@@ -362,7 +375,6 @@ describe("import bounds", () => {
 		expect(
 			Value.Check(ImportRequestSchema, {
 				paths: Array.from({ length: pathCount }, (_, index) => `/tmp/${index}`),
-				confirmReplacement: false,
 			}),
 		).toBe(expected);
 	});
@@ -512,7 +524,7 @@ const unknownPropertyCases: readonly [string, TSchema, unknown][] = [
 	[
 		"import request",
 		ImportRequestSchema,
-		{ paths: ["/tmp/document.md"], confirmReplacement: false, unknown: true },
+		{ paths: ["/tmp/document.md"], unknown: true },
 	],
 	[
 		"document summary",

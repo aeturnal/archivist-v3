@@ -503,8 +503,7 @@ it("returns records only through ready active joins", async () => {
 	expect(await registry.listActive()).toEqual([summary]);
 	expect(await registry.getActiveByVersionIds([active.versionId])).toEqual([summary]);
 	expect(await registry.listActiveVersionIds()).toEqual(["ver_active"]);
-	expect(await registry.findByNormalizedName("inactive.md")).toBeUndefined();
-	expect(await registry.findByNormalizedName("active.md")).toEqual(summary);
+	expect(await registry.getActive(inactive.documentId)).toBeUndefined();
 	expect(await registry.inspect(inactive.documentId)).toBeUndefined();
 	expect(await registry.inspect(active.documentId)).toEqual({
 		...summary,
@@ -664,7 +663,7 @@ it("discards only a failed never-active version and then its empty inactive docu
 
 	await registry.discardFailedNeverActiveVersion(failed.versionId);
 
-	expect(await registry.findByNormalizedName(failed.normalizedName)).toBeUndefined();
+	expect(await registry.getActive(failed.documentId)).toBeUndefined();
 	await expect(
 		registry.createPending({
 			...failed,
@@ -732,7 +731,7 @@ it("rejects ready, active, and wrong-state versions without deleting another ver
 	} finally {
 		database.close();
 	}
-	expect((await registry.findByNormalizedName(active.normalizedName))?.activeVersionId).toBe(
+	expect((await registry.getActive(active.documentId))?.versionId).toBe(
 		active.versionId,
 	);
 });

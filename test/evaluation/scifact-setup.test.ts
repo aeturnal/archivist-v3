@@ -84,6 +84,8 @@ function fakeApp(
 						items: request.paths.map((path) => ({
 							normalizedName: byPath.get(path)?.normalizedName ?? "unknown.md",
 							mnemonic: "fixture-mnemonic",
+							displayName: byPath.get(path)?.normalizedName ?? "unknown.md",
+							previewRef: "2365ccd2-a328-4e7b-b437-4c72ad4fea5d",
 							outcome: "replacement_confirmation_required" as const,
 						})),
 					};
@@ -165,7 +167,6 @@ it("previews without provider cost and then resumes only missing prepared paths"
 	});
 	expect(importRequests).toEqual([{
 		paths: [source.documents[1]!.absolutePath],
-		confirmReplacement: false,
 		confirmBatch: true,
 	}]);
 

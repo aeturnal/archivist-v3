@@ -240,9 +240,6 @@ export interface CorpusRegistry {
 	countActiveDocuments(): Promise<number>;
 	listActive(): Promise<readonly DocumentSummary[]>;
 	listActiveVersionIds(): Promise<readonly VersionId[]>;
-	findByNormalizedName(
-		normalizedName: string,
-	): Promise<DocumentSummary | undefined>;
 	findActiveByContentHash(contentHash: string): Promise<ReadyDocumentVersion | undefined>;
 	findActiveByMnemonic(mnemonic: DocumentMnemonic): Promise<ReadyDocumentVersion | undefined>;
 	inspect(documentId: DocumentId): Promise<DocumentInspection | undefined>;
@@ -400,8 +397,11 @@ export const ImportRequestSchema = Type.Object(
 			minItems: 1,
 			maxItems: 250,
 		}),
-		confirmReplacement: Type.Boolean(),
 		confirmBatch: Type.Optional(Type.Boolean()),
+		replacement: Type.Optional(Type.Object({
+			mnemonic: Type.Unsafe<DocumentMnemonic>(Type.String({ minLength: 1 })),
+			previewRef: Type.Optional(Type.String({ format: "uuid" })),
+		}, { additionalProperties: false })),
 		batchLabel: Type.Optional(Type.String({ minLength: 1, pattern: "^[^\\uD800-\\uDFFF]*(?![\\s\\S])" })),
 	},
 	{ additionalProperties: false },

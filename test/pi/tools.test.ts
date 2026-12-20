@@ -174,7 +174,7 @@ it("permits only current successful evidence pairs and rejects stale reads befor
 		"scope.md",
 		"# Scope\nCurrent request evidence.",
 	);
-	await app.imports.import({ paths: [source], confirmReplacement: false });
+	await app.imports.import({ paths: [source] });
 	const gate = new SearchTurnGate();
 	const turn = new PublicationTurn();
 	const tools = createArchivistTools(app, gate, turn);
@@ -292,7 +292,7 @@ it("submits a validated answer from two recorded searches without exposing its p
 		"second.md",
 		"# Second\nSecond document unique evidence.",
 	);
-	await app.imports.import({ paths: [firstPath, secondPath], confirmReplacement: false });
+	await app.imports.import({ paths: [firstPath, secondPath] });
 	const turn = new PublicationTurn();
 	const tools = createArchivistTools(app, new SearchTurnGate(), turn);
 	const first = await executeTool(tools, "search_corpus", { question: "first document unique evidence" });
@@ -404,7 +404,7 @@ it("keeps Pi validation output and renders a valid second submission in the agen
 	]);
 	const app = await makeOfflineContainer({ embeddings: new DeterministicFakeEmbeddingProvider() });
 	const source = await writeFixture(app.layout.home, "loop.md", "# Loop\nExact loop evidence.");
-	await app.imports.import({ paths: [source], confirmReplacement: false });
+	await app.imports.import({ paths: [source] });
 	const searched = await app.search.search("exact loop evidence");
 	if (searched.kind !== "success" || searched.results[0] === undefined) throw new Error("Expected issued evidence.");
 	const turn = new PublicationTurn();
@@ -504,7 +504,7 @@ it("allows one corrected grounded-answer submission through trusted rendering", 
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
 	const source = await writeFixture(app.layout.home, "correction.md", "# Correction\nExact evidence.");
-	await app.imports.import({ paths: [source], confirmReplacement: false });
+	await app.imports.import({ paths: [source] });
 	const turn = new PublicationTurn();
 	const tools = createArchivistTools(app, new SearchTurnGate(), turn);
 	const search = await executeTool(tools, "search_corpus", { question: "exact evidence" });
@@ -542,7 +542,7 @@ it("classifies an exact quote mismatch", async () => {
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
 	const source = await writeFixture(app.layout.home, "quote.md", "# Quote\nExact evidence.");
-	await app.imports.import({ paths: [source], confirmReplacement: false });
+	await app.imports.import({ paths: [source] });
 	const turn = new PublicationTurn();
 	const tools = createArchivistTools(app, new SearchTurnGate(), turn);
 	const search = await executeTool(tools, "search_corpus", { question: "exact evidence" });
@@ -702,7 +702,7 @@ it("validates every schema before calling a service", async () => {
 	app.corpus.rebuild = async () => (calls.rebuild += 1, {} as never);
 
 	for (const [name, input] of [
-		["ingest_documents", { paths: [], confirmReplacement: false }],
+		["ingest_documents", { paths: [] }],
 		["list_documents", { extra: true }],
 		["inspect_document", { mnemonic: "", extra: true }],
 		["search_corpus", { question: "", extra: true }],
@@ -730,7 +730,6 @@ it("returns only logical metadata, complete issued evidence, and redacted errors
 	);
 	const ingested = await executeTool(tools, "ingest_documents", {
 		paths: [originalPath],
-		confirmReplacement: false,
 		batchLabel: "  Batch\0😀 end  ",
 	});
 	expect(JSON.stringify(ingested)).not.toContain(originalPath);
@@ -869,7 +868,7 @@ it("renders nonterminal redacted removal previews for invalid and unknown mnemon
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
 	const source = await writeFixture(app.layout.home, "fixture.md", "# Fixture\ntext");
-	await app.imports.import({ paths: [source], confirmReplacement: false });
+	await app.imports.import({ paths: [source] });
 	const active = (await app.registry.listActive())[0];
 	if (active === undefined) throw new Error("Expected an active document.");
 	const version = await app.registry.getActive(active.documentId);
@@ -910,7 +909,7 @@ it("renders lean status and requires explicit administration confirmation", asyn
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
 	const source = await writeFixture(app.layout.home, "guide.md", "# Guide\ntext");
-	await app.imports.import({ paths: [source], confirmReplacement: false });
+	await app.imports.import({ paths: [source] });
 	const active = (await app.registry.listActive())[0];
 	if (active === undefined) throw new Error("Expected an active document.");
 	const tools = createArchivistTools(app);
@@ -1162,7 +1161,7 @@ it("preserves evidence read count and deadline errors", async () => {
 	});
 	const tools = createArchivistTools(app);
 	const path = await writeFixture(app.layout.home, "limits.md", "# Limits\nExact limit evidence.");
-	await executeTool(tools, "ingest_documents", { paths: [path], confirmReplacement: false });
+	await executeTool(tools, "ingest_documents", { paths: [path] });
 	const search = await executeTool(tools, "search_corpus", { question: "limit evidence" });
 	const details = search.details as { queryRunId: string; evidence: Array<{ evidenceId: string }> };
 	const evidenceId = details.evidence[0]!.evidenceId;
@@ -1217,7 +1216,6 @@ it("redacts unknown ingest item failure codes to ARCHIVIST_TOOL_FAILED", async (
 
 	const report = await executeTool(tools, "ingest_documents", {
 		paths: ["private.md"],
-		confirmReplacement: false,
 	});
 	expect(report.details).toEqual({
 		kind: "ingest",
@@ -1256,7 +1254,6 @@ it("redacts mixed ingest results and terminates with counts and public failure c
 
 	const report = await executeTool(tools, "ingest_documents", {
 		paths: ["private.md"],
-		confirmReplacement: false,
 	});
 	expect(report).toMatchObject({
 		content: [{
@@ -1296,32 +1293,63 @@ it("reports replacement confirmations with active public mnemonics", async () =>
 	app.imports.import = async () => ({
 		items: [{
 			normalizedName: "guide.md",
+			displayName: "Guide.MD",
 			mnemonic: "senso-udell-coarb-3389" as const,
+			previewRef: "2365ccd2-a328-4e7b-b437-4c72ad4fea5d",
 			outcome: "replacement_confirmation_required" as const,
+			documentId: "private-doc",
+			versionId: "private-version",
+			contentHash: "private-hash",
+			originalPath: "private.md",
 		}],
 	});
 
 	const report = await executeTool(tools, "ingest_documents", {
 		paths: ["private.md"],
-		confirmReplacement: false,
+		replacement: { mnemonic: "senso-udell-coarb-3389" },
 	});
 
 	expect(report).toMatchObject({
 		content: [{
 			type: "text",
-			text: "Document ingestion completed: 0 imported, 0 skipped, 0 failed; 1 replacement confirmation required.\n[senso-udell-coarb-3389] guide.md — replacement confirmation required",
+			text: expect.stringContaining("[senso-udell-coarb-3389] Guide.MD — replacement confirmation required\nPreview reference: 2365ccd2-a328-4e7b-b437-4c72ad4fea5d"),
 		}],
 		details: {
 			kind: "ingest",
 			items: [{
 				normalizedName: "guide.md",
 				mnemonic: "senso-udell-coarb-3389",
+				displayName: "Guide.MD",
+				previewRef: "2365ccd2-a328-4e7b-b437-4c72ad4fea5d",
 				outcome: "replacement_confirmation_required",
 			}],
 		},
 		terminate: true,
 	});
-	expect(JSON.stringify(report)).not.toMatch(/documentId|versionId|activeVersionId|contentHash|private\.md/);
+	expect(JSON.stringify(report)).not.toMatch(/documentId|versionId|activeVersionId|contentHash|private[-.]/);
+});
+
+it("rejects legacy basename confirmation and asks for a fresh preview when stale", async () => {
+	const app = await makeOfflineContainer({ embeddings: new DeterministicFakeEmbeddingProvider() });
+	const tools = createArchivistTools(app);
+	const first = await writeFixture(app.layout.home, "first/Guide.md", "original evidence");
+	const candidate = await writeFixture(app.layout.home, "next/Guide.md", "different evidence");
+	await app.imports.import({ paths: [first] });
+	const active = await app.registry.listActive();
+	const [target] = active;
+	if (!target) throw new Error("Expected an active target.");
+	const legacy = await executeTool(tools, "ingest_documents", { paths: [candidate], confirmReplacement: true });
+	expect(legacy.details).toEqual({ kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" });
+	const stale = await executeTool(tools, "ingest_documents", {
+		paths: [candidate], replacement: { mnemonic: target.mnemonic, previewRef: "2365ccd2-a328-4e7b-b437-4c72ad4fea5d" },
+	});
+	expect(stale).toMatchObject({
+		content: [{ type: "text", text: expect.stringMatching(/preview again/i) }],
+		details: { kind: "ingest", items: [{ outcome: "failed", code: "ARCHIVIST_REPLACEMENT_STALE" }] },
+		terminate: true,
+	});
+	expect(JSON.stringify(stale)).not.toContain(candidate);
+	expect(await app.registry.listActive()).toEqual(active);
 });
 
 it("reports only a safe pending-cleanup count for committed imports", async () => {
@@ -1347,7 +1375,6 @@ it("reports only a safe pending-cleanup count for committed imports", async () =
 
 	const report = await executeTool(tools, "ingest_documents", {
 		paths: ["private.md"],
-		confirmReplacement: false,
 	});
 
 	expect(report).toMatchObject({
@@ -1398,7 +1425,6 @@ it("summarizes all-imported batches as terminal redacted results", async () => {
 
 	const report = await executeTool(tools, "ingest_documents", {
 		paths: ["private.md"],
-		confirmReplacement: false,
 	});
 
 	expect(report).toMatchObject({
@@ -1448,7 +1474,6 @@ it("summarizes all-failed batches with only public codes and terminates", async 
 
 	const report = await executeTool(tools, "ingest_documents", {
 		paths: ["private.md"],
-		confirmReplacement: false,
 	});
 
 	expect(report).toMatchObject({
@@ -1487,7 +1512,6 @@ it("terminates with redacted failure message when import fails", async () => {
 
 	const report = await executeTool(tools, "ingest_documents", {
 		paths: ["private.md"],
-		confirmReplacement: false,
 	});
 
 	expect(report).toMatchObject({
@@ -1589,7 +1613,7 @@ it("returns canceled nonterminal when awaited work resolves after abort for repr
 	const scenarios = [
 		{
 			name: "ingest_documents",
-			input: { paths: ["fixture.md"], confirmReplacement: false } as const,
+			input: { paths: ["fixture.md"] } as const,
 			entered: ingestCalled.promise,
 			settled: ingestSettled,
 			resolve: () => ingestResult.resolve({ items: [] }),
@@ -1632,7 +1656,6 @@ it("preserves cancellation when an in-flight import rejects after abort", async 
 	const controller = new AbortController();
 	const pending = executeTool(tools, "ingest_documents", {
 		paths: ["private.md"],
-		confirmReplacement: false,
 	}, controller.signal);
 
 	await entered.promise;
@@ -1803,7 +1826,7 @@ it("rejects pre-aborted calls for all tools without service access", async () =>
 	controller.abort();
 
 	for (const [name, input] of [
-		["ingest_documents", { paths: ["fixture.md"], confirmReplacement: false }],
+		["ingest_documents", { paths: ["fixture.md"] }],
 		["list_documents", {}],
 		["inspect_document", { mnemonic: "senso-udell-coarb-3389" }],
 		["search_corpus", { question: "fixture" }],

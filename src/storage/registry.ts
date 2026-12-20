@@ -103,6 +103,12 @@ function isStableError(error: unknown): error is StableError {
 		typeof error.code === "string" && error.code.startsWith("ARCHIVIST_") &&
 		"message" in error && typeof error.message === "string";
 }
+function replacementStale(): StableError {
+	return {
+		code: "ARCHIVIST_REPLACEMENT_STALE",
+		message: "The replacement preview is stale; choose the current citation ID and preview again.",
+	};
+}
 function publicError(error: unknown): StableError { return isStableError(error) ? error : registryError(); }
 function requiredString(row: SqlRow, field: string): string {
 	const value = row[field];
@@ -329,7 +335,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 					throw mnemonicCollision();
 				}
 				const existing = this.database.prepare(`
-					SELECT d.active_version_id, v.state AS active_state
+					SELECT d.active_version_id, d.normalized_name, d.display_name, v.state AS active_state
 					FROM documents AS d
 					LEFT JOIN document_versions AS v
 						ON v.document_id = d.document_id AND v.version_id = d.active_version_id
@@ -342,17 +348,22 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 					existing.active_version_id !== input.expectedActiveVersionId ||
 					existing.active_state !== "ready"
 				) {
-					throw registryError();
+					throw replacementStale();
 				}
 				const batchLabel = this.allocateBatchLabel(batch);
 				const now = Date.now();
-				this.database.prepare(`INSERT INTO documents (document_id, normalized_name, display_name, active_version_id, created_at, updated_at)
-					VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(document_id) DO UPDATE SET normalized_name = excluded.normalized_name, display_name = excluded.display_name, updated_at = excluded.updated_at`)
-					.run(input.documentId, input.normalizedName, input.displayName, now, now);
+				if (existing === undefined) {
+					this.database.prepare(`INSERT INTO documents (document_id, normalized_name, display_name, active_version_id, created_at, updated_at)
+						VALUES (?, ?, ?, NULL, ?, ?)`).run(input.documentId, input.normalizedName, input.displayName, now, now);
+				}
 				this.database.prepare(`INSERT INTO document_versions (version_id, document_id, mnemonic, content_hash, media_type, state, expected_chunk_count, actual_chunk_count, index_fingerprint, stable_error_code, created_at, updated_at, verification_completed_at, expected_active_version_id, batch_label, generated_batch_id)
 					VALUES (?, ?, ?, ?, ?, 'pending', ?, NULL, ?, NULL, ?, ?, NULL, ?, ?, ?)`)
 					.run(input.versionId, input.documentId, input.mnemonic, input.contentHash, input.mediaType, input.expectedChunkCount, input.indexFingerprint, now, now, input.expectedActiveVersionId ?? null, batchLabel, batch.kind === "generated" ? batch.batchId : null);
-				return { ...version, state: "pending", batchLabel };
+				return {
+					...version, state: "pending", batchLabel,
+					normalizedName: existing === undefined ? input.normalizedName : requiredString(existing, "normalized_name"),
+					displayName: existing === undefined ? input.displayName : requiredString(existing, "display_name"),
+				};
 			});
 		} catch (error) { throw publicError(error); }
 	}
@@ -425,10 +436,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 			const documentId = requiredString(row, "document_id");
 			const previous = this.database.prepare("SELECT active_version_id FROM documents WHERE document_id = ?").get(documentId) as SqlRow | undefined;
 			if (previous === undefined) throw registryError();
-			if (previous.active_version_id !== row.expected_active_version_id) throw {
-				code: "ARCHIVIST_REPLACEMENT_STALE",
-				message: "The replacement preview is stale; choose the current citation ID and preview again.",
-			};
+			if (previous.active_version_id !== row.expected_active_version_id) throw replacementStale();
 			this.database.prepare("UPDATE document_versions SET state = 'ready', updated_at = ? WHERE version_id = ? AND state = 'indexed'").run(now, versionId);
 			this.database.prepare("UPDATE documents SET active_version_id = ?, updated_at = ? WHERE document_id = ?").run(versionId, now, documentId);
 			let cleanupId: string | undefined;
@@ -445,7 +453,6 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	async countActiveDocuments(): Promise<number> { try { return requiredNumber(this.database.prepare("SELECT COUNT(*) AS count FROM documents WHERE active_version_id IS NOT NULL").get() as SqlRow, "count"); } catch (error) { throw publicError(error); } }
 	async listActive(): Promise<readonly DocumentSummary[]> { try { return this.activeSummaries().map((row) => this.readSummary(row)); } catch (error) { throw publicError(error); } }
 	async listActiveVersionIds(): Promise<readonly VersionId[]> { try { return this.activeSummaries().map((row) => this.readSummary(row).activeVersionId); } catch (error) { throw publicError(error); } }
-	async findByNormalizedName(normalizedName: string): Promise<DocumentSummary | undefined> { try { const row = this.database.prepare(`${this.activeSummarySql()} WHERE d.normalized_name = ? LIMIT 1`).get(normalizedName) as SqlRow | undefined; return row === undefined ? undefined : this.readSummary(row); } catch (error) { throw publicError(error); } }
 	async findActiveByContentHash(contentHash: string): Promise<ReadyDocumentVersion | undefined> { try { const row = this.database.prepare(`${this.versionSql()} WHERE d.active_version_id = v.version_id AND v.state = 'ready' AND v.content_hash = ? LIMIT 1`).get(contentHash) as SqlRow | undefined; return row === undefined ? undefined : this.readReadyVersion(row); } catch (error) { throw publicError(error); } }
 	async findActiveByMnemonic(mnemonic: DocumentMnemonic): Promise<ReadyDocumentVersion | undefined> { try { const row = this.database.prepare(`${this.versionSql()} WHERE d.active_version_id = v.version_id AND v.state = 'ready' AND v.mnemonic = ? LIMIT 1`).get(mnemonic) as SqlRow | undefined; return row === undefined ? undefined : this.readReadyVersion(row); } catch (error) { throw publicError(error); } }
 	async inspect(documentId: DocumentId): Promise<DocumentInspection | undefined> { try { const row = this.database.prepare(`SELECT d.document_id, v.mnemonic, v.content_hash, d.display_name, d.normalized_name, d.active_version_id, v.media_type, v.actual_chunk_count AS chunk_count, CAST(v.batch_label AS BLOB) AS batch_label, v.state FROM documents AS d JOIN document_versions AS v ON v.document_id = d.document_id AND v.version_id = d.active_version_id AND v.state = 'ready' WHERE d.document_id = ? LIMIT 1`).get(documentId) as SqlRow | undefined; return row === undefined ? undefined : this.readInspection(row); } catch (error) { throw publicError(error); } }

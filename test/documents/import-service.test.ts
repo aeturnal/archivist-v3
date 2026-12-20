@@ -17,7 +17,7 @@ import type {
 } from "../../src/documents/docling-worker-client.js";
 import type { DoclingChunkDraft } from "../../src/documents/docling-chunks.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
-import { makeOfflineImportService, replaceLanceChunk, writeFixture } from "../helpers.js";
+import { makeOfflineImportService, replaceDocument, replaceLanceChunk, writeFixture } from "../helpers.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
 import { nonVectorChunkPayloadDigest } from "../../src/storage/chunk-payload.js";
 
@@ -433,7 +433,6 @@ it("shares one session across selected Markdown and text files and closes it aft
 
 	const report = await app.imports.import({
 		paths: [text, markdown],
-		confirmReplacement: false,
 	});
 
 	expect(report.items.map((item) => item.outcome)).toEqual(["imported", "imported"]);
@@ -472,7 +471,6 @@ it("closes after a worker failure, cleans that item, and continues the selected 
 
 	const report = await app.imports.import({
 		paths: [continued, failed],
-		confirmReplacement: false,
 	});
 
 	expect(report).toEqual({
@@ -498,7 +496,7 @@ it("closes after a worker failure, cleans that item, and continues the selected 
 		"chunk:text/plain",
 		"close",
 	]);
-	expect(await app.registry.findByNormalizedName("alpha.md")).toBeUndefined();
+	expect(await app.registry.listActive()).toEqual([expect.objectContaining({ displayName: "beta.txt" })]);
 	expect(await app.registry.listIncomplete(10)).toEqual([]);
 	expect(await app.registry.listPendingCleanup(10)).toEqual([]);
 	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
@@ -515,7 +513,6 @@ it("fails zero worker candidates before requesting embeddings", async () => {
 
 	const report = await app.imports.import({
 		paths: [original],
-		confirmReplacement: false,
 	});
 
 	expect(report).toEqual({
@@ -530,7 +527,7 @@ it("fails zero worker candidates before requesting embeddings", async () => {
 	});
 	expect(embeddings.inputs).toEqual([]);
 	expect(chunker.closeCalls).toBe(1);
-	expect(await app.registry.findByNormalizedName("empty.md")).toBeUndefined();
+	expect(await app.registry.listActive()).toEqual([]);
 });
 
 it("embeds contextual text while Lance stores canonical text with the injected chunking version", async () => {
@@ -550,7 +547,7 @@ it("embeds contextual text while Lance stores canonical text with the injected c
 	});
 	const original = await writeFixture(app.layout.home, "canonical.md", "Original input.");
 
-	await app.imports.import({ paths: [original], confirmReplacement: false });
+	await app.imports.import({ paths: [original] });
 	const [queryVector] = await new DeterministicFakeEmbeddingProvider().embed([
 		embeddingText,
 	]);
@@ -585,17 +582,19 @@ it("imports a new version, skips identical content, and preserves changed active
 	);
 
 	expect(
-		(await app.imports.import({ paths: [first], confirmReplacement: false }))
+		(await app.imports.import({ paths: [first] }))
 			.items[0]?.outcome,
 	).toBe("imported");
 	expect(
-		(await app.imports.import({ paths: [same], confirmReplacement: false }))
+		(await app.imports.import({ paths: [same] }))
 			.items[0]?.outcome,
 	).toBe("skipped");
-	expect(
-		(await app.imports.import({ paths: [changed], confirmReplacement: false }))
-			.items[0]?.outcome,
-	).toBe("replacement_confirmation_required");
+	const before = await app.registry.listActive();
+	expect((await app.imports.import({ paths: [changed] })).items[0]).toMatchObject({
+		outcome: "failed", error: { code: "ARCHIVIST_IMPORT_FAILED" },
+	});
+	expect(await app.registry.listActive()).toEqual(before);
+	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
 });
 
 it("returns the registered mnemonic when different names contain identical content", async () => {
@@ -604,12 +603,12 @@ it("returns the registered mnemonic when different names contain identical conte
 	const secondPath = await writeFixture(app.layout.home, "two/second.md", "abc");
 
 	expect(
-		await app.imports.import({ paths: [firstPath], confirmReplacement: false }),
+		await app.imports.import({ paths: [firstPath] }),
 	).toMatchObject({
 		items: [{ outcome: "imported", mnemonic: "senso-udell-coarb-3389" }],
 	});
 	expect(
-		await app.imports.import({ paths: [secondPath], confirmReplacement: false }),
+		await app.imports.import({ paths: [secondPath] }),
 	).toMatchObject({
 		items: [{ outcome: "skipped", mnemonic: "senso-udell-coarb-3389" }],
 	});
@@ -622,7 +621,7 @@ it("skips a known different-name duplicate without staging or changing metadata"
 	const app = await makeOfflineImportService();
 	const first = await writeFixture(app.layout.home, "one/first.md", "shared bytes");
 	const alias = await writeFixture(app.layout.home, "two/alias.md", "shared bytes");
-	await app.imports.import({ paths: [first], confirmReplacement: false, batchLabel: "original" });
+	await app.imports.import({ paths: [first], batchLabel: "original" });
 	const before = await app.registry.listManagedActiveVersions();
 	let stages = 0;
 	const sources = new Proxy(app.sources, {
@@ -633,7 +632,7 @@ it("skips a known different-name duplicate without staging or changing metadata"
 		},
 	});
 	const imports = new ImportService({ ...app, sources, fingerprint: app.layout.fingerprint });
-	const report = await imports.import({ paths: [alias], confirmReplacement: false, batchLabel: "other" });
+	const report = await imports.import({ paths: [alias], batchLabel: "other" });
 	expect(report.items[0]).toMatchObject({ outcome: "skipped", mnemonic: before[0]?.mnemonic });
 	expect(stages).toBe(0);
 	expect(await app.registry.listManagedActiveVersions()).toEqual(before);
@@ -644,7 +643,7 @@ it.each(["first.md", "alias.md"])("fails instead of skipping %s when the active 
 	const app = await makeOfflineImportService();
 	const first = await writeFixture(app.layout.home, "one/first.md", "shared bytes");
 	const alias = await writeFixture(app.layout.home, `two/${name}`, "shared bytes");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
+	await app.imports.import({ paths: [first] });
 	let verified = false;
 	const index = new Proxy(app.index, {
 		get(target, property, receiver) {
@@ -664,7 +663,7 @@ it.each(["first.md", "alias.md"])("fails instead of skipping %s when the active 
 		},
 	});
 	const imports = new ImportService({ ...app, registry, index, fingerprint: app.layout.fingerprint });
-	expect((await imports.import({ paths: [alias], confirmReplacement: false })).items[0]).toMatchObject({ outcome: "failed" });
+	expect((await imports.import({ paths: [alias] })).items[0]).toMatchObject({ outcome: "failed" });
 });
 
 it("cleans the staged loser and skips a verified winner of a pending insertion race", async () => {
@@ -674,14 +673,14 @@ it("cleans the staged loser and skips a verified winner of a pending insertion r
 	const registry = new Proxy(app.registry, {
 		get(target, property, receiver) {
 			if (property === "createPending") return async (input: Parameters<typeof target.createPending>[0]) => {
-				expect((await app.imports.import({ paths: [winner], confirmReplacement: false })).items[0]?.outcome).toBe("imported");
+				expect((await app.imports.import({ paths: [winner] })).items[0]?.outcome).toBe("imported");
 				return target.createPending(input);
 			};
 			return Reflect.get(target, property, receiver);
 		},
 	});
 	const imports = new ImportService({ ...app, registry, fingerprint: app.layout.fingerprint });
-	expect((await imports.import({ paths: [loser], confirmReplacement: false })).items[0]).toMatchObject({ outcome: "skipped" });
+	expect((await imports.import({ paths: [loser] })).items[0]).toMatchObject({ outcome: "skipped" });
 	expect(await app.registry.listActive()).toHaveLength(1);
 	expect(await app.registry.listPendingCleanup(10)).toEqual([]);
 	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
@@ -694,7 +693,7 @@ it("fails a pending duplicate race if the winner's index is damaged", async () =
 	const registry = new Proxy(app.registry, {
 		get(target, property, receiver) {
 			if (property === "createPending") return async (input: Parameters<typeof target.createPending>[0]) => {
-				await app.imports.import({ paths: [winner], confirmReplacement: false });
+				await app.imports.import({ paths: [winner] });
 				const [active] = await app.registry.listActive();
 				if (active === undefined) throw new Error("Expected winner.");
 				await app.index.deleteVersion(active.activeVersionId);
@@ -704,7 +703,7 @@ it("fails a pending duplicate race if the winner's index is damaged", async () =
 		},
 	});
 	const imports = new ImportService({ ...app, registry, fingerprint: app.layout.fingerprint });
-	expect((await imports.import({ paths: [loser], confirmReplacement: false })).items[0]).toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" } });
+	expect((await imports.import({ paths: [loser] })).items[0]).toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" } });
 	const [cleanup] = await app.registry.listPendingCleanup(10);
 	expect(cleanup).toMatchObject({ kind: "staged_source" });
 	if (cleanup === undefined) throw new Error("Expected staged cleanup.");
@@ -719,14 +718,14 @@ it("does not turn an unrelated pending-insert error into a skip even if a winner
 	const registry = new Proxy(app.registry, {
 		get(target, property, receiver) {
 			if (property === "createPending") return async () => {
-				await app.imports.import({ paths: [winner], confirmReplacement: false });
+				await app.imports.import({ paths: [winner] });
 				throw new Error("private failure");
 			};
 			return Reflect.get(target, property, receiver);
 		},
 	});
 	const imports = new ImportService({ ...app, registry, fingerprint: app.layout.fingerprint });
-	const report = await imports.import({ paths: [loser], confirmReplacement: false });
+	const report = await imports.import({ paths: [loser] });
 	expect(report.items[0]).toEqual({ normalizedName: "loser.md", outcome: "failed", error: { code: "ARCHIVIST_IMPORT_FAILED", message: "The document import could not be completed." } });
 	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
 	expect(await app.registry.listPendingCleanup(10)).toEqual([]);
@@ -781,8 +780,8 @@ it("imports and skips concurrent identical content without duplicate artifacts",
 			`concurrent-${iteration}/second-${iteration}.md`,
 			contents,
 		);
-		const first = imports.import({ paths: [firstPath], confirmReplacement: false });
-		const second = imports.import({ paths: [secondPath], confirmReplacement: false });
+		const first = imports.import({ paths: [firstPath] });
+		const second = imports.import({ paths: [secondPath] });
 
 		await embeddings.waitUntilEntered(iteration);
 		await Promise.race([
@@ -830,11 +829,10 @@ it("does not retain a rejected or failed import gate before a later retry", asyn
 
 	await expect(app.imports.import({
 		paths: [`${app.layout.home}/missing.md`],
-		confirmReplacement: false,
 	})).rejects.toMatchObject({ code: "ARCHIVIST_IMPORT_SOURCE_INVALID" });
-	expect(await app.imports.import({ paths: [firstPath], confirmReplacement: false }))
+	expect(await app.imports.import({ paths: [firstPath] }))
 		.toMatchObject({ items: [{ outcome: "failed" }] });
-	expect(await app.imports.import({ paths: [retryPath], confirmReplacement: false }))
+	expect(await app.imports.import({ paths: [retryPath] }))
 		.toMatchObject({ items: [{ outcome: "imported", mnemonic: expect.any(String) }] });
 	expect(await app.registry.listActive()).toHaveLength(1);
 	expect(await app.registry.listIncomplete(10)).toEqual([]);
@@ -851,7 +849,7 @@ it("imports a selected uppercase extension through managed staging", async () =>
 	);
 
 	expect(
-		await app.imports.import({ paths: [original], confirmReplacement: false }),
+		await app.imports.import({ paths: [original] }),
 	).toMatchObject({
 		items: [{
 			normalizedName: "guide.md",
@@ -869,9 +867,8 @@ it("activates the staged managed copy with exact chunk IDs, count, and fingerpri
 
 	const report = await app.imports.import({
 		paths: [original],
-		confirmReplacement: false,
 	});
-	const summary = await app.registry.findByNormalizedName("guide.md");
+	const [summary] = await app.registry.listActive();
 	expect(report.items).toMatchObject([{
 		normalizedName: "guide.md",
 		mnemonic: expect.any(String),
@@ -922,13 +919,12 @@ it("skips identical content only after verifying the exact active vector version
 	const app = await makeOfflineImportService();
 	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nText");
 	const same = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nText");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
-	const active = await app.registry.findByNormalizedName("guide.md");
+	await app.imports.import({ paths: [first] });
+	const [active] = await app.registry.listActive();
 	await app.index.deleteVersion(active?.activeVersionId ?? "");
 
 	const report = await app.imports.import({
 		paths: [same],
-		confirmReplacement: false,
 	});
 
 	expect(report.items[0]).toEqual({
@@ -939,7 +935,7 @@ it("skips identical content only after verifying the exact active vector version
 			message: "The stored chunk IDs do not match the expected version.",
 		},
 	});
-	expect((await app.registry.findByNormalizedName("guide.md"))?.activeVersionId).toBe(
+	expect((await app.registry.getActive(active?.documentId ?? ""))?.versionId).toBe(
 		active?.activeVersionId,
 	);
 });
@@ -948,23 +944,18 @@ it("does not stage a pending replacement without confirmation and preserves the 
 	const app = await makeOfflineImportService();
 	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nOld");
 	const changed = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nNew");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
-	const active = await app.registry.findByNormalizedName("guide.md");
+	await app.imports.import({ paths: [first] });
+	const [active] = await app.registry.listActive();
+	if (!active) throw new Error("Expected an active target.");
 	const sourceFilesBefore = await managedFileNames(app.layout.sourcesDir);
 
-	const report = await app.imports.import({
-		paths: [changed],
-		confirmReplacement: false,
-	});
+	const report = await app.imports.import({ paths: [changed], replacement: { mnemonic: active.mnemonic } });
 
-	expect(report.items).toEqual([
-		{
-			normalizedName: "guide.md",
-			mnemonic: active?.mnemonic,
-			outcome: "replacement_confirmation_required",
-		},
-	]);
-	expect((await app.registry.findByNormalizedName("guide.md"))?.activeVersionId).toBe(
+	expect(report.items).toEqual([{
+		normalizedName: "guide.md", displayName: "guide.md", mnemonic: active.mnemonic,
+		outcome: "replacement_confirmation_required", previewRef: expect.any(String),
+	}]);
+	expect((await app.registry.getActive(active?.documentId ?? ""))?.versionId).toBe(
 		active?.activeVersionId,
 	);
 	expect(await app.registry.listActiveVersionIds()).toEqual([
@@ -977,12 +968,13 @@ it("fails closed instead of exposing a replacement confirmation for an unverifia
 	const app = await makeOfflineImportService();
 	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nOld");
 	const changed = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nNew");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
-	const active = await app.registry.findByNormalizedName("guide.md");
-	await app.index.deleteVersion(active?.activeVersionId ?? "");
+	await app.imports.import({ paths: [first] });
+	const [active] = await app.registry.listActive();
+	if (!active) throw new Error("Expected an active target.");
+	await app.index.deleteVersion(active.activeVersionId);
 
 	expect(
-		await app.imports.import({ paths: [changed], confirmReplacement: false }),
+		await app.imports.import({ paths: [changed], replacement: { mnemonic: active.mnemonic } }),
 	).toEqual({
 		items: [{
 			normalizedName: "guide.md",
@@ -999,22 +991,20 @@ it("replaces confirmed changed content under the existing document identity", as
 	const app = await makeOfflineImportService();
 	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nOld");
 	const changed = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nNew");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
-	const active = await app.registry.findByNormalizedName("guide.md");
+	await app.imports.import({ paths: [first] });
+	const [active] = await app.registry.listActive();
+	if (!active) throw new Error("Expected an active target.");
 
-	const report = await app.imports.import({
-		paths: [changed],
-		confirmReplacement: true,
-	});
+	const report = await replaceDocument(app.imports, changed, active.mnemonic);
 
 	expect(report.items).toMatchObject([{
 		normalizedName: "guide.md",
 		mnemonic: expect.any(String),
 		outcome: "imported",
 	}]);
-	const replaced = await app.registry.findByNormalizedName("guide.md");
-	expect(replaced).toMatchObject({ documentId: active?.documentId });
-	expect(replaced?.activeVersionId).not.toBe(active?.activeVersionId);
+	const replaced = await app.registry.getActive(active.documentId);
+	expect(replaced).toMatchObject({ documentId: active.documentId });
+	expect(replaced?.versionId).not.toBe(active.activeVersionId);
 });
 
 it("compensates a zero-chunk first import so a same-name retry succeeds", async () => {
@@ -1025,7 +1015,7 @@ it("compensates a zero-chunk first import so a same-name retry succeeds", async 
 	const retry = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nRetry");
 
 	expect(
-		await app.imports.import({ paths: [empty], confirmReplacement: false }),
+		await app.imports.import({ paths: [empty] }),
 	).toEqual({
 		items: [
 			{
@@ -1038,10 +1028,10 @@ it("compensates a zero-chunk first import so a same-name retry succeeds", async 
 			},
 		],
 	});
-	expect(await app.registry.findByNormalizedName("guide.md")).toBeUndefined();
+	expect(await app.registry.listActive()).toEqual([]);
 	expect(await managedFileNames(app.layout.sourcesDir)).toEqual([]);
 	expect(
-		(await app.imports.import({ paths: [retry], confirmReplacement: false }))
+		(await app.imports.import({ paths: [retry] }))
 			.items[0]?.outcome,
 	).toBe("imported");
 });
@@ -1061,7 +1051,7 @@ it("fails activation with a redacted result when raw Lance text differs from the
 		cleanup: app.cleanup,
 	});
 
-	expect(await imports.import({ paths: [original], confirmReplacement: false })).toEqual({
+	expect(await imports.import({ paths: [original] })).toEqual({
 		items: [{
 			normalizedName: "corrupt.md",
 			outcome: "failed",
@@ -1096,7 +1086,7 @@ it("embeds no more than 32 chunks per provider call", async () => {
 		"# Many\nFixed batching source.",
 	);
 
-	await app.imports.import({ paths: [original], confirmReplacement: false });
+	await app.imports.import({ paths: [original] });
 
 	expect(embeddings.batches).toEqual([32, 1]);
 });
@@ -1147,8 +1137,8 @@ it.each([
 			"sibling.md",
 			siblingContents,
 		);
-		await app.imports.import({ paths: [sibling], confirmReplacement: false });
-		const siblingSummary = await app.registry.findByNormalizedName("sibling.md");
+		await app.imports.import({ paths: [sibling] });
+		const [siblingSummary] = await app.registry.listActive();
 		const failed = await writeFixture(
 			app.layout.home,
 			"z/alpha.md",
@@ -1162,7 +1152,6 @@ it.each([
 
 		const report = await importsWithFailure(app, boundary).import({
 			paths: [failed, continued],
-			confirmReplacement: true,
 		});
 
 		expect(report.items).toEqual([
@@ -1180,8 +1169,8 @@ it.each([
 				outcome: "imported",
 			},
 		]);
-		expect(await app.registry.findByNormalizedName("alpha.md")).toBeUndefined();
-		expect((await app.registry.findByNormalizedName("sibling.md"))?.activeVersionId).toBe(
+		expect(await app.registry.countActiveDocuments()).toBe(2);
+		expect((await app.registry.getActive(siblingSummary?.documentId ?? ""))?.versionId).toBe(
 			siblingSummary?.activeVersionId,
 		);
 		const activeSibling = await app.registry.getActive(
@@ -1239,8 +1228,8 @@ it.each([
 			"sibling.md",
 			"# Sibling\nNever remove this.",
 		);
-		await app.imports.import({ paths: [sibling], confirmReplacement: false });
-		const siblingSummary = await app.registry.findByNormalizedName("sibling.md");
+		await app.imports.import({ paths: [sibling] });
+		const [siblingSummary] = await app.registry.listActive();
 		const failed = await writeFixture(
 			app.layout.home,
 			"failed.md",
@@ -1249,7 +1238,6 @@ it.each([
 
 		const report = await importsWithCleanupFailure(app, boundary).import({
 			paths: [failed],
-			confirmReplacement: false,
 		});
 
 		expect(report.items).toEqual([
@@ -1280,7 +1268,7 @@ it.each([
 	},
 );
 
-it("continues a sorted confirmed batch after one item fails", async () => {
+it("continues a sorted batch after one item fails", async () => {
 	const chunker = new RecordingDocumentChunker(async (input, ordinal) =>
 		ordinal === 0 ? [] : [doclingDraft(input, ordinal)]);
 	const app = await makeOfflineImportService({ documentChunker: chunker });
@@ -1289,7 +1277,6 @@ it("continues a sorted confirmed batch after one item fails", async () => {
 
 	const report = await app.imports.import({
 		paths: [empty, valid],
-		confirmReplacement: true,
 	});
 
 	expect(report.items.map((item) => [item.normalizedName, item.outcome])).toEqual(
@@ -1298,8 +1285,7 @@ it("continues a sorted confirmed batch after one item fails", async () => {
 			["beta.md", "imported"],
 		],
 	);
-	expect(await app.registry.findByNormalizedName("alpha.md")).toBeUndefined();
-	expect((await app.registry.findByNormalizedName("beta.md"))?.chunkCount).toBe(1);
+	expect(await app.registry.listActive()).toEqual([expect.objectContaining({ displayName: "beta.md", chunkCount: 1 })]);
 });
 
 it("returns reports and errors without source paths or content hashes", async () => {
@@ -1310,7 +1296,6 @@ it("returns reports and errors without source paths or content hashes", async ()
 
 	const report = await app.imports.import({
 		paths: [empty],
-		confirmReplacement: false,
 	});
 	const exposed = reportText(report);
 
@@ -1355,7 +1340,7 @@ it.each([
 		cleanup: app.cleanup,
 	});
 
-	const report = await imports.import({ paths: [original], confirmReplacement: false });
+	const report = await imports.import({ paths: [original] });
 
 	expect(report.items[0]).toEqual({
 		normalizedName: "guide.md",

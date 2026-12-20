@@ -51,6 +51,22 @@ it("rejects an existing schema-2 registry without modifying its schema version",
 
 
 
+it("cannot rename the active document when creating a replacement", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const original = await seedReadyVersion(app, { documentId: "doc_names", versionId: "ver_names" });
+	const before = await app.registry.getActive(original.documentId);
+	const pending = await seedIndexedVersion(app, {
+		documentId: original.documentId, versionId: "ver_replacement_names", expectedActiveVersionId: original.versionId,
+		normalizedName: "renamed.md", displayName: "Renamed.md",
+	});
+	expect(await app.registry.getActive(original.documentId)).toEqual(before);
+	await app.registry.recordVerification(pending.versionId, 1);
+	expect((await app.registry.activateReady(pending.versionId)).ready).toMatchObject({
+		normalizedName: before?.normalizedName, displayName: before?.displayName,
+	});
+});
+
 it("rejects a verified indexed replacement after a competing activation and reopen", async () => {
 	const app = await makeRegistryFixture(createLayer2Fingerprint());
 	registries.add(app.registry);
@@ -514,7 +530,7 @@ it("requires an exact ready active version for a replacement and no document for
 		expectedChunkCount: 0,
 		indexFingerprint: app.fingerprint.value,
 		expectedActiveVersionId: "ver_replacement_precondition_other",
-	})).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
+	})).rejects.toMatchObject({ code: "ARCHIVIST_REPLACEMENT_STALE" });
 	await expect(app.registry.createPending({
 		documentId: active.documentId,
 		versionId: "ver_replacement_precondition_exact",
@@ -540,7 +556,7 @@ it("requires an exact ready active version for a replacement and no document for
 		expectedChunkCount: 0,
 		indexFingerprint: app.fingerprint.value,
 		expectedActiveVersionId: active.versionId,
-	})).rejects.toMatchObject({ code: "ARCHIVIST_REGISTRY_ERROR" });
+	})).rejects.toMatchObject({ code: "ARCHIVIST_REPLACEMENT_STALE" });
 });
 
 it("inactivates all confirmed removal targets before external cleanup", async () => {

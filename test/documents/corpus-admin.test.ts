@@ -905,7 +905,7 @@ it("keeps import and removal behind a running confirmed rebuild", async () => {
 	await entered;
 	const importPath = await writeFixture(app.layout.home, "other.md", "# Other\ntext");
 
-	expect(await app.imports.import({ paths: [importPath], confirmReplacement: false })).toEqual({
+	expect(await app.imports.import({ paths: [importPath] })).toEqual({
 		items: [{
 			normalizedName: "other.md",
 			outcome: "failed",

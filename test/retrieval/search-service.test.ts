@@ -84,7 +84,7 @@ async function importNamedGuide(
 	text: string,
 ): Promise<void> {
 	const path = await writeFixture(app.layout.home, name, text);
-	await app.imports.import({ paths: [path], confirmReplacement: false });
+	await app.imports.import({ paths: [path] });
 }
 
 async function indexInactiveHit(app: SearchApp): Promise<void> {

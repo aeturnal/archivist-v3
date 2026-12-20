@@ -11,7 +11,6 @@ import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import {
-	decideImport,
 	normalizeReplacementName,
 	selectImportFiles,
 	type SelectedImportFile,
@@ -39,12 +38,11 @@ function request(
 	confirmBatch?: boolean,
 ): {
 	paths: string[];
-	confirmReplacement: boolean;
 	confirmBatch?: boolean;
 } {
 	return confirmBatch === undefined
-		? { paths: [...paths], confirmReplacement: false }
-		: { paths: [...paths], confirmReplacement: false, confirmBatch };
+		? { paths: [...paths] }
+		: { paths: [...paths], confirmBatch };
 }
 
 function selectedPaths(
@@ -77,15 +75,11 @@ function expectPathFreeError(
 		expect(exposed).not.toContain(privatePath);
 }
 
-it("case-folds NFC basenames and requires confirmation for changed replacements", async () => {
+it("case-folds NFC basenames and caps the number of supplied paths", async () => {
 	expect(normalizeReplacementName("/a/RÉSUMÉ.MD")).toBe("résumé.md");
-	expect(
-		decideImport({ contentHash: "old" }, { contentHash: "new" }, false),
-	).toEqual({ outcome: "replacement_confirmation_required" });
 	await expect(
 		selectImportFiles({
 			paths: Array.from({ length: 251 }, (_, index) => `/tmp/${index}.md`),
-			confirmReplacement: false,
 		}),
 	).rejects.toMatchObject({ code: "ARCHIVIST_IMPORT_PATH_LIMIT" });
 });
@@ -94,12 +88,10 @@ it("validates the strict TypeBox request before any filesystem access", async ()
 	fileSystemProbe.lstatCalls = 0;
 	const invalidRequests: readonly unknown[] = [
 		{},
-		{ paths: [], confirmReplacement: false },
-		{ paths: ["/missing.md"] },
+		{ paths: [] },
 		{ paths: ["/missing.md"], confirmReplacement: "false" },
 		{
 			paths: ["/missing.md"],
-			confirmReplacement: false,
 			unexpected: true,
 		},
 	];
@@ -110,6 +102,27 @@ it("validates the strict TypeBox request before any filesystem access", async ()
 		});
 	}
 	expect(fileSystemProbe.lstatCalls).toBe(0);
+});
+
+it("rejects directory expansion and multiple paths for replacement", async () => {
+	const root = await temporaryDirectory();
+	const path = await writeFixture(root, "only.md", "candidate");
+	const replacement = { mnemonic: "senso-udell-coarb-3389" };
+	await expect(selectImportFiles({ paths: [path], replacement })).resolves.toMatchObject([{ originalPath: path }]);
+	await expect(selectImportFiles({ paths: [root], replacement })).rejects.toMatchObject({ code: "ARCHIVIST_IMPORT_SOURCE_INVALID" });
+	await expect(selectImportFiles({ paths: [path, path], replacement })).rejects.toMatchObject({ code: "ARCHIVIST_IMPORT_REQUEST_INVALID" });
+	const unsupported = await writeFixture(root, "other.pdf", "candidate");
+	await expect(selectImportFiles({ paths: [unsupported], replacement })).rejects.toMatchObject({ code: "ARCHIVIST_IMPORT_SOURCE_INVALID" });
+	await expect(selectImportFiles({ paths: ["only.md"], replacement })).rejects.toMatchObject({ code: "ARCHIVIST_IMPORT_PATH_INVALID" });
+	await expect(selectImportFiles({ paths: [path], confirmReplacement: true })).rejects.toMatchObject({ code: "ARCHIVIST_IMPORT_REQUEST_INVALID" });
+	const link = join(root, "link.md");
+	try {
+		await symlink(path, link, "file");
+	} catch (error) {
+		if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM") return;
+		throw error;
+	}
+	await expect(selectImportFiles({ paths: [link], replacement })).rejects.toMatchObject({ code: "ARCHIVIST_IMPORT_SOURCE_INVALID" });
 });
 
 it("accepts exactly one and exactly two hundred fifty selected files", async () => {
@@ -328,27 +341,4 @@ it("requires batch confirmation above ten selected files", async () => {
 	expect((await readdir(root)).sort()).toEqual(
 		paths.map((path) => basename(path)).sort(),
 	);
-});
-
-it("permits changed content only after explicit replacement confirmation", () => {
-	const cases = [
-		[undefined, { contentHash: "new" }, false, { outcome: "import" }],
-		[
-			{ contentHash: "same" },
-			{ contentHash: "same" },
-			false,
-			{ outcome: "skip" },
-		],
-		[
-			{ contentHash: "old" },
-			{ contentHash: "new" },
-			false,
-			{ outcome: "replacement_confirmation_required" },
-		],
-		[{ contentHash: "old" }, { contentHash: "new" }, true, { outcome: "import" }],
-	] as const;
-
-	for (const [active, candidate, confirmed, expected] of cases) {
-		expect(decideImport(active, candidate, confirmed)).toEqual(expected);
-	}
 });

@@ -50,7 +50,7 @@ const PUBLIC_TOOL_CODES = new Set([
 	"ARCHIVIST_IMPORT_FAILED",
 	"ARCHIVIST_EMBEDDING_AUTH_REQUIRED",
 	"ARCHIVIST_ZERO_CHUNKS",
-	"ARCHIVIST_REPLACEMENT_NOT_AVAILABLE",
+	"ARCHIVIST_REPLACEMENT_STALE",
 	"ARCHIVIST_RETRIEVAL_FAILED",
 	"ARCHIVIST_QUERY_DEADLINE_EXCEEDED",
 	"ARCHIVIST_SEARCH_LIMIT",
@@ -145,6 +145,8 @@ function stableCode(value: unknown): string {
 function summarizeImportReport(items: ReadonlyArray<{
 	readonly normalizedName: string;
 	readonly mnemonic?: string;
+	readonly displayName?: string;
+	readonly previewRef?: string;
 	readonly outcome: "imported" | "skipped" | "failed" | string;
 	readonly error?: { readonly code: string };
 	readonly code?: string;
@@ -178,15 +180,18 @@ function summarizeImportReport(items: ReadonlyArray<{
 			item.outcome === "replacement_confirmation_required",
 		)
 		.map((item) =>
-			`[${item.mnemonic}] ${item.normalizedName} — ${
+			`[${item.mnemonic}] ${item.displayName ?? item.normalizedName} — ${
 				item.outcome === "replacement_confirmation_required"
-					? "replacement confirmation required"
+					? `replacement confirmation required\nPreview reference: ${item.previewRef}`
 					: item.outcome
 			}`,
 		)
 		.join("\n");
 	const headline = `Document ingestion completed: ${imported} imported, ${skipped} skipped, ${failed} failed${codeSummary}${replacementSummary}${cleanupSummary}.`;
-	return itemSummary === "" ? headline : `${headline}\n${itemSummary}`;
+	const stale = failedCodes.has("ARCHIVIST_REPLACEMENT_STALE")
+		? "\nChoose the current citation ID and preview again before confirming."
+		: "";
+	return (itemSummary === "" ? headline : `${headline}\n${itemSummary}`) + stale;
 }
 
 function cancelled(signal: AbortSignal | undefined) {
@@ -245,7 +250,7 @@ export function createArchivistTools(
 		defineTool<typeof ImportRequestSchema, ToolDetails>({
 			name: "ingest_documents",
 			label: "Ingest documents",
-			description: "Ingest approved text or Markdown documents into the Archivist corpus.",
+			description: "Ingest approved text or Markdown documents. To replace a document, preview one explicit file against its current citation mnemonic, then confirm with the same inputs and the returned previewRef.",
 			parameters: ImportRequestSchema,
 			async execute(_toolCallId, params, signal) {
 				const stopped = cancelled(signal);
@@ -271,7 +276,9 @@ export function createArchivistTools(
 						if (item.outcome === "replacement_confirmation_required") {
 							return {
 								normalizedName: item.normalizedName,
+								displayName: item.displayName,
 								mnemonic: item.mnemonic,
+								previewRef: item.previewRef,
 								outcome: item.outcome,
 							};
 						}

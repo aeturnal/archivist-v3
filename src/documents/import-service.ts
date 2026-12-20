@@ -5,7 +5,6 @@ import type {
 	DocumentChunker,
 } from "./docling-worker-client.js";
 import {
-	decideImport,
 	selectImportFiles,
 	type SelectedImportFile,
 } from "./import-request.js";
@@ -29,6 +28,7 @@ import type {
 	ImportRequest,
 	IndexFingerprint,
 	IndexedChunk,
+	ReadyDocumentVersion,
 	StableError,
 	VectorIndex,
 	VersionId,
@@ -51,6 +51,8 @@ export type ImportItem =
 	| {
 			readonly normalizedName: string;
 			readonly mnemonic: DocumentMnemonic;
+			readonly displayName: string;
+			readonly previewRef: string;
 			readonly outcome: "replacement_confirmation_required";
 	  }
 	| {
@@ -89,6 +91,13 @@ interface OpaqueIdentity {
 	readonly versionId: VersionId;
 }
 
+interface ReplacementPreview {
+	readonly ref: string;
+	readonly target: ReadyDocumentVersion;
+	readonly input: SelectedImportFile;
+	readonly batchLabel: string | undefined;
+}
+
 class ImportServiceError extends Error {
 	public constructor(readonly stableError: StableError) {
 		super(stableError.message);
@@ -120,7 +129,17 @@ function isStableError(error: unknown): error is StableError {
 	);
 }
 
+const replacementStale: StableError = {
+	code: "ARCHIVIST_REPLACEMENT_STALE",
+	message: "The replacement preview is stale; choose the current citation ID and preview again.",
+};
+const targetUnknown: StableError = {
+	code: "ARCHIVIST_DOCUMENT_UNKNOWN",
+	message: "The replacement target is not an active document.",
+};
+
 const publicImportFailures: Readonly<Record<string, StableError>> = {
+	ARCHIVIST_REPLACEMENT_STALE: replacementStale,
 	ARCHIVIST_IMPORT_PATH_LIMIT: {
 		code: "ARCHIVIST_IMPORT_PATH_LIMIT",
 		message: "An import cannot select more than 250 files.",
@@ -214,13 +233,21 @@ function assertHash(bytes: Uint8Array, expected: string): void {
 	}
 }
 
+function sameSelectedInput(left: SelectedImportFile, right: SelectedImportFile): boolean {
+	return left.originalPath === right.originalPath && left.byteLength === right.byteLength &&
+		left.contentHash === right.contentHash && left.mediaType === right.mediaType &&
+		left.sourceIdentity.dev === right.sourceIdentity.dev && left.sourceIdentity.ino === right.sourceIdentity.ino;
+}
+
 export class ImportService {
 	// One runtime owns this service, so later imports must observe earlier lifecycle results.
 	private importTail: Promise<void> = Promise.resolve();
+	private latestPreview: ReplacementPreview | undefined;
 
 	public constructor(private readonly dependencies: ImportServiceDependencies) {}
 
-	public async import(request: ImportRequest): Promise<ImportReport> {
+	public async import(input: ImportRequest): Promise<ImportReport> {
+		const request = structuredClone(input);
 		const previous = this.importTail;
 		let release: (() => void) | undefined;
 		const current = new Promise<void>((resolve) => { release = resolve; });
@@ -228,26 +255,27 @@ export class ImportService {
 		await previous.catch(() => undefined);
 
 		try {
+			const replacement = request?.replacement;
+			const ref = replacement?.previewRef;
+			const preview = ref !== undefined && this.latestPreview?.ref === ref ? this.latestPreview : undefined;
+			// The queue serializes preview publication and takes the matching ref before any attempt can await I/O.
+			if (preview !== undefined || (replacement != null && ref === undefined)) this.latestPreview = undefined;
 			const files = await selectImportFiles(request);
 			const batch: { current: ImportBatchLabel } = {
 				current: request.batchLabel === undefined
 					? { kind: "generated", batchId: randomUUID(), base: `Import ${new Date(Date.now()).toISOString()}` }
 					: { kind: "supplied", label: request.batchLabel },
 			};
-			const session = this.dependencies.chunker.openSession();
+			let session: ChunkingSession | undefined;
 			try {
 				const items: ImportItem[] = [];
 				for (const file of files) {
-					items.push(await this.importFile(
-						file,
-						request.confirmReplacement,
-						session,
-						batch,
-					));
+					items.push(await this.importFile(file, request, preview,
+						() => session ??= this.dependencies.chunker.openSession(), batch));
 				}
 				return { items };
 			} finally {
-				await session.close();
+				await session?.close();
 			}
 		} finally {
 			release?.();
@@ -256,8 +284,9 @@ export class ImportService {
 
 	private async importFile(
 		file: SelectedImportFile,
-		confirmed: boolean,
-		session: ChunkingSession,
+		request: ImportRequest,
+		preview: ReplacementPreview | undefined,
+		openSession: () => ChunkingSession,
 		batch: { current: ImportBatchLabel },
 	): Promise<ImportItem> {
 		let identity: OpaqueIdentity | undefined;
@@ -266,44 +295,41 @@ export class ImportService {
 		let activated = false;
 
 		try {
+			let target: ReadyDocumentVersion | undefined;
+			if (request.replacement !== undefined) {
+				const { mnemonic, previewRef } = request.replacement;
+				const normalizedMnemonic = this.normalizeTarget(mnemonic, previewRef === undefined ? targetUnknown : replacementStale);
+				if (previewRef === undefined) {
+					await this.dependencies.health.assertImportable();
+					const active = await this.dependencies.registry.findActiveByMnemonic(normalizedMnemonic);
+					if (active === undefined) throw new ImportServiceError(targetUnknown);
+					await this.verifyActive(active);
+					const ref = randomUUID();
+					this.latestPreview = { ref, target: active, input: file, batchLabel: request.batchLabel };
+					return {
+						normalizedName: active.normalizedName, displayName: active.displayName, mnemonic: active.mnemonic,
+						outcome: "replacement_confirmation_required", previewRef: ref,
+					};
+				}
+				if (preview === undefined || preview.target.mnemonic !== normalizedMnemonic ||
+					preview.batchLabel !== request.batchLabel || !sameSelectedInput(preview.input, file)) {
+					throw new ImportServiceError(replacementStale);
+				}
+				target = preview.target;
+				await this.assertActivePointer(target, replacementStale);
+			}
 			await this.dependencies.health.assertImportable();
-			const summary = await this.dependencies.registry.findByNormalizedName(
-				file.normalizedName,
-			);
-			const active = summary === undefined
-				? undefined
-				: await this.dependencies.registry.getActive(summary.documentId);
-			if (summary !== undefined && active === undefined) {
-				throw new ImportServiceError(importFailure());
-			}
-			const decision = decideImport(active, file, confirmed);
-			if (decision.outcome === "replacement_confirmation_required") {
-				if (active === undefined) throw new ImportServiceError(importFailure());
-				await this.verifyActive(active);
-				return {
-					normalizedName: file.normalizedName,
-					mnemonic: active.mnemonic,
-					outcome: decision.outcome,
-				};
-			}
-			if (decision.outcome === "skip") {
-				if (active === undefined) throw new ImportServiceError(importFailure());
-				await this.verifyActive(active);
-				return {
-					normalizedName: file.normalizedName,
-					mnemonic: active.mnemonic,
-					outcome: "skipped",
-				};
-			}
 
 			const existing = await this.dependencies.registry.findActiveByContentHash(file.contentHash);
 			if (existing !== undefined) {
 				await this.verifyActive(existing);
+				if (target !== undefined) await this.assertActivePointer(target, replacementStale);
 				return { normalizedName: file.normalizedName, mnemonic: existing.mnemonic, outcome: "skipped" };
 			}
 
-			identity = opaqueIdentity(summary?.displayName ?? file.displayName, summary?.documentId);
-			const expectedActiveVersionId = active?.versionId;
+			if (target !== undefined) await this.assertActivePointer(target, replacementStale);
+			identity = opaqueIdentity(target?.displayName ?? file.displayName, target?.documentId);
+			const expectedActiveVersionId = target?.versionId;
 			const copy = await this.dependencies.sources.stageFromOriginal({
 				originalPath: file.originalPath,
 				expectedSourceIdentity: file.sourceIdentity,
@@ -325,7 +351,7 @@ export class ImportService {
 				staged = false;
 				await this.verifyActive(duplicate);
 				await this.dependencies.cleanup.run(cleanupId);
-				await this.assertActivePointer(duplicate);
+				await this.assertSkipPointers(duplicate, target);
 				return {
 					normalizedName: file.normalizedName,
 					mnemonic: duplicate.mnemonic,
@@ -339,8 +365,8 @@ export class ImportService {
 					...identity,
 					batch: batch.current,
 					mnemonic,
-					normalizedName: summary?.normalizedName ?? file.normalizedName,
-					displayName: summary?.displayName ?? file.displayName,
+					normalizedName: target?.normalizedName ?? file.normalizedName,
+					displayName: target?.displayName ?? file.displayName,
 					contentHash: copy.contentHash,
 					mediaType: copy.mediaType,
 					expectedChunkCount: 0,
@@ -358,7 +384,7 @@ export class ImportService {
 				}
 				await this.verifyActive(winner);
 				await this.dependencies.cleanup.run(cleanupId);
-				await this.assertActivePointer(winner);
+				await this.assertSkipPointers(winner, target);
 				return { normalizedName: file.normalizedName, mnemonic: winner.mnemonic, outcome: "skipped" };
 			}
 			pending = created;
@@ -373,7 +399,7 @@ export class ImportService {
 			assertHash(stagedBytes, created.contentHash);
 			const normalized = normalizeText(stagedBytes).text;
 			await this.dependencies.registry.markState(created.versionId, "chunking");
-			const chunks = await session.chunk({
+			const chunks = await openSession().chunk({
 				text: normalized,
 				mediaType: file.mediaType,
 				versionId: created.versionId,
@@ -458,6 +484,20 @@ export class ImportService {
 		}
 	}
 
+	private normalizeTarget(mnemonic: DocumentMnemonic, failure: StableError): DocumentMnemonic {
+		try {
+			return this.dependencies.mnemonics.normalize(mnemonic);
+		} catch {
+			throw new ImportServiceError(failure);
+		}
+	}
+
+	private async assertSkipPointers(duplicate: OpaqueIdentity, target: OpaqueIdentity | undefined): Promise<void> {
+		const sameVersion = target?.versionId === duplicate.versionId;
+		await this.assertActivePointer(duplicate, sameVersion ? replacementStale : undefined);
+		if (!sameVersion && target !== undefined) await this.assertActivePointer(target, replacementStale);
+	}
+
 	private async verifyActive(active: {
 		readonly documentId: DocumentId;
 		readonly versionId: VersionId;
@@ -475,9 +515,9 @@ export class ImportService {
 		await this.assertActivePointer(active);
 	}
 
-	private async assertActivePointer(active: { readonly documentId: DocumentId; readonly versionId: VersionId }): Promise<void> {
+	private async assertActivePointer(active: OpaqueIdentity, failure = importFailure()): Promise<void> {
 		const current = await this.dependencies.registry.getActive(active.documentId);
-		if (current?.versionId !== active.versionId) throw new ImportServiceError(importFailure());
+		if (current?.versionId !== active.versionId) throw new ImportServiceError(failure);
 	}
 
 	private async embedChunks(

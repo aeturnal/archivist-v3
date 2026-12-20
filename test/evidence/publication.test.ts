@@ -105,7 +105,7 @@ it("renders compact mnemonic labels for evidence from two documents", async () =
 		"second.md",
 		"# Second\nSecond document unique evidence.",
 	);
-	await app.imports.import({ paths: [firstPath, secondPath], confirmReplacement: false });
+	await app.imports.import({ paths: [firstPath, secondPath] });
 	const firstSearch = await app.search.search("first document unique evidence");
 	const secondSearch = await app.search.search("second document unique evidence");
 	if (firstSearch.kind !== "success" || secondSearch.kind !== "success") {

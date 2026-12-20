@@ -19,12 +19,6 @@ export interface SelectedImportFile {
 	readonly sourceIdentity: SourceFileIdentity;
 }
 
-export type ImportDecision =
-	| { readonly outcome: "import" }
-	| { readonly outcome: "skip" }
-	| { readonly outcome: "replacement_confirmation_required" }
-	| { readonly outcome: "replacement_not_available" };
-
 type SupportedExtension = ".md" | ".markdown" | ".txt";
 type SupportedMediaType = SelectedImportFile["mediaType"];
 
@@ -221,18 +215,6 @@ export function normalizeReplacementName(path: string): string {
 	return basename(path).normalize("NFC").toLowerCase();
 }
 
-export function decideImport(
-	active: { readonly contentHash: string } | undefined,
-	candidate: { readonly contentHash: string },
-	confirmed: boolean,
-): ImportDecision {
-	if (active === undefined) return { outcome: "import" };
-	if (active.contentHash === candidate.contentHash) return { outcome: "skip" };
-	return confirmed
-		? { outcome: "import" }
-		: { outcome: "replacement_confirmation_required" };
-}
-
 export async function selectImportFiles(
 	request: unknown,
 ): Promise<readonly SelectedImportFile[]> {
@@ -253,6 +235,9 @@ export async function selectImportFiles(
 	}
 
 	const validatedRequest: ImportRequest = Value.Clone(request);
+	if (validatedRequest.replacement !== undefined && validatedRequest.paths.length !== 1) {
+		fail("ARCHIVIST_IMPORT_REQUEST_INVALID", "A replacement requires exactly one explicit file path.");
+	}
 	if (!validatedRequest.paths.every((path) => isAbsolute(path))) {
 		fail(
 			"ARCHIVIST_IMPORT_PATH_INVALID",
@@ -260,7 +245,10 @@ export async function selectImportFiles(
 		);
 	}
 
-	const selectedPaths = await expandSelectedPaths(validatedRequest.paths);
+	// hashFile validates the explicit regular file without expanding a directory.
+	const selectedPaths = validatedRequest.replacement === undefined
+		? await expandSelectedPaths(validatedRequest.paths)
+		: validatedRequest.paths.map((path) => resolve(path));
 	if (
 		selectedPaths.length > batchConfirmationThreshold &&
 		validatedRequest.confirmBatch !== true

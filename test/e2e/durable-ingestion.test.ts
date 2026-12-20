@@ -8,6 +8,7 @@ import {
 	CountingFakeEmbeddingProvider,
 	makeLegacyLayer1Container,
 	makeOfflineContainer,
+	replaceDocument,
 	writeFixture,
 } from "../helpers.js";
 import { createArchivistContainer } from "../../src/app/container.js";
@@ -22,13 +23,13 @@ it.each([
 	const app = await makeOfflineContainer();
 	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nold evidence");
 	const replacement = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nnew evidence");
-	expect((await app.imports.import({ paths: [first], confirmReplacement: false })).items[0]?.outcome).toBe("imported");
+	expect((await app.imports.import({ paths: [first] })).items[0]?.outcome).toBe("imported");
 	const [old] = await app.registry.listActive();
 	if (!old) throw new Error("Expected an active document.");
 	await app.dispose();
 
 	const child = fork(fileURLToPath(new URL("../fixtures/interrupted-replacement.ts", import.meta.url)),
-		[app.layout.home, replacement, state], { execArgv: ["--import", "tsx"] });
+		[app.layout.home, replacement, old.mnemonic, state], { execArgv: ["--import", "tsx"] });
 	const closed = once(child, "close");
 	const checkpoint = AbortSignal.timeout(8_000);
 	let versionId: string;
@@ -71,16 +72,21 @@ it("demonstrates durable Layer 2 lifecycle offline", async () => {
 	const embeddings = new DeterministicFakeEmbeddingProvider();
 	const app = await makeOfflineContainer({ embeddings });
 	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nold evidence");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
+	await app.imports.import({ paths: [first] });
 	const replacement = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nnew evidence");
-	await app.imports.import({ paths: [replacement], confirmReplacement: true });
+	const [target] = await app.registry.listActive();
+	if (!target) throw new Error("Expected an active target.");
+	expect((await replaceDocument(app.imports, replacement, target.mnemonic)).items[0]?.outcome).toBe("imported");
+	await app.dispose();
 	const restarted = await createArchivistContainer({
 		home: app.layout.home,
 		embeddingProvider: embeddings,
 	});
 	try {
 		expect((await restarted.health.status()).health).toBe("ready");
-		expect((await restarted.search.search("new evidence")).kind).toBe("success");
+		expect(await restarted.search.search("new evidence")).toMatchObject({
+			kind: "success", results: [{ text: expect.stringContaining("new evidence") }],
+		});
 
 		const legacy = await makeLegacyLayer1Container();
 		await legacy.seedLegacyActive("legacy.md", "# Legacy\nlegacy");

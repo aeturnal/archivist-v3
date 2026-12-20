@@ -440,7 +440,7 @@ export async function makeRegistryFixture(
 
 function fixtureVersion(
 	fixture: RegistryFixture,
-	identity: Pick<NewDocumentVersion, "documentId" | "versionId" | "expectedActiveVersionId"> & Partial<Pick<NewDocumentVersion, "batch">>,
+	identity: Pick<NewDocumentVersion, "documentId" | "versionId" | "expectedActiveVersionId"> & Partial<Pick<NewDocumentVersion, "batch" | "normalizedName" | "displayName">>,
 ): NewDocumentVersion {
 	return {
 		documentId: identity.documentId,
@@ -449,8 +449,8 @@ function fixtureVersion(
 		mnemonic: fixture.mnemonics.fromContentHash(
 			createHash("sha256").update(`fixture:${identity.versionId}`).digest("hex"),
 		),
-		normalizedName: `${identity.documentId}.md`,
-		displayName: `${identity.documentId}.md`,
+		normalizedName: identity.normalizedName ?? `${identity.documentId}.md`,
+		displayName: identity.displayName ?? `${identity.documentId}.md`,
 		mediaType: "text/markdown",
 		expectedChunkCount: 1,
 		indexFingerprint: fixture.fingerprint.value,
@@ -677,6 +677,21 @@ export async function makeOfflineImportService(options: {
 	};
 }
 
+export async function previewReplacement(
+	imports: ImportService, path: string, mnemonic: DocumentMnemonic, batchLabel?: string,
+): Promise<ImportRequest> {
+	const request = { paths: [path], replacement: { mnemonic }, ...(batchLabel === undefined ? {} : { batchLabel }) };
+	const [item] = (await imports.import(request)).items;
+	if (item?.outcome !== "replacement_confirmation_required") {
+		throw new Error(`Expected a replacement preview: ${JSON.stringify(item)}`);
+	}
+	return { ...request, replacement: { mnemonic, previewRef: item.previewRef } };
+}
+
+export async function replaceDocument(imports: ImportService, path: string, mnemonic: DocumentMnemonic) {
+	return imports.import(await previewReplacement(imports, path, mnemonic));
+}
+
 export interface Layer2ImportService {
 	readonly mnemonics: MnemonicIdentity;
 	readonly layout: ArchivistLayout & { readonly fingerprint: IndexFingerprint };
@@ -862,7 +877,7 @@ export async function makeLayer2Container(options: {
 		makeImportService,
 		async seedActive(name, contents) {
 			const path = await writeFixture(layout.home, `seed/${name}`, contents);
-			await imports.import({ paths: [path], confirmReplacement: false });
+			await imports.import({ paths: [path] });
 		},
 	};
 }
@@ -906,7 +921,7 @@ export async function importGuide(
 	text: string,
 ): Promise<void> {
 	const path = await writeFixture(app.layout.home, "guide.md", text);
-	await app.imports.import({ paths: [path], confirmReplacement: false });
+	await app.imports.import({ paths: [path] });
 }
 
 export async function executeTool(
@@ -929,7 +944,7 @@ export async function validSubmissionFixture(app: ArchivistContainer): Promise<{
 		"submission-fixture.md",
 		"# Fixture\nExact fixture evidence.",
 	);
-	await app.imports.import({ paths: [path], confirmReplacement: false });
+	await app.imports.import({ paths: [path] });
 	const search = await app.search.search("fixture evidence");
 	if (search.kind !== "success" || search.results[0] === undefined) {
 		throw new Error("Expected fixture search evidence.");

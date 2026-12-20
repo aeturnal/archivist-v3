@@ -227,7 +227,7 @@ it("opens a valid v1 corpus but blocks imports pending a rebuild", async () => {
 		"incompleteVersionCount",
 		"pendingCleanupCount",
 	]);
-	expect(await app.imports.import({ paths: [source], confirmReplacement: false }))
+	expect(await app.imports.import({ paths: [source] }))
 		.toEqual({
 			items: [{
 				normalizedName: "guide.md",
@@ -251,7 +251,6 @@ it.each(rebuildProfiles)("uses the rebuilt Layer 2 state without restarting a %s
 	} else {
 		expect((await app.imports.import({
 			paths: [await writeFixture(app.layout.home, "guide.md", source)],
-			confirmReplacement: false,
 		})).items[0]?.outcome).toBe("imported");
 	}
 
@@ -262,7 +261,6 @@ it.each(rebuildProfiles)("uses the rebuilt Layer 2 state without restarting a %s
 	const search = await app.search.search("What evidence remains searchable?");
 	const imported = await app.imports.import({
 		paths: [await writeFixture(app.layout.home, "new.md", "# New\nNew evidence imports.")],
-		confirmReplacement: false,
 	});
 	const health = await app.check();
 
@@ -1122,7 +1120,7 @@ it("exposes the mnemonic identity shared by imports and rebuilds", async () => {
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
 	const source = await writeFixture(app.layout.home, "rebuild.md", "# Rebuild\nshared identity");
-	await app.imports.import({ paths: [source], confirmReplacement: false });
+	await app.imports.import({ paths: [source] });
 
 	expect(app.mnemonics.fromContentHash(
 		"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
@@ -1158,7 +1156,6 @@ it("passes an injected document chunker to imports", async () => {
 
 	const report = await app.imports.import({
 		paths: [source],
-		confirmReplacement: false,
 	});
 
 	expect(report.items[0]?.outcome).toBe("imported");
@@ -1187,7 +1184,6 @@ it("constructs the production Docling chunker for imports when none is injected"
 
 	const report = await app.imports.import({
 		paths: [source],
-		confirmReplacement: false,
 	});
 
 	expect(report.items[0]?.outcome).toBe("imported");
@@ -1207,7 +1203,6 @@ it("wires offline import, search, and publication services", async () => {
 	);
 	const imported = await app.imports.import({
 		paths: [source],
-		confirmReplacement: false,
 	});
 	const search = await app.search.search("Where is evidence kept?");
 

@@ -396,7 +396,7 @@ it.each([
 			type: "toolCall" as const,
 			id: "ingest-1",
 			name: "ingest_documents",
-			arguments: { paths: ["fixture.md"], confirmReplacement: false },
+			arguments: { paths: ["fixture.md"] },
 		}],
 	},
 	{

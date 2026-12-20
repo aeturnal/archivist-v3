@@ -98,7 +98,6 @@ export async function setupSciFactCorpus(input: {
 		if (missingBatch.length === 0) continue;
 		const report = await input.app.imports.import({
 			paths: missingBatch,
-			confirmReplacement: false,
 			confirmBatch: true,
 		});
 		if (report.items.some((item) => item.outcome !== "imported" && item.outcome !== "skipped")) {

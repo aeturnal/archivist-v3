@@ -96,7 +96,7 @@ it.each([
 			"selected.md",
 			"# Selected\nselected hit source text",
 		);
-		await app.imports.import({ paths: [path], confirmReplacement: false });
+		await app.imports.import({ paths: [path] });
 		const question = "selected-hit-query-secret";
 		const [queryVector] = await app.embeddings.embed([question]);
 		if (queryVector === undefined) throw new Error("Expected a query vector.");
@@ -162,7 +162,7 @@ it("keeps raw Lance corruption outside the candidate prefix within the 12-versio
 			`candidate-${index}.md`,
 			`# Candidate ${index}\nnoncandidate corruption source ${index}`,
 		);
-		await app.imports.import({ paths: [path], confirmReplacement: false });
+		await app.imports.import({ paths: [path] });
 	}
 	const [queryVector] = await app.embeddings.embed([question]);
 	if (queryVector === undefined) throw new Error("Expected a query vector.");

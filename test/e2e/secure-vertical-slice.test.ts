@@ -35,7 +35,7 @@ function assistant(content: FinalizedAssistantMessage["content"]): FinalizedAssi
 it.each(["missing", "changed"])("does not issue stale evidence when the active managed source is %s", async (condition) => {
 	const app = await makeOfflineContainer();
 	const source = await writeFixture(app.layout.home, "input/handbook.md", "# Handbook\nArchivist requires exact evidence.");
-	const imported = await app.imports.import({ paths: [source], confirmReplacement: false });
+	const imported = await app.imports.import({ paths: [source] });
 	expect(imported.items[0]?.outcome).toBe("imported");
 	const [active] = await app.registry.listActive();
 	if (active === undefined) throw new Error("Expected an active document.");
@@ -62,7 +62,6 @@ it("imports, searches, rereads, and publishes a grounded answer offline", async 
 
 	const imported = await app.imports.import({
 		paths: [source],
-		confirmReplacement: false,
 	});
 	expect(imported.items).toHaveLength(1);
 	expect(imported.items[0]?.outcome).toBe("imported");
@@ -157,7 +156,6 @@ it("publishes one validated assistant answer from two current-request searches",
 	);
 	await app.imports.import({
 		paths: [firstPath, secondPath],
-		confirmReplacement: false,
 	});
 
 	const publicationTurn = new PublicationTurn();

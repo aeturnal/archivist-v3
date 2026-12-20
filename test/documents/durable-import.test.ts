@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { link, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { createArchivistContainer } from "../../src/app/container.js";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -14,16 +14,16 @@ import type {
 } from "../../src/domain/contracts.js";
 import type { MnemonicIdentity } from "../../src/identity/mnemonic.js";
 import { LanceChunkIndex } from "../../src/storage/lance-index.js";
-import { fixedDoclingDraft, makeLayer2Container, replaceLanceChunk, writeFixture } from "../helpers.js";
+import { fixedDoclingDraft, makeLayer2Container, previewReplacement, replaceDocument, replaceLanceChunk, writeFixture } from "../helpers.js";
 
-function failOnce<Target extends object>(target: Target, method: PropertyKey): Target {
+function failOnce<Target extends object>(target: Target, method: PropertyKey, armed = () => true): Target {
 	let failed = false;
 	return new Proxy(target, {
 		get(source, property, receiver) {
 			const value = Reflect.get(source, property, receiver);
 			if (typeof value !== "function") return value;
 			return (...arguments_: unknown[]) => {
-				if (!failed && property === method) {
+				if (!failed && property === method && armed()) {
 					failed = true;
 					return Promise.reject(new Error("injected boundary failure"));
 				}
@@ -33,12 +33,11 @@ function failOnce<Target extends object>(target: Target, method: PropertyKey): T
 	});
 }
 
-function hideFirstActiveHashLookup<Target extends CorpusRegistry>(target: Target): Target {
-	let first = true;
+function hideInitialActiveHashLookups<Target extends CorpusRegistry>(target: Target, remaining = 1): Target {
 	return new Proxy(target, {
 		get(source, property, receiver) {
 			if (property === "findActiveByContentHash") return (...args: Parameters<Target["findActiveByContentHash"]>) => {
-				if (first) { first = false; return Promise.resolve(undefined); }
+				if (remaining-- > 0) return Promise.resolve(undefined);
 				return source.findActiveByContentHash(...args);
 			};
 			return Reflect.get(source, property, receiver);
@@ -135,7 +134,7 @@ it("shares a generated label across adds without relabeling skips or allocating 
 		const second = await source("second");
 		const third = await source("third");
 		const importFiles = (paths: string[], batchLabel?: string) => app.imports.import({
-			paths, confirmReplacement: false, ...(batchLabel === undefined ? {} : { batchLabel }),
+			paths, ...(batchLabel === undefined ? {} : { batchLabel }),
 		});
 		const supplied = "  Q4 Notes  ";
 		expect((await importFiles([existing], supplied)).items.map((item) => item.outcome)).toEqual(["imported"]);
@@ -163,7 +162,7 @@ it("allocates distinct labels for simultaneous imports and after reopening the c
 		const source = (name: string) => writeFixture(app.layout.home, `${name}.md`, `# ${name}\nUnique ${name} evidence`);
 		const [first, second, third] = await Promise.all([source("first"), source("second"), source("third")]);
 		const reports = await Promise.all([first, second].map((path) => app.imports.import({
-			paths: [path], confirmReplacement: false,
+			paths: [path],
 		})));
 		expect(reports.map((report) => report.items[0]?.outcome)).toEqual(["imported", "imported"]);
 		const base = "Import 2026-12-20T12:00:00.000Z";
@@ -177,7 +176,7 @@ it("allocates distinct labels for simultaneous imports and after reopening the c
 		});
 		try {
 			expect(await reopened.registry.listManagedActiveVersions()).toEqual(retained);
-			expect((await reopened.imports.import({ paths: [third], confirmReplacement: false })).items[0]?.outcome).toBe("imported");
+			expect((await reopened.imports.import({ paths: [third] })).items[0]?.outcome).toBe("imported");
 			expect((await reopened.registry.listManagedActiveVersions()).find((row) => row.normalizedName === "third.md")?.batchLabel)
 				.toBe(`${base} (3)`);
 		} finally {
@@ -191,28 +190,179 @@ it("allocates distinct labels for simultaneous imports and after reopening the c
 it("retains a recognizable basename in a durable managed import", async () => {
 	const app = await makeLayer2Container();
 	const source = await writeFixture(app.layout.home, "Notes.md", "# Notes\nmanaged evidence");
-	expect((await app.imports.import({ paths: [source], confirmReplacement: false })).items[0]).toMatchObject({ outcome: "imported" });
+	expect((await app.imports.import({ paths: [source] })).items[0]).toMatchObject({ outcome: "imported" });
 	const [active] = await app.registry.listActive();
 	if (active === undefined) throw new Error("Expected an active document.");
 	expect(await readdir(join(app.layout.sourcesDir, active.documentId))).toEqual([expect.stringMatching(/^Notes--.*\.md$/)]);
 });
 
+it("consumes a preview bound to the target version and selected input", async () => {
+	const app = await makeLayer2Container();
+	const first = await writeFixture(app.layout.home, "Guide.md", "original evidence A");
+	const second = await writeFixture(app.layout.home, "Other.md", "independent evidence");
+	const changed = await writeFixture(app.layout.home, "candidate.md", "candidate evidence B");
+	const alias = join(app.layout.home, "alias.md");
+	await link(changed, alias);
+	await app.imports.import({ paths: [first, second] });
+	const [old, other] = await app.registry.listActive();
+	expect(old).toBeDefined();
+	expect(other).toBeDefined();
+	if (!old || !other) throw new Error("Expected two active documents.");
+	const stage = vi.spyOn(app.sources, "stageFromOriginal");
+	const create = vi.spyOn(app.registry, "createPending");
+	const index = vi.spyOn(app.index, "index");
+	const embed = vi.spyOn(app.embeddings, "embed");
+	const chunk = vi.spyOn(app.chunker, "openSession");
+	const { mnemonic } = old;
+	const request = { paths: [changed], batchLabel: "Chosen", replacement: { mnemonic: ` ${mnemonic} ` } };
+	const expectNoWrites = () => {
+		for (const spy of [stage, create, index, embed, chunk]) expect(spy).not.toHaveBeenCalled();
+	};
+	async function preview() {
+		const [item] = (await app.imports.import(request)).items;
+		expect(item).toEqual({
+			outcome: "replacement_confirmation_required", normalizedName: "guide.md", displayName: "Guide.md",
+			mnemonic, previewRef: expect.stringMatching(/^[0-9a-f-]{36}$/),
+		});
+		if (item?.outcome !== "replacement_confirmation_required") throw new Error("Expected preview.");
+		return item.previewRef;
+	}
+	const confirm = (previewRef: string) => ({ ...request, replacement: { mnemonic, previewRef } });
+	async function stale(attempt: ReturnType<typeof confirm>) {
+		expect((await app.imports.import(attempt)).items[0]).toMatchObject({
+			outcome: "failed", error: { code: "ARCHIVIST_REPLACEMENT_STALE" },
+		});
+	}
+	const superseded = await preview();
+	const latest = await preview();
+	expect(latest).not.toBe(superseded);
+	await stale(confirm(superseded));
+	await stale(confirm(randomUUID()));
+	await stale({ ...confirm(latest), paths: [alias] });
+	await stale(confirm(latest));
+	const changedBytes = await preview();
+	await writeFile(changed, "candidate evidence C");
+	await stale(confirm(changedBytes));
+	await writeFile(changed, "candidate evidence B");
+	const changedIdentity = await preview();
+	await rename(changed, join(app.layout.home, "displaced.md"));
+	await writeFile(changed, "candidate evidence B");
+	await stale(confirm(changedIdentity));
+	const wrongTarget = await preview();
+	await stale({ ...confirm(wrongTarget), replacement: { mnemonic: other.mnemonic, previewRef: wrongTarget } });
+	const wrongLabel = await preview();
+	await stale({ ...confirm(wrongLabel), batchLabel: "Different" });
+	const recycledCitation = await preview();
+	expectNoWrites();
+	expect(await app.registry.listActive()).toEqual([old, other]);
+
+	const independent = app.makeImportService();
+	const replace = async (path: string, mnemonic: DocumentMnemonic) => {
+		const [item] = (await independent.import({ paths: [path], replacement: { mnemonic } })).items;
+		if (item?.outcome !== "replacement_confirmation_required") throw new Error("Expected independent preview.");
+		const [result] = (await independent.import({ paths: [path], replacement: { mnemonic, previewRef: item.previewRef } })).items;
+		if (result?.outcome !== "imported") throw new Error(`Expected replacement: ${JSON.stringify(result)}`);
+		return result.mnemonic;
+	};
+	const next = await replace(changed, old.mnemonic);
+	expect(await replace(first, next)).toBe(old.mnemonic);
+	const recycled = await app.registry.getActive(old.documentId);
+	expect(recycled?.versionId).not.toBe(old.activeVersionId);
+	for (const spy of [stage, create, index, embed, chunk]) spy.mockClear();
+	await stale(confirm(recycledCitation));
+	expectNoWrites();
+
+	const concurrent = confirm(await preview());
+	const attempts = await Promise.all([app.imports.import(concurrent), app.imports.import(concurrent)]);
+	expect(attempts.map((report) => report.items[0])).toMatchObject([
+		{ outcome: "imported", mnemonic: next },
+		{ outcome: "failed", error: { code: "ARCHIVIST_REPLACEMENT_STALE" } },
+	]);
+	expect(stage).toHaveBeenCalledTimes(1);
+	const [beforeClose] = (await app.imports.import({ paths: [first], replacement: { mnemonic: next } })).items;
+	if (beforeClose?.outcome !== "replacement_confirmation_required") throw new Error("Expected preview before close.");
+	const active = await app.registry.listActive();
+	app.index.close();
+	app.registry.close();
+	const reopened = await createArchivistContainer({ home: app.layout.home, embeddingProvider: app.embeddings, documentChunker: app.chunker });
+	try {
+		expect((await reopened.imports.import({ paths: [first], replacement: { mnemonic: next, previewRef: beforeClose.previewRef } })).items[0])
+			.toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_REPLACEMENT_STALE" } });
+		expect(await reopened.registry.listActive()).toEqual(active);
+	} finally {
+		await reopened.dispose();
+	}
+});
+
+it("verifies a different active duplicate before skipping a confirmed replacement", async () => {
+	const app = await makeLayer2Container();
+	const original = await writeFixture(app.layout.home, "guide.md", "target evidence");
+	const duplicate = await writeFixture(app.layout.home, "other.md", "candidate evidence");
+	const candidate = await writeFixture(app.layout.home, "changed.md", "candidate evidence");
+	await app.imports.import({ paths: [original, duplicate] });
+	const active = await app.registry.listActive();
+	const [target, winner] = active;
+	if (!target || !winner) throw new Error("Expected both documents.");
+	const absent = app.mnemonics.fromContentHash(createHash("sha256").update("absent").digest("hex"));
+	expect((await app.imports.import({ paths: [candidate], replacement: { mnemonic: absent } })).items[0])
+		.toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_DOCUMENT_UNKNOWN" } });
+	const stage = vi.spyOn(app.sources, "stageFromOriginal");
+	const verify = vi.spyOn(app.index, "verify");
+	expect((await replaceDocument(app.imports, candidate, target.mnemonic)).items[0])
+		.toMatchObject({ outcome: "skipped", mnemonic: winner.mnemonic });
+	expect(verify).toHaveBeenCalledWith(winner.activeVersionId, expect.any(Array), app.layout.fingerprint);
+	await app.index.deleteVersion(winner.activeVersionId);
+	expect((await replaceDocument(app.imports, candidate, target.mnemonic)).items[0])
+		.toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_INDEX_VERIFY_MISMATCH" } });
+	expect(stage).not.toHaveBeenCalled();
+	expect(await app.registry.listActive()).toEqual(active);
+});
+
+it.each([
+	{ hidden: 1, removed: "target", code: "ARCHIVIST_REPLACEMENT_STALE" },
+	{ hidden: 1, removed: "winner", code: "ARCHIVIST_IMPORT_FAILED" },
+	{ hidden: 2, removed: "target", code: "ARCHIVIST_REPLACEMENT_STALE" },
+	{ hidden: 2, removed: "winner", code: "ARCHIVIST_IMPORT_FAILED" },
+] as const)("rechecks the $removed after staged duplicate cleanup (hidden lookups: $hidden)", async ({ hidden, removed, code }) => {
+	const app = await makeLayer2Container();
+	const original = await writeFixture(app.layout.home, "guide.md", "target evidence");
+	const candidate = await writeFixture(app.layout.home, "winner.md", "winning evidence");
+	await app.imports.import({ paths: [original, candidate] });
+	const [target, winner] = await app.registry.listActive();
+	if (!target || !winner) throw new Error("Expected both documents.");
+	const lost = removed === "target" ? target : winner;
+	const retained = removed === "target" ? winner : target;
+	const cleanup = {
+		runPending: app.cleanup.runPending.bind(app.cleanup),
+		async run(id: string) {
+			expect(await app.registry.getCleanup(id)).toMatchObject({ kind: "staged_source", documentId: target!.documentId });
+			await app.cleanup.run(id);
+			expect(await app.corpus.remove({ mnemonics: [lost.mnemonic], confirmed: true })).toMatchObject({ outcome: "removed" });
+		},
+	};
+	const imports = app.makeImportService({ registry: hideInitialActiveHashLookups(app.registry, hidden), cleanup });
+	expect((await replaceDocument(imports, candidate, target.mnemonic)).items[0])
+		.toMatchObject({ outcome: "failed", error: { code } });
+	expect(await app.registry.listPendingCleanup(25)).toEqual([]);
+	expect(await app.registry.listActive()).toEqual([retained]);
+});
+
 it("uses the target display name and incoming extension for a replacement", async () => {
 	const app = await makeLayer2Container();
 	const first = await writeFixture(app.layout.home, "one/Guide.MD", "# Guide\nold");
-	const replacement = await writeFixture(app.layout.home, "two/gUiDe.Md", "# Guide\nnew");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
+	const replacement = await writeFixture(app.layout.home, "two/incoming.txt", "Guide with new text evidence");
+	await app.imports.import({ paths: [first] });
 	const [before] = await app.registry.listManagedActiveVersions();
+	if (!before) throw new Error("Expected an active document.");
 	const batchLabel = "  Replacement  ";
-	expect((await app.imports.import({ paths: [replacement], confirmReplacement: false, batchLabel })).items[0])
-		.toMatchObject({ outcome: "replacement_confirmation_required" });
+	const confirmation = await previewReplacement(app.imports, replacement, before.mnemonic, batchLabel);
 	expect(await app.registry.listManagedActiveVersions()).toEqual([before]);
-	expect((await app.imports.import({ paths: [replacement], confirmReplacement: true, batchLabel })).items[0])
+	expect((await app.imports.import(confirmation)).items[0])
 		.toMatchObject({ outcome: "imported" });
 	const [active] = await app.registry.listManagedActiveVersions();
 	if (active === undefined) throw new Error("Expected an active document.");
-	expect(active.batchLabel).toBe(batchLabel);
-	expect(await readdir(join(app.layout.sourcesDir, active.documentId))).toEqual([expect.stringMatching(/^Guide--.*\.md$/)]);
+	expect(active).toMatchObject({ batchLabel, displayName: "Guide.MD", normalizedName: "guide.md", mediaType: "text/plain" });
+	expect(await readdir(join(app.layout.sourcesDir, active.documentId))).toEqual([expect.stringMatching(/^Guide--.*\.txt$/)]);
 });
 
 it("durably retries staged-source deletion before failing an active duplicate import", async () => {
@@ -220,7 +370,7 @@ it("durably retries staged-source deletion before failing an active duplicate im
 	const contents = "# Shared\ntrusted active evidence";
 	const first = await writeFixture(app.layout.home, "one/first.md", contents);
 	const duplicate = await writeFixture(app.layout.home, "two/duplicate.md", contents);
-	await app.imports.import({ paths: [first], confirmReplacement: false });
+	await app.imports.import({ paths: [first] });
 	const active = (await app.registry.listActive())[0];
 	if (active === undefined) throw new Error("Expected an active document.");
 
@@ -248,11 +398,10 @@ it("durably retries staged-source deletion before failing an active duplicate im
 			};
 		},
 	});
-	const registry = hideFirstActiveHashLookup(app.registry);
+	const registry = hideInitialActiveHashLookups(app.registry);
 	const cleanup = new CleanupService({ registry, index: app.index, sources });
 	const report = await app.makeImportService({ registry, sources, cleanup }).import({
 		paths: [duplicate],
-		confirmReplacement: false,
 	});
 
 	expect(report).toEqual({
@@ -297,14 +446,14 @@ it("fails a known duplicate with a missing managed source without staging", asyn
 	const app = await makeLayer2Container();
 	const first = await writeFixture(app.layout.home, "first.md", "missing source evidence");
 	const alias = await writeFixture(app.layout.home, "alias.md", "missing source evidence");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
+	await app.imports.import({ paths: [first] });
 	const [active] = await app.registry.listActive();
 	if (active === undefined) throw new Error("Expected an active document.");
 	const dir = join(app.layout.sourcesDir, active.documentId);
 	const [name] = await readdir(dir);
 	if (name === undefined) throw new Error("Expected managed source.");
 	await unlink(join(dir, name));
-	expect((await app.imports.import({ paths: [alias], confirmReplacement: false })).items[0]).toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_IMPORT_FAILED" } });
+	expect((await app.imports.import({ paths: [alias] })).items[0]).toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_IMPORT_FAILED" } });
 	expect(await app.registry.listPendingCleanup(25)).toEqual([]);
 	expect(await app.registry.listActiveVersionIds()).toEqual([active.activeVersionId]);
 });
@@ -314,7 +463,7 @@ it("fails a cross-name duplicate when the winning managed source is corrupted an
 	const contents = "# Shared\ncorrupted winning source";
 	const first = await writeFixture(app.layout.home, "one/first.md", contents);
 	const duplicate = await writeFixture(app.layout.home, "two/duplicate.md", contents);
-	await app.imports.import({ paths: [first], confirmReplacement: false });
+	await app.imports.import({ paths: [first] });
 	const active = (await app.registry.listActive())[0];
 	if (active === undefined) throw new Error("Expected an active document.");
 	const documentDir = join(app.layout.sourcesDir, active.documentId);
@@ -323,10 +472,9 @@ it("fails a cross-name duplicate when the winning managed source is corrupted an
 	const corrupted = "corrupted winning managed source";
 	await writeFile(join(documentDir, winningSourceName), corrupted);
 
-	const registry = hideFirstActiveHashLookup(app.registry);
+	const registry = hideInitialActiveHashLookups(app.registry);
 	const report = await app.makeImportService({ registry }).import({
 		paths: [duplicate],
-		confirmReplacement: false,
 	});
 
 	expect(report).toEqual({
@@ -391,7 +539,7 @@ it.each(["missing", "corrupt"] as const)(
 		const contents = `# Shared\n${damage} winning index`;
 		const first = await writeFixture(app.layout.home, "one/first.md", contents);
 		const duplicate = await writeFixture(app.layout.home, "two/duplicate.md", contents);
-		await app.imports.import({ paths: [first], confirmReplacement: false });
+		await app.imports.import({ paths: [first] });
 		const active = (await app.registry.listActive())[0];
 		if (active === undefined) throw new Error("Expected an active document.");
 
@@ -424,11 +572,10 @@ it.each(["missing", "corrupt"] as const)(
 					},
 				})
 			: app.index;
-		const registry = hideFirstActiveHashLookup(app.registry);
+		const registry = hideInitialActiveHashLookups(app.registry);
 		const cleanup = new CleanupService({ registry, index, sources: app.sources });
 		const report = await app.makeImportService({ registry, index, cleanup }).import({
 			paths: [duplicate],
-			confirmReplacement: false,
 		});
 
 		expect(report).toEqual({
@@ -486,13 +633,12 @@ it("fails closed with the stable public error when duplicate cleanup scheduling 
 	const contents = "# Shared\nduplicate scheduling";
 	const first = await writeFixture(app.layout.home, "one/first.md", contents);
 	const duplicate = await writeFixture(app.layout.home, "two/duplicate.md", contents);
-	await app.imports.import({ paths: [first], confirmReplacement: false });
-	const registry = hideFirstActiveHashLookup(failOnce(app.registry, "scheduleStagedSourceCleanup"));
+	await app.imports.import({ paths: [first] });
+	const registry = hideInitialActiveHashLookups(failOnce(app.registry, "scheduleStagedSourceCleanup"));
 	const cleanup = new CleanupService({ registry, index: app.index, sources: app.sources });
 
 	expect(await app.makeImportService({ registry, cleanup }).import({
 		paths: [duplicate],
-		confirmReplacement: false,
 	})).toEqual({
 		items: [{
 			normalizedName: "duplicate.md",
@@ -519,10 +665,10 @@ it("cleans staged artifacts after a mnemonic collision", async () => {
 	const second = await writeFixture(app.layout.home, "two/second.md", "# Second\nsecond evidence");
 
 	expect(
-		await app.imports.import({ paths: [first], confirmReplacement: false }),
+		await app.imports.import({ paths: [first] }),
 	).toMatchObject({ items: [{ outcome: "imported", mnemonic: "senso-udell-coarb-3389" }] });
 	expect(
-		await app.imports.import({ paths: [second], confirmReplacement: false }),
+		await app.imports.import({ paths: [second] }),
 	).toEqual({
 		items: [{
 			normalizedName: "second.md",
@@ -578,7 +724,6 @@ it("cleans finalized artifacts when persistence returns a mismatched mnemonic", 
 	expect(
 		await app.makeImportService({ registry }).import({
 			paths: [original],
-			confirmReplacement: false,
 		}),
 	).toEqual({
 		items: [{
@@ -610,7 +755,7 @@ it("keeps old evidence authoritative and cleans the pending replacement after wo
 	const app = await makeLayer2Container();
 	const first = await writeFixture(app.layout.home, "old/guide.md", "# Guide\nold evidence");
 	const changed = await writeFixture(app.layout.home, "new/guide.md", "# Guide\nnew evidence");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
+	await app.imports.import({ paths: [first] });
 	const old = (await app.registry.listActive())[0];
 	if (old === undefined) throw new Error("Expected an active document.");
 	let closeCalls = 0;
@@ -625,10 +770,7 @@ it("keeps old evidence authoritative and cleans the pending replacement after wo
 		}),
 	};
 
-	const report = await app.makeImportService({ chunker }).import({
-		paths: [changed],
-		confirmReplacement: true,
-	});
+	const report = await replaceDocument(app.makeImportService({ chunker }), changed, old.mnemonic);
 
 	expect(report.items[0]).toMatchObject({
 		normalizedName: "guide.md",
@@ -659,7 +801,7 @@ it("rejects an identical-byte inode swap between selection and staging without e
 			return Reflect.get(target, key, receiver);
 		},
 	});
-	const report = await app.makeImportService({ sources }).import({ paths: [source], confirmReplacement: false });
+	const report = await app.makeImportService({ sources }).import({ paths: [source] });
 	expect(report.items[0]).toMatchObject({ outcome: "failed" });
 	expect(embed).not.toHaveBeenCalled();
 	expect(await app.registry.listActive()).toEqual([]);
@@ -685,7 +827,6 @@ it("rejects mutated staged bytes before chunking or embedding", async () => {
 
 	const report = await app.makeImportService({ sources, chunker }).import({
 		paths: [source],
-		confirmReplacement: false,
 	});
 	expect(report.items[0]).toMatchObject({
 		outcome: "failed",
@@ -713,7 +854,7 @@ it("rejects a same-length source edit after selecting the import", async () => {
 		},
 	});
 
-	const report = await app.makeImportService({ sources }).import({ paths: [source], confirmReplacement: false });
+	const report = await app.makeImportService({ sources }).import({ paths: [source] });
 	expect(report.items[0]).toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_IMPORT_FAILED" } });
 	expect(embed).not.toHaveBeenCalled();
 	expect(await app.registry.listActive()).toEqual([]);
@@ -740,8 +881,7 @@ it("preserves an occupied destination after staged loss and reopen", async () =>
 		},
 	});
 
-	const report = await app.makeImportService({ sources, cleanup: failOnce(app.cleanup, "run") })
-		.import({ paths: [source], confirmReplacement: true });
+	const report = await replaceDocument(app.makeImportService({ sources, cleanup: failOnce(app.cleanup, "run") }), source, old.mnemonic);
 	expect(report.items[0]).toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_IMPORT_FAILED" } });
 	if (!occupied) throw new Error("Expected a final destination collision.");
 	expect(await readFile(occupied, "utf8")).toBe("existing destination");
@@ -769,14 +909,14 @@ it("keeps old active evidence until the replacement verifies and activates", asy
 	const app = await makeLayer2Container();
 	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nold evidence");
 	const changed = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nnew evidence");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
+	await app.imports.import({ paths: [first] });
 	const old = (await app.registry.listActive())[0];
 	if (old === undefined) throw new Error("Expected an active document.");
 	const imports = app.makeImportService({
 		registry: failOnce(app.registry, "activateReady"),
 	});
 
-	const report = await imports.import({ paths: [changed], confirmReplacement: true });
+	const report = await replaceDocument(imports, changed, old.mnemonic);
 
 	expect(report.items[0]).toMatchObject({ outcome: "failed" });
 	await expectOldEvidenceToRemain(app, old);
@@ -786,20 +926,17 @@ it("keeps active names and exact old data when a casing-only replacement fails b
 	const app = await makeLayer2Container();
 	const first = await writeFixture(app.layout.home, "one/Guide.MD", "# Guide\nold evidence");
 	const changed = await writeFixture(app.layout.home, "two/gUiDe.Md", "# Guide\nnew evidence");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
+	await app.imports.import({ paths: [first] });
 	const old = (await app.registry.listActive())[0];
 	if (old === undefined) throw new Error("Expected an active document.");
 
-	const report = await app.makeImportService({
+	const report = await replaceDocument(app.makeImportService({
 		registry: failOnce(app.registry, "activateReady"),
-	}).import({ paths: [changed], confirmReplacement: true });
+	}), changed, old.mnemonic);
 
 	expect(report.items[0]).toMatchObject({ outcome: "failed" });
-	expect(await app.registry.findByNormalizedName("guide.md")).toMatchObject({
-		documentId: old.documentId,
-		displayName: "Guide.MD",
-		normalizedName: "guide.md",
-		activeVersionId: old.activeVersionId,
+	expect(await app.registry.getActive(old.documentId)).toMatchObject({
+		displayName: "Guide.MD", normalizedName: "guide.md", versionId: old.activeVersionId,
 	});
 	await expectOldEvidenceToRemain(app, old);
 });
@@ -808,7 +945,7 @@ it("fails a staged replacement when confirmed removal finishes cleanup first", a
 	const app = await makeLayer2Container();
 	const first = await writeFixture(app.layout.home, "old/guide.md", "# Guide\nold evidence");
 	const changed = await writeFixture(app.layout.home, "new/guide.md", "# Guide\nnew evidence");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
+	await app.imports.import({ paths: [first] });
 	const [active] = await app.registry.listActive();
 	if (active === undefined) throw new Error("Expected an active document.");
 	let enteredResolve: (() => void) | undefined;
@@ -828,7 +965,7 @@ it("fails a staged replacement when confirmed removal finishes cleanup first", a
 		}),
 	});
 
-	const replacing = imports.import({ paths: [changed], confirmReplacement: true });
+	const replacing = imports.import(await previewReplacement(imports, changed, active.mnemonic));
 	await entered;
 	expect(await app.corpus.remove({
 		mnemonics: [active.mnemonic],
@@ -843,15 +980,8 @@ it("fails a staged replacement when confirmed removal finishes cleanup first", a
 	if (releaseResolve === undefined) throw new Error("Expected staging to pause.");
 	releaseResolve();
 
-	await expect(replacing).resolves.toEqual({
-		items: [{
-			normalizedName: "guide.md",
-			outcome: "failed",
-			error: {
-				code: "ARCHIVIST_IMPORT_FAILED",
-				message: "The document import could not be completed.",
-			},
-		}],
+	await expect(replacing).resolves.toMatchObject({
+		items: [{ normalizedName: "guide.md", outcome: "failed", error: { code: "ARCHIVIST_REPLACEMENT_STALE" } }],
 	});
 	expect(await app.registry.getActive(active.documentId)).toBeUndefined();
 });
@@ -859,12 +989,14 @@ it("fails a staged replacement when confirmed removal finishes cleanup first", a
 it("activates once then leaves durable cleanup when immediate cleanup fails", async () => {
 	const app = await makeLayer2Container();
 	await app.seedActive("guide.md", "# Guide\nold");
+	const [old] = await app.registry.listActive();
+	if (!old) throw new Error("Expected an active target.");
 	const imports = app.makeImportService({
 		cleanup: failOnce(app.cleanup, "run"),
 	});
 	const changed = await writeFixture(app.layout.home, "next/guide.md", "# Guide\nnew");
 
-	const report = await imports.import({ paths: [changed], confirmReplacement: true });
+	const report = await replaceDocument(imports, changed, old.mnemonic);
 
 	expect(report.items[0]).toMatchObject({
 		outcome: "imported",
@@ -893,10 +1025,11 @@ it.each([
 	const app = await makeLayer2Container();
 	const first = await writeFixture(app.layout.home, "old/guide.md", "# Guide\nold evidence");
 	const changed = await writeFixture(app.layout.home, "new/guide.md", "# Guide\nnew evidence");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
+	await app.imports.import({ paths: [first] });
 	const old = (await app.registry.listActive())[0];
 	if (old === undefined) throw new Error("Expected an active document.");
 
+	let confirming = false;
 	const imports = app.makeImportService({
 		registry: failOnce(
 			app.registry,
@@ -904,12 +1037,14 @@ it.each([
 				? "markState"
 				: boundary,
 		),
-		sources: failOnce(app.sources, boundary),
+		sources: failOnce(app.sources, boundary, () => confirming),
 		embeddings: failOnce(app.embeddings, boundary),
-		index: failOnce(app.index, boundary),
+		index: failOnce(app.index, boundary, () => confirming),
 	});
 
-	const report = await imports.import({ paths: [changed], confirmReplacement: true });
+	const confirmation = await previewReplacement(imports, changed, old.mnemonic);
+	confirming = true;
+	const report = await imports.import(confirmation);
 
 	expect(report.items[0]).toMatchObject({ outcome: "failed" });
 	await expectOldEvidenceToRemain(app, old);
@@ -921,15 +1056,12 @@ it.each(["chunking", "embedding", "indexed"] as const)(
 		const app = await makeLayer2Container();
 		const first = await writeFixture(app.layout.home, "old/guide.md", "# Guide\nold evidence");
 		const changed = await writeFixture(app.layout.home, "new/guide.md", "# Guide\nnew evidence");
-		await app.imports.import({ paths: [first], confirmReplacement: false });
+		await app.imports.import({ paths: [first] });
 		const old = (await app.registry.listActive())[0];
 		if (old === undefined) throw new Error("Expected an active document.");
 		const failure = failStateOnce(app.registry, state);
 
-		const report = await app.makeImportService({ registry: failure.target }).import({
-			paths: [changed],
-			confirmReplacement: true,
-		});
+		const report = await replaceDocument(app.makeImportService({ registry: failure.target }), changed, old.mnemonic);
 
 		expect(failure.reached()).toBe(true);
 		expect(report.items[0]).toMatchObject({ outcome: "failed" });
@@ -941,7 +1073,7 @@ it("rejects an actual finalized-source hash mismatch before activation", async (
 	const app = await makeLayer2Container();
 	const first = await writeFixture(app.layout.home, "old/guide.md", "# Guide\nold evidence");
 	const changed = await writeFixture(app.layout.home, "new/guide.md", "# Guide\nnew evidence");
-	await app.imports.import({ paths: [first], confirmReplacement: false });
+	await app.imports.import({ paths: [first] });
 	const old = (await app.registry.listActive())[0];
 	if (old === undefined) throw new Error("Expected an active document.");
 	const sources = new Proxy(app.sources, {
@@ -958,10 +1090,7 @@ it("rejects an actual finalized-source hash mismatch before activation", async (
 		},
 	});
 
-	const report = await app.makeImportService({ sources }).import({
-		paths: [changed],
-		confirmReplacement: true,
-	});
+	const report = await replaceDocument(app.makeImportService({ sources }), changed, old.mnemonic);
 
 	expect(report.items[0]).toEqual({
 		normalizedName: "guide.md",
@@ -982,7 +1111,7 @@ it.each(["deleteVersion", "discard", "finishCleanup"] as const)(
 		const newContents = "# Guide\nnew evidence";
 		const first = await writeFixture(app.layout.home, "old/guide.md", oldContents);
 		const changed = await writeFixture(app.layout.home, "new/guide.md", newContents);
-		await app.imports.import({ paths: [first], confirmReplacement: false });
+		await app.imports.import({ paths: [first] });
 		const old = (await app.registry.listActive())[0];
 		if (old === undefined) throw new Error("Expected an active document.");
 		const cleanup = new CleanupService({
@@ -991,10 +1120,7 @@ it.each(["deleteVersion", "discard", "finishCleanup"] as const)(
 			sources: boundary === "discard" ? failOnce(app.sources, boundary) : app.sources,
 		});
 
-		const report = await app.makeImportService({ cleanup }).import({
-			paths: [changed],
-			confirmReplacement: true,
-		});
+		const report = await replaceDocument(app.makeImportService({ cleanup }), changed, old.mnemonic);
 		const cleanupRecord = (await app.registry.listPendingCleanup(1))[0];
 		if (cleanupRecord === undefined) throw new Error("Expected durable cleanup.");
 		const expected = expectedChunkIdentities(
