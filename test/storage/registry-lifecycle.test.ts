@@ -51,6 +51,23 @@ it("rejects an existing schema-2 registry without modifying its schema version",
 
 
 
+it("activates distinct documents with the same normalized name", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const first = await seedReadyVersion(app, {
+		documentId: "doc_same_name_first", versionId: "ver_same_name_first", normalizedName: "notes.md",
+	});
+	const second = await seedReadyVersion(app, {
+		documentId: "doc_same_name_second", versionId: "ver_same_name_second", normalizedName: "notes.md",
+	});
+
+	expect([first, second].map(({ documentId, versionId }) => ({ documentId, versionId }))).toEqual([
+		{ documentId: "doc_same_name_first", versionId: "ver_same_name_first" },
+		{ documentId: "doc_same_name_second", versionId: "ver_same_name_second" },
+	]);
+	expect((await app.registry.listActive()).filter((row) => row.normalizedName === "notes.md")).toHaveLength(2);
+});
+
 it("cannot rename the active document when creating a replacement", async () => {
 	const app = await makeRegistryFixture(createLayer2Fingerprint());
 	registries.add(app.registry);

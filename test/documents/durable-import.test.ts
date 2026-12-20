@@ -187,6 +187,41 @@ it("allocates distinct labels for simultaneous imports and after reopening the c
 	}
 });
 
+it("imports distinct content with the same filename", async () => {
+	const app = await makeLayer2Container();
+	const priorPath = await writeFixture(app.layout.home, "prior/Notes.md", "# Prior\nprior active evidence");
+	const sameBatchPaths = await Promise.all([
+		writeFixture(app.layout.home, "batch-a/Notes.md", "# First\nfirst independent evidence"),
+		writeFixture(app.layout.home, "batch-b/Notes.md", "# Second\nsecond independent evidence"),
+	]);
+	const acrossBatchPath = await writeFixture(app.layout.home, "later/Notes.md", "# Third\nthird independent evidence");
+	const [priorReport] = (await app.imports.import({ paths: [priorPath] })).items;
+	expect(priorReport?.outcome).toBe("imported");
+	const prior = (await app.registry.listManagedActiveVersions()).find((row) => row.contentHash === createHash("sha256").update("# Prior\nprior active evidence").digest("hex"));
+	if (!prior) throw new Error("Expected the prior active version.");
+	const priorContents = Buffer.from(await app.sources.read(prior.documentId, prior.versionId)).toString();
+
+	const sameBatch = await app.imports.import({ paths: sameBatchPaths });
+	expect(await app.registry.getActive(prior.documentId)).toEqual(prior);
+	expect(Buffer.from(await app.sources.read(prior.documentId, prior.versionId)).toString()).toBe(priorContents);
+	expect(sameBatch.items.map((item) => item.outcome)).toEqual(["imported", "imported"]);
+	const acrossBatch = await app.imports.import({ paths: [acrossBatchPath] });
+	expect(acrossBatch.items[0]?.outcome).toBe("imported");
+
+	const active = await app.registry.listManagedActiveVersions();
+	const notes = active.filter((row) => row.normalizedName === "notes.md");
+	expect(notes).toHaveLength(4);
+	expect(new Set(notes.map((row) => row.documentId)).size).toBe(4);
+	expect(new Set(notes.map((row) => row.versionId)).size).toBe(4);
+	expect(new Set(notes.map((row) => row.mnemonic)).size).toBe(4);
+	expect(notes.find((row) => row.documentId === prior.documentId)).toEqual(prior);
+	expect(Buffer.from(await app.sources.read(prior.documentId, prior.versionId)).toString()).toBe(priorContents);
+	expect(notes.map((row) => row.contentHash).sort()).toEqual([
+		"# Prior\nprior active evidence", "# First\nfirst independent evidence",
+		"# Second\nsecond independent evidence", "# Third\nthird independent evidence",
+	].map((contents) => createHash("sha256").update(contents).digest("hex")).sort());
+});
+
 it("retains a recognizable basename in a durable managed import", async () => {
 	const app = await makeLayer2Container();
 	const source = await writeFixture(app.layout.home, "Notes.md", "# Notes\nmanaged evidence");

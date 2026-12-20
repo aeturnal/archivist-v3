@@ -265,7 +265,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 						id INTEGER PRIMARY KEY CHECK (id = 1), value TEXT NOT NULL, fingerprint_json TEXT
 					) STRICT;
 					CREATE TABLE IF NOT EXISTS documents (
-						document_id TEXT PRIMARY KEY, normalized_name TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL,
+						document_id TEXT PRIMARY KEY, normalized_name TEXT NOT NULL, display_name TEXT NOT NULL,
 						active_version_id TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
 						FOREIGN KEY (document_id, active_version_id) REFERENCES document_versions(document_id, version_id)
 					) STRICT;
