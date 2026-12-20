@@ -132,7 +132,7 @@ async function secureDirectory(
 			throw new ManagedSourceError("Managed source entry is unsafe.");
 		}
 		assertSameEntry(pathDetails, openedDetails);
-		await handle.chmod(0o700);
+		if (process.platform !== "win32") await handle.chmod(0o700);
 	} finally {
 		await handle.close();
 	}
@@ -230,10 +230,14 @@ async function syncSecureDirectory(path: string): Promise<void> {
 			throw new ManagedSourceError("Managed source entry is unsafe.");
 		}
 		assertSameEntry(pathDetails, openedDetails);
-		try {
-			await handle.sync();
-		} catch (error) {
-			if (!isUnsupportedDirectorySync(error)) throw error;
+		// Windows supports flushing the regular file, but not this directory handle.
+		// Directory-entry persistence after power loss is not guaranteed on Windows.
+		if (process.platform !== "win32") {
+			try {
+				await handle.sync();
+			} catch (error) {
+				if (!isUnsupportedDirectorySync(error)) throw error;
+			}
 		}
 	} finally {
 		await handle.close();

@@ -1,3 +1,5 @@
+import { readdir, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { MessageEndEvent } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import { finalizePublicationMessage } from "../../src/pi/publication-guard.js";
@@ -29,6 +31,26 @@ function assistant(content: FinalizedAssistantMessage["content"]): FinalizedAssi
 		timestamp: 0,
 	};
 }
+
+it.each(["missing", "changed"])("does not issue stale evidence when the active managed source is %s", async (condition) => {
+	const app = await makeOfflineContainer();
+	const source = await writeFixture(app.layout.home, "input/handbook.md", "# Handbook\nArchivist requires exact evidence.");
+	const imported = await app.imports.import({ paths: [source], confirmReplacement: false });
+	expect(imported.items[0]?.outcome).toBe("imported");
+	const [active] = await app.registry.listActive();
+	if (active === undefined) throw new Error("Expected an active document.");
+	const directory = join(app.layout.sourcesDir, active.documentId);
+	const [filename] = await readdir(directory);
+	if (filename === undefined) throw new Error("Expected a managed file.");
+	const path = join(directory, filename);
+	if (condition === "missing") await unlink(path);
+	else await writeFile(path, "Different text.");
+
+	expect(await app.search.search("What does Archivist require?")).toMatchObject({
+		kind: "retrieval_error",
+		results: [],
+	});
+});
 
 it("imports, searches, rereads, and publishes a grounded answer offline", async () => {
 	const app = await makeOfflineContainer();

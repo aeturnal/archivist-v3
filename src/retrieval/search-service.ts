@@ -30,6 +30,7 @@ export interface SearchServiceDependencies {
 	readonly traces: Pick<ProcessTraceStore, "start" | "append">;
 	readonly fingerprint: IndexFingerprint;
 	readonly rebuildGate?: SearchRebuildGate;
+	readonly verifySource?: (documentId: string, versionId: string) => Promise<void>;
 }
 
 export interface SearchResult {
@@ -185,20 +186,21 @@ function activeDisplayNames(
 	candidateIds: ReadonlySet<string>,
 ): ReadonlyMap<
 	string,
-	{ readonly displayName: string; readonly mnemonic: DocumentSummary["mnemonic"] }
+	{ readonly documentId: string; readonly displayName: string; readonly mnemonic: DocumentSummary["mnemonic"] }
 > {
 	if (!Array.isArray(value) || !value.every(isDocumentSummary)) {
 		throw retrievalFailure;
 	}
 	const names = new Map<
 		string,
-		{ readonly displayName: string; readonly mnemonic: DocumentSummary["mnemonic"] }
+		{ readonly documentId: string; readonly displayName: string; readonly mnemonic: DocumentSummary["mnemonic"] }
 	>();
 	for (const summary of value) {
 		if (!candidateIds.has(summary.activeVersionId) || names.has(summary.activeVersionId)) {
 			throw retrievalFailure;
 		}
 		names.set(summary.activeVersionId, {
+			documentId: summary.documentId,
 			displayName: summary.displayName,
 			mnemonic: summary.mnemonic,
 		});
@@ -261,7 +263,8 @@ export class SearchService {
 				await this.dependencies.registry.getActiveByVersionIds(candidateIds),
 				new Set(candidateIds),
 			);
-			for (const versionId of active.keys()) {
+			for (const [versionId, document] of active) {
+				await this.dependencies.verifySource?.(document.documentId, versionId);
 				await this.dependencies.index.verify(
 					versionId,
 					await this.dependencies.registry.expectedChunks(versionId),

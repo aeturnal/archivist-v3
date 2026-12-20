@@ -198,6 +198,12 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 		let documentCount = 0;
 		let legacyIncompleteCount = 0;
 		try {
+			const windowsProfile = process.platform === "win32"
+				? await prepareCorpusProfileReplacementForConfirmedRebuild(this.dependencies.layout)
+				: undefined;
+			if (windowsProfile !== undefined && ("state" in windowsProfile || windowsProfile.value !== target.value)) {
+				return { outcome: "failed", documentCount, errors: [rebuildError()], legacyIncompleteCount };
+			}
 			const operation = await this.dependencies.registry.beginRebuild(target);
 			operationId = operation.operationId;
 			legacyIncompleteCount = operation.legacyIncompleteCount;
@@ -206,7 +212,7 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 			}
 			const active = await this.dependencies.registry.listManagedActiveVersions();
 			documentCount = active.length;
-			const profileState = await prepareCorpusProfileReplacementForConfirmedRebuild(
+			const profileState = windowsProfile ?? await prepareCorpusProfileReplacementForConfirmedRebuild(
 				this.dependencies.layout,
 			);
 			for (const version of active) {
@@ -270,11 +276,9 @@ export class CorpusAdminService implements CorpusAdminServiceLike {
 			} finally {
 				await session?.close();
 			}
-			await this.replaceProfile(
-				this.dependencies.layout,
-				profileState,
-				target,
-			);
+			if (windowsProfile === undefined) {
+				await this.replaceProfile(this.dependencies.layout, profileState, target);
+			}
 			await this.dependencies.registry.completeRebuild(operationId, verified, target);
 			const [profile, registry, index] = await Promise.all([
 				readCorpusProfile(this.dependencies.layout),

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { loadArchivistConfig } from "../config/config.js";
 import { createLayer2Fingerprint } from "../config/fingerprint.js";
 import { ensureCorpusProfile } from "../config/profile.js";
@@ -326,8 +327,17 @@ export async function createArchivistContainer(
 		});
 		const evidence = new RunEvidenceStore();
 		const traces = new ProcessTraceStore();
+		const searchRegistry = registry;
 		const search = new SearchService({
 			registry,
+			async verifySource(documentId, versionId) {
+				const active = await searchRegistry.getActive(documentId);
+				if (active?.versionId !== versionId) throw new Error("Search candidate is no longer active.");
+				const bytes = await sources.readFinal(documentId, versionId);
+				if (createHash("sha256").update(bytes).digest("hex") !== active.contentHash) {
+					throw new Error("Managed source failed verification.");
+				}
+			},
 			embeddings,
 			index,
 			health,

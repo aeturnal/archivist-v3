@@ -51,8 +51,15 @@ it("demonstrates durable Layer 2 lifecycle offline", async () => {
 		const legacy = await makeLegacyLayer1Container();
 		await legacy.seedLegacyActive("legacy.md", "# Legacy\nlegacy");
 		expect((await legacy.search.search("legacy")).kind).toBe("retrieval_error");
-		await legacy.corpus.rebuild({ confirmed: true });
-		expect((await legacy.health.status()).health).toBe("ready");
+		const legacyFingerprint = await legacy.index.readFingerprint();
+		const rebuild = await legacy.corpus.rebuild({ confirmed: true });
+		if (process.platform === "win32") {
+			expect(rebuild.outcome).toBe("failed");
+			expect(await legacy.index.readFingerprint()).toEqual(legacyFingerprint);
+		} else {
+			expect(rebuild.outcome).toBe("rebuilt");
+			expect((await legacy.health.status()).health).toBe("ready");
+		}
 
 		const active = (await restarted.registry.listActive())[0];
 		if (active === undefined) throw new Error("Expected an active document.");

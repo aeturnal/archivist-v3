@@ -29,6 +29,12 @@ The first command is the Layer 2 lifecycle demo. `npm run e2e` intentionally rem
 - A valid v1 corpus opens blocked. Import and search remain unavailable until a user gives confirmed rebuild approval from managed sources. After target verification, a confirmed rebuild may repair a missing profile through exclusive no-clobber publication with file and parent-directory `fsync`. A malformed existing profile fails closed and remains untouched; manually move or remove it, then start a fresh confirmed rebuild to repair the now-missing profile. Profile containment, no-follow, file-type, privacy-mode, and identity failures still block the rebuild. An interrupted rebuild or failed rebuild requires fresh confirmation after restart.
 - Replacement keeps the old pointer searchable until the replacement has been verified and activated. An immediate cleanup run occurs where possible and durable cleanup remains when it must continue later.
 
+## Windows file persistence
+
+Archivist flushes managed source files and publishes them without overwriting existing files. Windows does not support the folder flush used by the Linux backend. Recovery after an app interruption is supported separately from power-loss durability: a sudden power loss may leave a missing or damaged managed copy. Search checks the managed copy for each candidate version and issues no evidence when that verification fails. Keep your originals backed up and do not edit managed copies in place.
+
+On Windows, rebuilds can reuse an unchanged profile. A rebuild that would repair or replace the profile is rejected before resetting the index.
+
 ## Tools and boundaries
 
 Archivist exposes thirteen tools: four standard tools (`read`, `bash`, `edit`, `write`) and nine corpus tools. `remove_documents` and `rebuild_corpus` first return a nonterminal confirmation preview. Confirmed removal or rebuild ends the turn with its real report, including a handled failure, even when cancellation arrives after work starts.
