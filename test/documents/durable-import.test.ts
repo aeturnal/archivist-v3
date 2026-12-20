@@ -633,6 +633,37 @@ it("rejects an identical-byte inode swap between selection and staging without e
 	expect(await app.registry.listIncomplete(25)).toEqual([]);
 });
 
+it("rejects mutated staged bytes before chunking or embedding", async () => {
+	const app = await makeLayer2Container();
+	const source = await writeFixture(app.layout.home, "guide.md", "# Guide\nselected");
+	const chunk = vi.fn();
+	const chunker: DocumentChunker = {
+		openSession: () => ({ chunk, close: async () => undefined }),
+	};
+	const embed = vi.spyOn(app.embeddings, "embed");
+	const sources = new Proxy(app.sources, {
+		get(target, key, receiver) {
+			if (key === "readStaged") {
+				return async () => Buffer.from("# Guide\nmutated!");
+			}
+			return Reflect.get(target, key, receiver);
+		},
+	});
+
+	const report = await app.makeImportService({ sources, chunker }).import({
+		paths: [source],
+		confirmReplacement: false,
+	});
+	expect(report.items[0]).toMatchObject({
+		outcome: "failed",
+		error: { code: "ARCHIVIST_IMPORT_FAILED" },
+	});
+	expect(chunk).not.toHaveBeenCalled();
+	expect(embed).not.toHaveBeenCalled();
+	expect(await app.registry.listActive()).toEqual([]);
+	expect(await app.registry.listIncomplete(25)).toEqual([]);
+});
+
 it("rejects a same-length source edit after selecting the import", async () => {
 	const app = await makeLayer2Container();
 	const source = await writeFixture(app.layout.home, "guide.md", "# Guide\nselected");

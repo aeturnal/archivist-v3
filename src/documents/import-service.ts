@@ -343,12 +343,12 @@ export class ImportService {
 				batch.current = { ...batch.current, allocatedLabel: created.batchLabel };
 			}
 			await this.dependencies.registry.markState(created.versionId, "copied");
-			const normalized = normalizeText(
-				await this.dependencies.sources.readStaged(
-					created.documentId,
-					created.versionId,
-				),
-			).text;
+			const stagedBytes = await this.dependencies.sources.readStaged(
+				created.documentId,
+				created.versionId,
+			);
+			assertHash(stagedBytes, created.contentHash);
+			const normalized = normalizeText(stagedBytes).text;
 			await this.dependencies.registry.markState(created.versionId, "chunking");
 			const chunks = await session.chunk({
 				text: normalized,
