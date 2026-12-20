@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import {
 	appendFile,
 	mkdir,
+	stat,
 	readdir,
 	symlink,
 	truncate,
@@ -275,6 +276,7 @@ it.each([
 				displayName: name,
 				normalizedName: name.toLowerCase(),
 				mediaType,
+				sourceIdentity: (({ dev, ino }) => ({ dev, ino }))(await stat(originalPath, { bigint: true })),
 				byteLength: 4,
 				contentHash:
 					"46a1fda4b60882b250ae85357e3b3e51fa7fe529c67f246b36eb16a702c7dfd6",

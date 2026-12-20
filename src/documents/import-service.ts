@@ -300,6 +300,7 @@ export class ImportService {
 			const expectedActiveVersionId = active?.versionId;
 			const copy = await this.dependencies.sources.stageFromOriginal({
 				originalPath: file.originalPath,
+				expectedSourceIdentity: file.sourceIdentity,
 				...identity,
 				mediaType: file.mediaType,
 			});

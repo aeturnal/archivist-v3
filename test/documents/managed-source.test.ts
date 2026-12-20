@@ -4,6 +4,7 @@ import {
 	lstat,
 	mkdir,
 	readdir,
+	rename,
 	readFile,
 	stat,
 	symlink,
@@ -152,6 +153,21 @@ function readExact(
 		? fixture.store.readStaged(fixture.documentId, fixture.versionId)
 		: fixture.store.readFinal(fixture.documentId, fixture.versionId);
 }
+
+it("rejects an identical-byte replacement with a different selected identity before staging", async () => {
+	const layout = await temporaryLayout();
+	const original = await writeFixture(layout.home, "selected.md", "same bytes");
+	const replacement = await writeFixture(layout.home, "replacement.md", "same bytes");
+	const { dev, ino } = await stat(original, { bigint: true });
+	await rename(original, join(layout.home, "old.md"));
+	await rename(replacement, original);
+	const store = new ManagedSourceStore(layout.sourcesDir);
+	await expect(store.stageFromOriginal({
+		originalPath: original, documentId: "doc_swap", versionId: "ver_swap",
+		mediaType: "text/markdown", expectedSourceIdentity: { dev, ino },
+	})).rejects.toThrow();
+	await expect(store.readStaged("doc_swap", "ver_swap")).rejects.toThrow();
+});
 
 it("stages an opaque copy without returning the original or managed path", async () => {
 	const layout = await temporaryLayout();

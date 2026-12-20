@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { constants, type Stats } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readdir, type FileHandle } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
 import { Value } from "typebox/value";
+import type { SourceFileIdentity } from "./managed-source.js";
 import {
 	ImportRequestSchema,
 	type ImportRequest,
@@ -15,6 +16,7 @@ export interface SelectedImportFile {
 	readonly mediaType: "text/markdown" | "text/plain";
 	readonly byteLength: number;
 	readonly contentHash: string;
+	readonly sourceIdentity: SourceFileIdentity;
 }
 
 export type ImportDecision =
@@ -29,6 +31,7 @@ type SupportedMediaType = SelectedImportFile["mediaType"];
 interface HashedFile {
 	readonly byteLength: number;
 	readonly contentHash: string;
+	readonly sourceIdentity: SourceFileIdentity;
 }
 
 const maximumSelectedFiles = 250;
@@ -92,7 +95,7 @@ function compareSelectedPaths(left: string, right: string): number {
 	return byName === 0 ? compareCodeUnits(left, right) : byName;
 }
 
-function assertSameIdentity(expected: Stats, actual: Stats): void {
+function assertSameIdentity(expected: BigIntStats, actual: BigIntStats): void {
 	if (
 		!actual.isFile() ||
 		expected.dev !== actual.dev ||
@@ -164,7 +167,7 @@ async function hashFile(
 ): Promise<HashedFile> {
 	let handle: FileHandle | undefined;
 	try {
-		const pathDetails = await lstat(path);
+		const pathDetails = await lstat(path, { bigint: true });
 		if (
 			pathDetails.isSymbolicLink() ||
 			!pathDetails.isFile() ||
@@ -177,7 +180,7 @@ async function hashFile(
 			path,
 			constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
 		);
-		const openedDetails = await handle.stat();
+		const openedDetails = await handle.stat({ bigint: true });
 		assertSameIdentity(pathDetails, openedDetails);
 
 		const hash = createHash("sha256");
@@ -198,14 +201,14 @@ async function hashFile(
 			hash.update(buffer.subarray(0, bytesRead));
 		}
 
-		const finalOpenedDetails = await handle.stat();
+		const finalOpenedDetails = await handle.stat({ bigint: true });
 		assertSameIdentity(pathDetails, finalOpenedDetails);
-		if (finalOpenedDetails.size !== byteLength) failInvalidSource();
-		const finalPathDetails = await lstat(path);
+		if (finalOpenedDetails.size !== BigInt(byteLength)) failInvalidSource();
+		const finalPathDetails = await lstat(path, { bigint: true });
 		if (finalPathDetails.isSymbolicLink()) failInvalidSource();
 		assertSameIdentity(pathDetails, finalPathDetails);
 
-		return { byteLength, contentHash: hash.digest("hex") };
+		return { byteLength, contentHash: hash.digest("hex"), sourceIdentity: { dev: openedDetails.dev, ino: openedDetails.ino } };
 	} catch (error) {
 		if (isImportRequestError(error)) throw error;
 		failInvalidSource();
@@ -282,6 +285,7 @@ export async function selectImportFiles(
 			mediaType,
 			byteLength: hashed.byteLength,
 			contentHash: hashed.contentHash,
+			sourceIdentity: hashed.sourceIdentity,
 		});
 	}
 	return selectedFiles;

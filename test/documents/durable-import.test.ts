@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { createArchivistContainer } from "../../src/app/container.js";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -611,9 +611,32 @@ it("keeps old evidence authoritative and cleans the pending replacement after wo
 	await expectOldEvidenceToRemain(app, old);
 });
 
+it("rejects an identical-byte inode swap between selection and staging without embedding", async () => {
+	const app = await makeLayer2Container();
+	const source = await writeFixture(app.layout.home, "selected.md", "# Selected\nevidence");
+	const replacement = await writeFixture(app.layout.home, "replacement.md", "# Selected\nevidence");
+	const embed = vi.spyOn(app.embeddings, "embed");
+	const sources = new Proxy(app.sources, {
+		get(target, key, receiver) {
+			if (key === "stageFromOriginal") return async (input: Parameters<typeof target.stageFromOriginal>[0]) => {
+				await rename(source, join(app.layout.home, "old.md"));
+				await rename(replacement, source);
+				return target.stageFromOriginal(input);
+			};
+			return Reflect.get(target, key, receiver);
+		},
+	});
+	const report = await app.makeImportService({ sources }).import({ paths: [source], confirmReplacement: false });
+	expect(report.items[0]).toMatchObject({ outcome: "failed" });
+	expect(embed).not.toHaveBeenCalled();
+	expect(await app.registry.listActive()).toEqual([]);
+	expect(await app.registry.listIncomplete(25)).toEqual([]);
+});
+
 it("rejects a same-length source edit after selecting the import", async () => {
 	const app = await makeLayer2Container();
 	const source = await writeFixture(app.layout.home, "guide.md", "# Guide\nselected");
+	const embed = vi.spyOn(app.embeddings, "embed");
 	const sources = new Proxy(app.sources, {
 		get(target, key, receiver) {
 			if (key === "stageFromOriginal") {
@@ -628,6 +651,7 @@ it("rejects a same-length source edit after selecting the import", async () => {
 
 	const report = await app.makeImportService({ sources }).import({ paths: [source], confirmReplacement: false });
 	expect(report.items[0]).toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_IMPORT_FAILED" } });
+	expect(embed).not.toHaveBeenCalled();
 	expect(await app.registry.listActive()).toEqual([]);
 	expect(await app.registry.listIncomplete(25)).toEqual([]);
 });

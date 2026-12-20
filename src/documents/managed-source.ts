@@ -20,11 +20,17 @@ export interface ManagedCopy {
 	readonly contentHash: string;
 }
 
+export interface SourceFileIdentity {
+	readonly dev: bigint;
+	readonly ino: bigint;
+}
+
 export interface StageManagedSourceInput {
 	readonly originalPath: string;
 	readonly documentId: DocumentId;
 	readonly versionId: VersionId;
 	readonly mediaType: ManagedCopy["mediaType"];
+	readonly expectedSourceIdentity?: SourceFileIdentity;
 }
 
 type SupportedExtension = ".md" | ".markdown" | ".txt";
@@ -343,7 +349,10 @@ export class ManagedSourceStore {
 				}
 				if (
 					openedDetails.dev !== originalDetails.dev ||
-					openedDetails.ino !== originalDetails.ino
+					openedDetails.ino !== originalDetails.ino ||
+					(input.expectedSourceIdentity !== undefined &&
+						(openedDetails.dev !== input.expectedSourceIdentity.dev ||
+							openedDetails.ino !== input.expectedSourceIdentity.ino))
 				) {
 					throw new ManagedSourceError(
 						"Original source must be a supported regular file.",
