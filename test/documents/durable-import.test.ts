@@ -294,6 +294,30 @@ it("consumes a preview bound to the target version and selected input", async ()
 	}
 });
 
+it("normalizes a failed early replacement lookup and consumes the reference", async () => {
+	const app = await makeLayer2Container();
+	await app.seedActive("guide.md", "target evidence");
+	const [target] = await app.registry.listActive();
+	if (!target) throw new Error("Expected an active target.");
+	const path = await writeFixture(app.layout.home, "candidate.md", "replacement evidence");
+	const confirmation = await previewReplacement(app.imports, path, target.mnemonic);
+	const lookup = vi.spyOn(app.registry, "getActive").mockRejectedValueOnce({
+		code: "ARCHIVIST_REGISTRY_ERROR", message: `Registry lookup failed for ${path}`,
+	});
+	const stage = vi.spyOn(app.sources, "stageFromOriginal");
+
+	await expect(app.imports.import(confirmation)).resolves.toEqual({ items: [{
+		normalizedName: "candidate.md", outcome: "failed",
+		error: { code: "ARCHIVIST_IMPORT_FAILED", message: "The document import could not be completed." },
+	}] });
+	await expect(app.imports.import(confirmation)).resolves.toMatchObject({ items: [{
+		outcome: "failed", error: { code: "ARCHIVIST_REPLACEMENT_STALE" },
+	}] });
+	expect(lookup.mock.calls).toEqual([[target.documentId]]);
+	expect(stage).not.toHaveBeenCalled();
+	expect(await app.registry.listActive()).toEqual([target]);
+});
+
 it.each(["missing", "directory"] as const)("reports a %s previewed source as stale and consumes the reference", async (change) => {
 	const app = await makeLayer2Container();
 	await app.seedActive("guide.md", "target evidence");

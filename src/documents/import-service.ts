@@ -273,7 +273,13 @@ export class ImportService {
 						preview.target.mnemonic !== this.normalizeTarget(replacement.mnemonic, replacementStale)) {
 						throw new ImportServiceError(replacementStale);
 					}
-					await this.assertActivePointer(preview.target, replacementStale);
+					try {
+						await this.assertActivePointer(preview.target, replacementStale);
+					} catch (error) {
+						return { items: [{
+							normalizedName: normalizeReplacementName(request.paths[0]!), outcome: "failed", error: publicFailure(error),
+						}] };
+					}
 				}
 				files = await selectValidatedImportFiles(request);
 			} catch (error) {
