@@ -165,7 +165,13 @@ it("rejects ambiguous same-name imports before SciFact setup", async () => {
 	const original = fixtureSource.documents[0]!;
 	const imported = await writeFixture(app.layout.home, "fixture/1.md", await readFile(original.absolutePath, "utf8"));
 	const alias = await writeFixture(app.layout.home, "fixture/other/1.md", "Different fixture document.\n");
-	await app.imports.import({ paths: [imported, alias] });
+	const seedReport = await app.imports.import({ paths: [imported, alias] });
+	expect(seedReport.items.map((item) => item.outcome)).toEqual(["imported", "imported"]);
+	expect(seedReport.items.map((item) => item.normalizedName)).toEqual(["1.md", "1.md"]);
+	const sameNameActive = (await app.registry.listManagedActiveVersions())
+		.filter((version) => version.normalizedName === "1.md");
+	expect(sameNameActive).toHaveLength(2);
+	expect(new Set(sameNameActive.map((version) => version.versionId)).size).toBe(2);
 	const importSpy = vi.spyOn(app.imports, "import");
 
 	await expect(setupSciFactCorpus({
