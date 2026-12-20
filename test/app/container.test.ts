@@ -241,9 +241,19 @@ it("opens a valid v1 corpus but blocks imports pending a rebuild", async () => {
 	await app.dispose();
 });
 
-it("uses the rebuilt Layer 2 state without restarting a legacy container", async () => {
-	const app = await makeLegacyLayer1Container();
-	await app.seedLegacyActive("legacy.md", "# Legacy\nRebuilt evidence remains searchable.");
+const rebuildProfiles = process.platform === "win32" ? ["current"] : ["current", "legacy"];
+it.each(rebuildProfiles)("uses the rebuilt Layer 2 state without restarting a %s container", async (profile) => {
+	const legacy = profile === "legacy" ? await makeLegacyLayer1Container() : undefined;
+	const app = legacy ?? await makeOfflineContainer();
+	const source = "# Guide\nRebuilt evidence remains searchable.";
+	if (legacy) {
+		await legacy.seedLegacyActive("guide.md", source);
+	} else {
+		expect((await app.imports.import({
+			paths: [await writeFixture(app.layout.home, "guide.md", source)],
+			confirmReplacement: false,
+		})).items[0]?.outcome).toBe("imported");
+	}
 
 	expect(await app.corpus.rebuild({ confirmed: true })).toMatchObject({
 		outcome: "rebuilt",
@@ -258,7 +268,7 @@ it("uses the rebuilt Layer 2 state without restarting a legacy container", async
 
 	expect(search).toMatchObject({
 		kind: "success",
-		results: [expect.objectContaining({ text: "# Legacy\nRebuilt evidence remains searchable." })],
+		results: [expect.objectContaining({ text: source })],
 	});
 	expect(imported).toMatchObject({
 		items: [{

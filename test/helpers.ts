@@ -37,11 +37,9 @@ import { CleanupService } from "../src/documents/cleanup-service.js";
 import { CorpusAdminService } from "../src/documents/corpus-admin-service.js";
 import { ImportService } from "../src/documents/import-service.js";
 import type { DoclingChunkDraft } from "../src/documents/docling-chunks.js";
-import type {
-	ChunkingInput,
-	ChunkingSession,
-	DocumentChunker,
-} from "../src/documents/docling-worker-client.js";
+import type { DocumentChunker } from "../src/documents/docling-worker-client.js";
+import { FixedDocumentChunker, fixedDoclingDraft } from "./fixtures/fixed-document-chunker.js";
+export { fixedDoclingDraft } from "./fixtures/fixed-document-chunker.js";
 import { RecoveryService } from "../src/documents/recovery-service.js";
 import { ManagedSourceStore } from "../src/documents/managed-source.js";
 import { normalizeText } from "../src/documents/text.js";
@@ -501,37 +499,6 @@ export async function seedReadyVersion(
 	}
 	const activated = await fixture.registry.activateReady(version.versionId);
 	return "ready" in activated ? activated.ready : activated;
-}
-
-export function fixedDoclingDraft(
-	input: ChunkingInput,
-	overrides: Partial<DoclingChunkDraft> = {},
-): DoclingChunkDraft {
-	const text = overrides.text ?? input.text;
-	return {
-		chunkId: "fixture-docling-chunk" as DoclingChunkDraft["chunkId"],
-		versionId: input.versionId,
-		text,
-		embeddingText: text,
-		tokenCount: 1,
-		headingPath: ["Heading"],
-		characterStart: 0,
-		characterEnd: text.length,
-		lineStart: 1,
-		lineEnd: text.split("\n").length,
-		...overrides,
-	};
-}
-
-class FixedDocumentChunker implements DocumentChunker {
-	openSession(): ChunkingSession {
-		return {
-			chunk: async (input): Promise<readonly DoclingChunkDraft[]> => [
-				fixedDoclingDraft(input),
-			],
-			close: async () => undefined,
-		};
-	}
 }
 
 export class CountingFakeEmbeddingProvider extends DeterministicFakeEmbeddingProvider {

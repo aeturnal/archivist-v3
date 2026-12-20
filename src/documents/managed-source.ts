@@ -450,23 +450,37 @@ export class ManagedSourceStore {
 			const documentDir = join(this.sourcesDir, documentId);
 			if (!(await secureDirectory(documentDir, false))) return;
 
+			const entries: { path: string; state: ManagedEntryState; details: Stats }[] = [];
 			for (const extension of supportedExtensions) {
 				for (const state of states) {
-					const path = join(
-						documentDir,
-						managedName(versionId, extension, state),
-					);
+					const path = join(documentDir, managedName(versionId, extension, state));
 					try {
 						const details = await lstat(path);
-						if (details.isDirectory()) {
-							throw new ManagedSourceError("Managed source entry is unsafe.");
-						}
-						await unlink(path);
-						await this.syncDirectory(documentDir);
+						if (details.isDirectory()) throw new ManagedSourceError("Managed source entry is unsafe.");
+						entries.push({ path, state, details });
 					} catch (error) {
 						if (!isFileSystemError(error, "ENOENT")) throw error;
 					}
 				}
+			}
+			const staged = entries.find((entry) => entry.state === "staged");
+			const final = entries.find((entry) => entry.state === "final");
+			// Keep the staged name on collision so durable cleanup retries cannot mistake the final for ours.
+			if (staged !== undefined && final !== undefined) {
+				if (entries.length !== 2 || !staged.details.isFile() || !final.details.isFile()) {
+					throw new ManagedSourceError("Managed source entry is unsafe.");
+				}
+				assertSameEntry(staged.details, final.details);
+			}
+			for (const { path, details } of entries) {
+				try {
+					assertSameEntry(details, await lstat(path));
+					await unlink(path);
+				} catch (error) {
+					if (!isFileSystemError(error, "ENOENT")) throw error;
+					continue;
+				}
+				await this.syncDirectory(documentDir);
 			}
 			if (states.length === 2) {
 				try {

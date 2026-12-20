@@ -184,7 +184,8 @@ it("initializes a fresh empty corpus with the Docling v2 profile and reads the s
 	await expect(readCorpusProfile(legacy)).resolves.toEqual(EXPECTED_LAYER_1_PROFILE);
 });
 
-it("allows only an exact confirmed compare-and-replace profile write", async () => {
+// These publication paths require a directory flush; Windows rejection is tested at the rebuild boundary.
+it.skipIf(process.platform === "win32")("allows only an exact confirmed compare-and-replace profile write", async () => {
 	const layout = await temporaryLayout();
 	const v1 = createLayer1Fingerprint();
 	const v2 = createLayer2Fingerprint();
@@ -272,7 +273,7 @@ it("fails closed on malformed existing bytes without publication artifacts", asy
 	).toEqual([]);
 });
 
-it("repairs a missing profile with exclusive publication", async () => {
+it.skipIf(process.platform === "win32")("repairs a missing profile with exclusive publication", async () => {
 	const layout = await temporaryLayout();
 	const token = await prepareCorpusProfileReplacementForConfirmedRebuild(layout);
 
@@ -290,7 +291,7 @@ it("repairs a missing profile with exclusive publication", async () => {
 	).toEqual([]);
 });
 
-it("preserves a concurrent file when missing-profile publication loses the race", async () => {
+it.skipIf(process.platform === "win32")("preserves a concurrent file when missing-profile publication loses the race", async () => {
 	const layout = await temporaryLayout();
 	const token = await prepareCorpusProfileReplacementForConfirmedRebuild(layout);
 	const racedContent = '{"private-raced-profile":"published-first"}';

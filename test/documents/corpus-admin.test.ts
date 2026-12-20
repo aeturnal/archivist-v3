@@ -25,8 +25,19 @@ import {
 	makeLayer2Container,
 	makeLegacyLayer1Container,
 	replaceLanceChunk,
+	seedIndexedNeverActive,
 	writeFixture,
 } from "../helpers.js";
+
+import { FixedDocumentChunker } from "../fixtures/fixed-document-chunker.js";
+
+const windows = process.platform === "win32";
+
+async function seedCurrent(app: Awaited<ReturnType<typeof makeLayer2Container>>, name: string, text: string) {
+	const work = await seedIndexedNeverActive({ ...app, chunker: new FixedDocumentChunker() }, name, text, true);
+	await app.registry.recordVerification(work.versionId, 1);
+	return (await app.registry.activateReady(work.versionId)).ready;
+}
 
 type CorpusContainer = {
 	readonly corpus: CorpusAdminServiceLike;
@@ -149,9 +160,9 @@ it("does not spend on an unconfirmed rebuild", async () => {
 it("uses one Docling session only for a confirmed rebuild and indexes canonical Docling text", async () => {
 	const chunker = new RecordingRebuildChunker();
 	const embeddings = new RecordingEmbeddingProvider();
-	const app = await makeLegacyLayer1Container({ documentChunker: chunker, embeddings });
-	const guide = await app.seedLegacyActive("guide.md", "# Guide\r\nSource.");
-	await app.seedLegacyActive("notes.md", "# Notes\nMore source.");
+	const app = await makeLayer2Container({ documentChunker: chunker, embeddings });
+	const guide = await seedCurrent(app, "guide.md", "# Guide\r\nSource.");
+	await seedCurrent(app, "notes.md", "# Notes\nMore source.");
 	embeddings.inputs.length = 0;
 
 	expect(await app.corpus.rebuild({ confirmed: false })).toMatchObject({
@@ -204,8 +215,8 @@ it("closes the Docling session and preserves the rebuild failure fence on chunki
 	const chunker = new RecordingRebuildChunker(async () => {
 		throw new Error("private Docling worker failure");
 	});
-	const app = await makeLegacyLayer1Container({ documentChunker: chunker });
-	const active = await app.seedLegacyActive("guide.md", "# Guide\nSource.");
+	const app = await makeLayer2Container({ documentChunker: chunker });
+	const active = await seedCurrent(app, "guide.md", "# Guide\nSource.");
 
 	expect(await app.corpus.rebuild({ confirmed: true })).toEqual({
 		outcome: "failed",
@@ -350,9 +361,9 @@ it.each([
 	["content hash metadata", { contentHash: "corrupted-content-hash" }],
 	["character coordinate", { characterStart: 1 }],
 ] as const)("fails rebuild verification when raw Lance %s differs from the persisted payload digest", async (_field, corruption) => {
-	const app = await makeLegacyLayer1Container();
-	await app.seedLegacyActive("guide.md", "# Guide\nrebuild source");
-	const sourceIndex = (app as unknown as { readonly index: LanceChunkIndex }).index;
+	const app = await makeLayer2Container();
+	await seedCurrent(app, "guide.md", "# Guide\nrebuild source");
+	const sourceIndex = app.index;
 	let corrupted = false;
 	const index = new Proxy(sourceIndex, {
 		get(target, property, receiver) {
@@ -447,7 +458,7 @@ it("fails rebuild before replacing index rows when service mnemonic verification
 		.toBe(originalChunkCount);
 });
 
-it("rebuilds an empty legacy corpus in place", async () => {
+it.skipIf(windows)("rebuilds an empty legacy corpus in place", async () => {
 	const app = await makeLegacyLayer1Container();
 
 	const report = await app.corpus.rebuild({ confirmed: true });
@@ -471,7 +482,7 @@ it("reports the rebuild fence while target metadata differs", async () => {
 	});
 });
 
-it("rebuilds the one target from managed sources and becomes exact v2", async () => {
+it.skipIf(windows)("rebuilds the one target from managed sources and becomes exact v2", async () => {
 	const app = await makeLegacyLayer1Container();
 	const active = await app.seedLegacyActive(
 		"guide.md",
@@ -491,7 +502,28 @@ it("rebuilds the one target from managed sources and becomes exact v2", async ()
 	});
 });
 
-it("repairs a missing profile only after a confirmed rebuild verifies the target", async () => {
+it.runIf(windows).each(["legacy", "missing"])("rejects a %s Windows profile before resetting the index", async (state) => {
+	const app = await makeLegacyLayer1Container();
+	const active = await app.seedLegacyActive("guide.md", "# Guide\nprotected evidence");
+	const originalProfile = await readFile(app.layout.profilePath);
+	const fingerprint = await app.index.readFingerprint();
+	if (state === "missing") await unlink(app.layout.profilePath);
+	const reset = vi.spyOn(app.index, "resetForConfirmedRebuild");
+
+	expect(await app.corpus.rebuild({ confirmed: true })).toMatchObject({ outcome: "failed" });
+	expect(reset).not.toHaveBeenCalled();
+	expect(await app.registry.readRebuildOperation()).toBeUndefined();
+	expect(await app.index.readFingerprint()).toEqual(fingerprint);
+	expect(await app.registry.readFingerprint()).toEqual(fingerprint);
+	expect((await app.registry.getActive(active.documentId))?.versionId).toBe(active.versionId);
+	if (state === "missing") {
+		await expect(stat(app.layout.profilePath)).rejects.toMatchObject({ code: "ENOENT" });
+	} else {
+		expect(await readFile(app.layout.profilePath)).toEqual(originalProfile);
+	}
+});
+
+it.skipIf(windows)("repairs a missing profile only after a confirmed rebuild verifies the target", async () => {
 	const app = await makeLegacyLayer1Container();
 	await app.seedLegacyActive("guide.md", "# Guide\nrepairable evidence");
 	await unlink(app.layout.profilePath);
@@ -513,18 +545,20 @@ it("fails closed on malformed profile bytes without temporary or backup artifact
 	await app.seedLegacyActive("guide.md", "# Guide\nprotected evidence");
 	const malformed = Buffer.from("{private malformed profile");
 	await writeFile(app.layout.profilePath, malformed, { mode: 0o600 });
+	const reset = vi.spyOn(app.index, "resetForConfirmedRebuild");
 
 	const report = await app.corpus.rebuild({ confirmed: true });
 
 	expect(report).toEqual({
 		outcome: "failed",
-		documentCount: 1,
+		documentCount: windows ? 0 : 1,
 		errors: [{
 			code: "ARCHIVIST_REBUILD_FAILED",
 			message: "The corpus rebuild failed.",
 		}],
 		legacyIncompleteCount: 0,
 	});
+	expect(reset).not.toHaveBeenCalled();
 	expect(JSON.stringify(report)).not.toContain("private malformed profile");
 	expect(await readFile(app.layout.profilePath)).toEqual(malformed);
 	expect(
@@ -534,7 +568,7 @@ it("fails closed on malformed profile bytes without temporary or backup artifact
 	).toEqual([]);
 });
 
-it("repairs a missing profile on fresh confirmation after manual malformed-profile removal", async () => {
+it.skipIf(windows)("repairs a missing profile on fresh confirmation after manual malformed-profile removal", async () => {
 	const app = await makeLegacyLayer1Container();
 	await app.seedLegacyActive("guide.md", "# Guide\nrepairable evidence");
 	await writeFile(app.layout.profilePath, "{private malformed profile", { mode: 0o600 });
@@ -576,7 +610,7 @@ it("does not start rebuild target work or replace an oversized malformed profile
 
 	expect(await corpus.rebuild({ confirmed: true })).toEqual({
 		outcome: "failed",
-		documentCount: 1,
+		documentCount: windows ? 0 : 1,
 		errors: [{
 			code: "ARCHIVIST_REBUILD_FAILED",
 			message: "The corpus rebuild failed.",
@@ -590,7 +624,7 @@ it("does not start rebuild target work or replace an oversized malformed profile
 	expect(await readFile(app.layout.profilePath)).toEqual(oversizedProfile);
 });
 
-it("preserves a missing profile when target verification fails before replacement", async () => {
+it.skipIf(windows)("preserves a missing profile when target verification fails before replacement", async () => {
 	const app = await makeLegacyLayer1Container();
 	await app.seedLegacyActive("guide.md", "# Guide\nrepairable evidence");
 	await unlink(app.layout.profilePath);
@@ -661,8 +695,8 @@ it("embeds confirmed rebuild chunks in batches of at most 32", async () => {
 				lineEnd: index + 1,
 			};
 		}));
-	const app = await makeLegacyLayer1Container({ embeddings, documentChunker: chunker });
-	await app.seedLegacyActive("guide.md", "# Guide\nFixed rebuild batching source.");
+	const app = await makeLayer2Container({ embeddings, documentChunker: chunker });
+	await seedCurrent(app, "guide.md", "# Guide\nFixed rebuild batching source.");
 	embeddings.batchSizes.length = 0;
 
 	expect(await app.corpus.rebuild({ confirmed: true })).toMatchObject({ outcome: "rebuilt" });
@@ -670,8 +704,8 @@ it("embeds confirmed rebuild chunks in batches of at most 32", async () => {
 });
 
 it("keeps a failed rebuild blocked until a fresh confirmation restarts from managed sources", async () => {
-	const app = await makeLegacyLayer1Container();
-	const active = await app.seedLegacyActive("guide.md", "# Guide\ntext");
+	const app = await makeLayer2Container();
+	const active = await seedCurrent(app, "guide.md", "# Guide\ntext");
 	let fail = true;
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
@@ -731,16 +765,17 @@ it("keeps a failed rebuild blocked until a fresh confirmation restarts from mana
 	expect(operations[0]).not.toBe(failedOperation?.operationId);
 });
 
-it("leaves legacy stores unchanged when rebuild operation creation fails", async () => {
-	const app = await makeLegacyLayer1Container();
-	const active = await app.seedLegacyActive("guide.md", "# Guide\ntext");
-	const legacy = await app.registry.readFingerprint();
+it("leaves stores unchanged when rebuild operation creation fails", async () => {
+	const app = await makeLayer2Container();
+	const active = await seedCurrent(app, "guide.md", "# Guide\ntext");
+	const fingerprint = await app.registry.readFingerprint();
+	const beginRebuild = vi.fn(async () => { throw new Error("private begin failure"); });
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
 		mnemonics: app.mnemonics,
 		registry: new Proxy(app.registry, {
 			get(target, property, receiver) {
-				if (property === "beginRebuild") return async () => { throw new Error("private begin failure"); };
+				if (property === "beginRebuild") return beginRebuild;
 				return Reflect.get(target, property, receiver);
 			},
 		}),
@@ -753,10 +788,11 @@ it("leaves legacy stores unchanged when rebuild operation creation fails", async
 	});
 
 	expect(await corpus.rebuild({ confirmed: true })).toMatchObject({ outcome: "failed" });
+	expect(beginRebuild).toHaveBeenCalledOnce();
 	expect(await app.registry.readRebuildOperation()).toBeUndefined();
-	expect(await readCorpusProfile(app.layout)).toEqual(legacy);
-	expect(await app.registry.readFingerprint()).toEqual(legacy);
-	expect(await (app as unknown as { readonly index: LanceChunkIndex }).index.readFingerprint()).toEqual(legacy);
+	expect(await readCorpusProfile(app.layout)).toEqual(fingerprint);
+	expect(await app.registry.readFingerprint()).toEqual(fingerprint);
+	expect(await app.index.readFingerprint()).toEqual(fingerprint);
 	expect((await app.registry.getActive(active.documentId))?.versionId).toBe(active.versionId);
 });
 
@@ -767,11 +803,11 @@ it.each([
 	"embed",
 	"index",
 	"verify",
-	"profile",
+	...(windows ? [] : ["profile"] as const),
 	"registry completion",
 ] as const)("retains sources and blocks the corpus when rebuild %s fails", async (stage) => {
-	const app = await makeLegacyLayer1Container();
-	const active = await app.seedLegacyActive("guide.md", "# Guide\ntext");
+	const app = await makeLayer2Container();
+	const active = await seedCurrent(app, "guide.md", "# Guide\ntext");
 	const registry = new Proxy(app.registry, {
 		get(target, property, receiver) {
 			if (stage === "registry completion" && property === "completeRebuild") {
@@ -837,8 +873,8 @@ it.each([
 });
 
 it("keeps import and removal behind a running confirmed rebuild", async () => {
-	const app = await makeLegacyLayer1Container();
-	const active = await app.seedLegacyActive("guide.md", "# Guide\ntext");
+	const app = await makeLayer2Container();
+	const active = await seedCurrent(app, "guide.md", "# Guide\ntext");
 	let enteredResolve: (() => void) | undefined;
 	let releaseResolve: (() => void) | undefined;
 	let paused = false;
@@ -947,7 +983,7 @@ it("returns a redacted failure when a rebuild preview cannot count documents", a
 });
 
 it("begins a confirmed rebuild before any preview count", async () => {
-	const app = await makeLegacyLayer1Container();
+	const app = await makeLayer2Container();
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
 		mnemonics: app.mnemonics,
@@ -969,8 +1005,8 @@ it("begins a confirmed rebuild before any preview count", async () => {
 });
 
 it("keeps the failed rebuild fence when the final fingerprint agreement check fails", async () => {
-	const app = await makeLegacyLayer1Container();
-	const active = await app.seedLegacyActive("guide.md", "# Guide\ntext");
+	const app = await makeLayer2Container();
+	const active = await seedCurrent(app, "guide.md", "# Guide\ntext");
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
 		mnemonics: app.mnemonics,
@@ -997,7 +1033,7 @@ it("keeps the failed rebuild fence when the final fingerprint agreement check fa
 });
 
 it("keeps the rebuild fence when a post-completion fingerprint differs despite sharing its value", async () => {
-	const app = await makeLegacyLayer1Container();
+	const app = await makeLayer2Container();
 	const target = createLayer2Fingerprint();
 	const corpus = new CorpusAdminService({
 		layout: app.layout,
@@ -1026,7 +1062,7 @@ it("keeps the rebuild fence when a post-completion fingerprint differs despite s
 });
 
 it("keeps the durable fence when another health integrity blocker remains after fingerprints agree", async () => {
-	const app = await makeLegacyLayer1Container();
+	const app = await makeLayer2Container();
 	const health = new CorpusHealthService({
 		layout: app.layout,
 		registry: new Proxy(app.registry, {

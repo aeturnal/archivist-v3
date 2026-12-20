@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
@@ -518,6 +518,56 @@ it("keeps old evidence authoritative and cleans the pending replacement after wo
 	expect(closeCalls).toBe(1);
 	expect(await app.registry.listIncomplete(10)).toEqual([]);
 	expect(await app.registry.listPendingCleanup(10)).toEqual([]);
+	await expectOldEvidenceToRemain(app, old);
+});
+
+it("rejects a same-length source edit after selecting the import", async () => {
+	const app = await makeLayer2Container();
+	const source = await writeFixture(app.layout.home, "guide.md", "# Guide\nselected");
+	const sources = new Proxy(app.sources, {
+		get(target, key, receiver) {
+			if (key === "stageFromOriginal") {
+				return async (input: Parameters<typeof target.stageFromOriginal>[0]) => {
+					await writeFile(source, "# Guide\nmodified");
+					return target.stageFromOriginal(input);
+				};
+			}
+			return Reflect.get(target, key, receiver);
+		},
+	});
+
+	const report = await app.makeImportService({ sources }).import({ paths: [source], confirmReplacement: false });
+	expect(report.items[0]).toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_IMPORT_FAILED" } });
+	expect(await app.registry.listActive()).toEqual([]);
+	expect(await app.registry.listIncomplete(25)).toEqual([]);
+});
+
+it("preserves an occupied destination during failed replacement cleanup and recovery", async () => {
+	const app = await makeLayer2Container();
+	await app.seedActive("guide.md", "# Guide\nold evidence");
+	const [old] = await app.registry.listActive();
+	if (!old) throw new Error("Expected an active document.");
+	const source = await writeFixture(app.layout.home, "incoming/guide.md", "# Guide\nnew evidence");
+	let occupied: string | undefined;
+	const sources = new Proxy(app.sources, {
+		get(target, key, receiver) {
+			if (key === "finalize") {
+				return async (documentId: DocumentId, versionId: VersionId) => {
+					occupied = join(app.layout.sourcesDir, documentId, `${versionId}.md`);
+					await writeFile(occupied, "existing destination", { flag: "wx", mode: 0o600 });
+					return target.finalize(documentId, versionId);
+				};
+			}
+			return Reflect.get(target, key, receiver);
+		},
+	});
+
+	const report = await app.makeImportService({ sources }).import({ paths: [source], confirmReplacement: true });
+	expect(report.items[0]?.outcome).toBe("failed");
+	if (!occupied) throw new Error("Expected a final destination collision.");
+	expect(await readFile(occupied, "utf8")).toBe("existing destination");
+	await app.recovery.recover();
+	expect(await readFile(occupied, "utf8")).toBe("existing destination");
 	await expectOldEvidenceToRemain(app, old);
 });
 

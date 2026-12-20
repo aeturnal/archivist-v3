@@ -294,6 +294,9 @@ export class ImportService {
 				mediaType: file.mediaType,
 			});
 			staged = true;
+			if (copy.byteLength !== file.byteLength || copy.contentHash !== file.contentHash) {
+				throw new ImportServiceError(importFailure());
+			}
 			const duplicate = await this.dependencies.registry.findActiveByContentHash(
 				copy.contentHash,
 			);

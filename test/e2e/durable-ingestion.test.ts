@@ -1,37 +1,71 @@
+import { fork } from "node:child_process";
+import { once } from "node:events";
+import { readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import {
+	CountingFakeEmbeddingProvider,
 	makeLegacyLayer1Container,
 	makeOfflineContainer,
 	writeFixture,
 } from "../helpers.js";
 import { createArchivistContainer } from "../../src/app/container.js";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
+import { FixedDocumentChunker } from "../fixtures/fixed-document-chunker.js";
 
-async function seedLegacyNeverActive(
-	app: Awaited<ReturnType<typeof makeLegacyLayer1Container>>,
-): Promise<{ readonly documentId: string; readonly versionId: string }> {
-	const original = await writeFixture(app.layout.home, "interrupted.md", "# Interrupted\nlegacy residue");
-	const copy = await app.sources.stageFromOriginal({
-		originalPath: original,
-		documentId: "doc_legacy_incomplete",
-		versionId: "ver_legacy_incomplete",
-		mediaType: "text/markdown",
-	});
-	await app.registry.createPending({
-		documentId: copy.documentId,
-		versionId: copy.versionId,
-		mnemonic: `mnemonic_${copy.versionId}`,
-		normalizedName: "interrupted.md",
-		displayName: "interrupted.md",
-		contentHash: copy.contentHash,
-		mediaType: copy.mediaType,
-		expectedChunkCount: 0,
-		indexFingerprint: (await app.registry.readFingerprint()).value,
-	});
-	await app.registry.markState(copy.versionId, "copied");
-	return copy;
-}
+it.each([
+	{ state: "embedding", damage: false, activates: false },
+	{ state: "indexed", damage: false, activates: true },
+	{ state: "indexed", damage: true, activates: false },
+])("recovers a killed replacement at $state (damaged: $damage)", async ({ state, damage, activates }) => {
+	const app = await makeOfflineContainer();
+	const first = await writeFixture(app.layout.home, "one/guide.md", "# Guide\nold evidence");
+	const replacement = await writeFixture(app.layout.home, "two/guide.md", "# Guide\nnew evidence");
+	expect((await app.imports.import({ paths: [first], confirmReplacement: false })).items[0]?.outcome).toBe("imported");
+	const [old] = await app.registry.listActive();
+	if (!old) throw new Error("Expected an active document.");
+	await app.dispose();
 
+	const child = fork(fileURLToPath(new URL("../fixtures/interrupted-replacement.ts", import.meta.url)),
+		[app.layout.home, replacement, state], { execArgv: ["--import", "tsx"] });
+	const closed = once(child, "close");
+	const checkpoint = AbortSignal.timeout(8_000);
+	let versionId: string;
+	try {
+		const [message] = await Promise.race([
+			once(child, "message", { signal: checkpoint }),
+			closed.then(([code]) => { throw new Error(`Writer exited before ${state}: ${code}`); }),
+		]);
+		expect(message).toMatchObject({ state, versionId: expect.any(String) });
+		versionId = message.versionId;
+	} finally {
+		child.kill("SIGKILL");
+		await closed;
+	}
+
+	const directory = join(app.layout.sourcesDir, old.documentId);
+	const staged = `${versionId}.md.staged`;
+	expect(await readdir(directory)).toContain(staged);
+	if (damage) await writeFile(join(directory, staged), "damaged pending source");
+
+	const embeddingProvider = new CountingFakeEmbeddingProvider();
+	const reopened = await createArchivistContainer({
+		home: app.layout.home, embeddingProvider, documentChunker: new FixedDocumentChunker(),
+	});
+	try {
+		expect(embeddingProvider.calls).toBe(0);
+		const activeVersionId = activates ? versionId : old.activeVersionId;
+		expect(await reopened.registry.listActiveVersionIds()).toEqual([activeVersionId]);
+		expect(await readdir(directory)).toEqual([`${activeVersionId}.md`]);
+		expect(await reopened.search.search("What is in the guide?")).toMatchObject({
+			kind: "success",
+			results: [{ text: expect.stringContaining(activates ? "new evidence" : "old evidence") }],
+		});
+	} finally {
+		await reopened.dispose();
+	}
+}, 15_000);
 
 it("demonstrates durable Layer 2 lifecycle offline", async () => {
 	const embeddings = new DeterministicFakeEmbeddingProvider();

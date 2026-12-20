@@ -557,9 +557,8 @@ it.skipIf(process.platform === "win32")(
 
 		expect(report).toMatchObject({ activatedVersions: 0, failedVersions: 1 });
 		expect(await app.registry.getActive(work.documentId)).toBeUndefined();
-		await expect(app.sources.readFinal(work.documentId, work.versionId)).rejects.toThrow(
-			"Managed source does not exist.",
-		);
+		expect(Buffer.from(await app.sources.readFinal(work.documentId, work.versionId)).toString()).toBe("# Unsafe\nsource");
+		expect(await app.registry.listPendingCleanup(25)).toMatchObject([{ versionId: work.versionId }]);
 	},
 );
 
