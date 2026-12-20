@@ -22,6 +22,7 @@ import {
 	type DocumentSummary,
 	type DocumentVersionState,
 	type ExpectedChunkIdentity,
+	type ImportBatchLabel,
 	type IncompleteVersion,
 	type IndexFingerprint,
 	type IndexFingerprintV2,
@@ -125,8 +126,13 @@ function readMediaType(row: SqlRow): "text/markdown" | "text/plain" {
 	if (value === "text/markdown" || value === "text/plain") return value;
 	throw registryError();
 }
+function readBatchLabel(row: SqlRow): string {
+	// node:sqlite truncates TEXT reads at embedded NULs; read the UTF-8 bytes instead.
+	if (!(row.batch_label instanceof Uint8Array)) throw registryError();
+	return Buffer.from(row.batch_label).toString("utf8");
+}
 function readPendingVersion(row: SqlRow): PendingDocumentVersion {
-	return { documentId: requiredString(row, "document_id"), versionId: requiredString(row, "version_id"), mnemonic: requiredString(row, "mnemonic"), normalizedName: requiredString(row, "normalized_name"), displayName: requiredString(row, "display_name"), contentHash: requiredString(row, "content_hash"), mediaType: readMediaType(row), expectedChunkCount: requiredNumber(row, "expected_chunk_count"), indexFingerprint: requiredString(row, "index_fingerprint"), state: readState(row) };
+	return { documentId: requiredString(row, "document_id"), versionId: requiredString(row, "version_id"), mnemonic: requiredString(row, "mnemonic"), normalizedName: requiredString(row, "normalized_name"), displayName: requiredString(row, "display_name"), contentHash: requiredString(row, "content_hash"), mediaType: readMediaType(row), expectedChunkCount: requiredNumber(row, "expected_chunk_count"), indexFingerprint: requiredString(row, "index_fingerprint"), state: readState(row), batchLabel: readBatchLabel(row) };
 }
 function readReadyVersion(row: SqlRow): ReadyDocumentVersion {
 	const version = readPendingVersion(row);
@@ -260,12 +266,15 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 					CREATE TABLE IF NOT EXISTS document_versions (
 						version_id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(document_id),
 						mnemonic TEXT NOT NULL UNIQUE, content_hash TEXT NOT NULL UNIQUE,
+						batch_label TEXT NOT NULL, generated_batch_id TEXT,
 						media_type TEXT NOT NULL CHECK (media_type IN ('text/markdown', 'text/plain')),
 						state TEXT NOT NULL CHECK (state IN ('pending', 'copied', 'chunking', 'embedding', 'indexed', 'ready', 'failed')),
 						expected_chunk_count INTEGER NOT NULL CHECK (expected_chunk_count >= 0), actual_chunk_count INTEGER CHECK (actual_chunk_count >= 0),
 						index_fingerprint TEXT NOT NULL, stable_error_code TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
 						verification_completed_at INTEGER, expected_active_version_id TEXT, UNIQUE (document_id, version_id)
 					) STRICT;
+					CREATE INDEX IF NOT EXISTS document_versions_batch_label_idx ON document_versions(batch_label);
+					CREATE INDEX IF NOT EXISTS document_versions_generated_batch_id_idx ON document_versions(generated_batch_id);
 					CREATE TABLE IF NOT EXISTS expected_chunk_identities (
 						version_id TEXT NOT NULL REFERENCES document_versions(version_id) ON DELETE CASCADE,
 						ordinal INTEGER NOT NULL CHECK (ordinal >= 0), chunk_id TEXT NOT NULL, row_id TEXT NOT NULL,
@@ -293,6 +302,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 				database.exec("COMMIT;");
 			} catch (error) { database.exec("ROLLBACK;"); throw error; }
 			await assertFileIdentity(path, file); await secureSqliteSidecars(path); await file.close(); file = undefined;
+			database.exec("PRAGMA busy_timeout = 5000;");
 			return new SqliteCorpusRegistry(database, mnemonics);
 		} catch (error) {
 			const sanitized = publicError(error);
@@ -309,7 +319,8 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	async createPending(input: NewDocumentVersion): Promise<PendingDocumentVersion> {
 		try {
 			assertChunkCount(input.expectedChunkCount);
-			this.transaction(() => {
+			const { batch, ...version } = input;
+			return this.transaction(() => {
 				this.assertNoRunningRebuild();
 				if (this.database.prepare("SELECT 1 FROM document_versions WHERE content_hash = ? LIMIT 1").get(input.contentHash) !== undefined) {
 					throw duplicateDocument();
@@ -333,15 +344,16 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 				) {
 					throw registryError();
 				}
+				const batchLabel = this.allocateBatchLabel(batch);
 				const now = Date.now();
 				this.database.prepare(`INSERT INTO documents (document_id, normalized_name, display_name, active_version_id, created_at, updated_at)
 					VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(document_id) DO UPDATE SET normalized_name = excluded.normalized_name, display_name = excluded.display_name, updated_at = excluded.updated_at`)
 					.run(input.documentId, input.normalizedName, input.displayName, now, now);
-				this.database.prepare(`INSERT INTO document_versions (version_id, document_id, mnemonic, content_hash, media_type, state, expected_chunk_count, actual_chunk_count, index_fingerprint, stable_error_code, created_at, updated_at, verification_completed_at, expected_active_version_id)
-					VALUES (?, ?, ?, ?, ?, 'pending', ?, NULL, ?, NULL, ?, ?, NULL, ?)`)
-					.run(input.versionId, input.documentId, input.mnemonic, input.contentHash, input.mediaType, input.expectedChunkCount, input.indexFingerprint, now, now, input.expectedActiveVersionId ?? null);
+				this.database.prepare(`INSERT INTO document_versions (version_id, document_id, mnemonic, content_hash, media_type, state, expected_chunk_count, actual_chunk_count, index_fingerprint, stable_error_code, created_at, updated_at, verification_completed_at, expected_active_version_id, batch_label, generated_batch_id)
+					VALUES (?, ?, ?, ?, ?, 'pending', ?, NULL, ?, NULL, ?, ?, NULL, ?, ?, ?)`)
+					.run(input.versionId, input.documentId, input.mnemonic, input.contentHash, input.mediaType, input.expectedChunkCount, input.indexFingerprint, now, now, input.expectedActiveVersionId ?? null, batchLabel, batch.kind === "generated" ? batch.batchId : null);
+				return { ...version, state: "pending", batchLabel };
 			});
-			return { ...input, state: "pending" };
 		} catch (error) { throw publicError(error); }
 	}
 
@@ -620,6 +632,24 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 		});
 	} catch (error) { throw publicError(error); } }
 
+	private allocateBatchLabel(batch: ImportBatchLabel): string {
+		if (batch.kind === "supplied") return batch.label;
+		const labelInUse = this.database.prepare("SELECT 1 FROM document_versions WHERE batch_label = ? LIMIT 1");
+		const existing = this.database.prepare("SELECT CAST(batch_label AS BLOB) AS batch_label FROM document_versions WHERE generated_batch_id = ? LIMIT 1")
+			.get(batch.batchId) as SqlRow | undefined;
+		if (existing !== undefined) {
+			const label = readBatchLabel(existing);
+			if (batch.allocatedLabel === undefined || batch.allocatedLabel === label) return label;
+		} else if (batch.allocatedLabel === undefined) {
+			let label = batch.base;
+			for (let suffix = 2; labelInUse.get(label) !== undefined; suffix++) label = `${batch.base} (${suffix})`;
+			return label;
+		} else if (labelInUse.get(batch.allocatedLabel) === undefined) {
+			return batch.allocatedLabel;
+		}
+		throw { code: "ARCHIVIST_IMPORT_FAILED", message: "The document import could not be completed." };
+	}
+
 	private assertMnemonicIntegrity(row: SqlRow): void {
 		const contentHash = requiredString(row, "content_hash");
 		const mnemonic = requiredString(row, "mnemonic");
@@ -673,7 +703,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	}
 	private deleteEmptyDocument(documentId: string): void { this.database.prepare("DELETE FROM documents WHERE document_id = ? AND active_version_id IS NULL AND NOT EXISTS (SELECT 1 FROM document_versions WHERE document_id = ?)").run(documentId, documentId); }
 	private transaction<Value>(operation: () => Value): Value { this.database.exec("BEGIN IMMEDIATE;"); try { const value = operation(); this.database.exec("COMMIT;"); return value; } catch (error) { this.database.exec("ROLLBACK;"); throw error; } }
-	private versionSql(): string { return `SELECT v.version_id, v.document_id, v.mnemonic, d.normalized_name, d.display_name, v.content_hash, v.media_type, v.state, v.expected_chunk_count, v.actual_chunk_count, v.index_fingerprint, v.verification_completed_at, v.expected_active_version_id FROM document_versions AS v JOIN documents AS d ON d.document_id = v.document_id`; }
+	private versionSql(): string { return `SELECT v.version_id, v.document_id, v.mnemonic, d.normalized_name, d.display_name, v.content_hash, v.media_type, v.state, v.expected_chunk_count, v.actual_chunk_count, v.index_fingerprint, v.verification_completed_at, v.expected_active_version_id, CAST(v.batch_label AS BLOB) AS batch_label FROM document_versions AS v JOIN documents AS d ON d.document_id = v.document_id`; }
 	private versionRow(versionId: VersionId): SqlRow | undefined { return this.database.prepare(`${this.versionSql()} WHERE v.version_id = ? LIMIT 1`).get(versionId) as SqlRow | undefined; }
 	private activeSummarySql(): string { return `SELECT d.document_id, v.mnemonic, v.content_hash, d.display_name, d.normalized_name, d.active_version_id, v.media_type, v.actual_chunk_count AS chunk_count FROM documents AS d JOIN document_versions AS v ON v.document_id = d.document_id AND v.version_id = d.active_version_id AND v.state = 'ready'`; }
 	private activeSummaries(): SqlRow[] { return this.database.prepare(`${this.activeSummarySql()} ORDER BY d.normalized_name, d.document_id`).all() as SqlRow[]; }

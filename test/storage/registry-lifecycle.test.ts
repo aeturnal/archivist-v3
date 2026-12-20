@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import {
 	createLayer1Fingerprint,
 	createLayer2Fingerprint,
 } from "../../src/config/fingerprint.js";
+import type { ImportBatchLabel, PendingDocumentVersion } from "../../src/domain/contracts.js";
 import { SqliteCorpusRegistry } from "../../src/storage/registry.js";
 import { loadMnemonicIdentity } from "../../src/identity/mnemonic.js";
 import {
@@ -57,7 +61,7 @@ it("rejects a verified indexed replacement after a competing activation and reop
 	await app.registry.recordVerification(winner.versionId, 1);
 	await app.registry.activateReady(winner.versionId);
 	const names = await app.registry.listActive();
-	await expect(app.registry.createPending({ ...loser, versionId: "ver_stale", mnemonic: "other", contentHash: "other", normalizedName: "changed.md", displayName: "Changed.md", expectedActiveVersionId: original.versionId })).rejects.toBeDefined();
+	await expect(app.registry.createPending({ ...loser, batch: { kind: "supplied", label: "Fixture" }, versionId: "ver_stale", mnemonic: "other", contentHash: "other", normalizedName: "changed.md", displayName: "Changed.md", expectedActiveVersionId: original.versionId })).rejects.toBeDefined();
 	expect(await app.registry.listActive()).toEqual(names);
 	app.registry.close();
 	registries.delete(app.registry);
@@ -68,6 +72,131 @@ it("rejects a verified indexed replacement after a competing activation and reop
 	expect((await reopened.listPendingCleanup(10)).map((item) => item.versionId)).not.toContain(winner.versionId);
 });
 
+it("allocates generated labels transactionally across connections and reopen", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const base = "Import 2026-12-20T12:00:00.000Z";
+	const generated = (batchId: string) => ({ kind: "generated" as const, batchId, base });
+	const input = (id: string, batch: ImportBatchLabel) => {
+		const contentHash = createHash("sha256").update(id).digest("hex");
+		return {
+			documentId: id, versionId: `ver_${id}`, mnemonic: app.mnemonics.fromContentHash(contentHash),
+			normalizedName: `${id}.md`, displayName: `${id}.md`, contentHash,
+			mediaType: "text/markdown" as const, expectedChunkCount: 0,
+			indexFingerprint: app.fingerprint.value, batch,
+		};
+	};
+	const supplied = (label: string) => ({ kind: "supplied" as const, label });
+	expect((await app.registry.createPending(input("explicit", supplied(base)))).batchLabel).toBe(base);
+	const spaced = "  Q4 Notes  ";
+	const suppliedLabels = [["q4-a", spaced], ["q4-b", spaced], ["nul", "Notes\0 Q4"]] as const;
+	for (const [id, label] of suppliedLabels) {
+		await seedReadyVersion(app, { documentId: id, versionId: `ver_${id}`, batch: supplied(label) });
+	}
+
+	// DatabaseSync calls need separate threads to contend for a SQLite writer lock.
+	const worker = new Worker(`
+		const { parentPort, workerData } = require('node:worker_threads');
+		const { tsImport } = require('tsx/esm/api');
+		(async () => {
+			const { SqliteCorpusRegistry } = await tsImport(workerData.registryUrl, __filename);
+			const { loadMnemonicIdentity } = await tsImport(workerData.mnemonicUrl, __filename);
+			const registry = await SqliteCorpusRegistry.open(workerData.path, await loadMnemonicIdentity());
+			parentPort.once('message', async () => {
+				parentPort.postMessage('writing');
+				try {
+					const pending = await registry.createPending(workerData.input);
+					registry.close();
+					parentPort.postMessage(pending);
+				} catch (error) {
+					registry.close();
+					throw new Error(JSON.stringify(error));
+				}
+			});
+			parentPort.postMessage('ready');
+		})();
+	`, { eval: true, workerData: {
+		path: app.layout.registryPath,
+		registryUrl: new URL("../../src/storage/registry.ts", import.meta.url).href,
+		mnemonicUrl: new URL("../../src/identity/mnemonic.ts", import.meta.url).href,
+		input: input("worker", generated("worker")),
+	} });
+	let concurrent: readonly PendingDocumentVersion[];
+	try {
+		expect(await once(worker, "message")).toEqual(["ready"]);
+		const lock = new DatabaseSync(app.layout.registryPath);
+		let result: Promise<unknown[]>;
+		try {
+			lock.exec("BEGIN IMMEDIATE");
+			const writing = once(worker, "message");
+			worker.postMessage("start");
+			expect(await writing).toEqual(["writing"]);
+			result = once(worker, "message");
+			// Give the signalled contender time to hit BEGIN IMMEDIATE while the lock is held.
+			await Promise.race([delay(100), result]);
+			lock.exec("COMMIT");
+		} finally {
+			lock.close();
+		}
+		const local = await app.registry.createPending(input("local", generated("local")));
+		const [remote] = await result;
+		concurrent = [local, remote as PendingDocumentVersion];
+	} finally {
+		await worker.terminate();
+	}
+	const lower = `${base} (2)`;
+	const upper = `${base} (3)`;
+	expect(new Set(concurrent.map((row) => row.batchLabel))).toEqual(new Set([lower, upper]));
+	const failed = concurrent.find((row) => row.batchLabel === lower)!;
+	const superseded = concurrent.find((row) => row.batchLabel === upper)!;
+	await app.registry.markState(failed.versionId, "failed");
+	await app.registry.markState(superseded.versionId, "copied");
+	await app.registry.markState(superseded.versionId, "chunking");
+	await app.registry.recordExpectedChunks(superseded.versionId, [{
+		chunkId: "chunk_label", rowId: "row_label", payloadDigest: "0".repeat(64),
+	}]);
+	await app.registry.markState(superseded.versionId, "embedding");
+	await app.registry.markState(superseded.versionId, "indexed");
+	await app.registry.recordVerification(superseded.versionId, 1);
+	expect((await app.registry.activateReady(superseded.versionId)).ready.batchLabel).toBe(upper);
+	const replacement = await seedIndexedVersion(app, {
+		documentId: superseded.documentId, versionId: "ver_replacement", expectedActiveVersionId: superseded.versionId,
+	});
+	await app.registry.recordVerification(replacement.versionId, 1);
+	const { cleanupId } = await app.registry.activateReady(replacement.versionId);
+	if (cleanupId === undefined) throw new Error("Expected superseded version cleanup");
+
+	app.registry.close();
+	registries.delete(app.registry);
+	const reopened = await SqliteCorpusRegistry.open(app.layout.registryPath, app.mnemonics);
+	registries.add(reopened);
+	for (const [id, label] of suppliedLabels) expect((await reopened.getActive(id))?.batchLabel).toBe(label);
+	const allocate = (id: string, batch = generated(id)) => reopened.createPending(input(id, batch));
+	expect((await allocate("retained")).batchLabel).toBe(`${base} (4)`);
+	await reopened.discardFailedNeverActiveVersion(failed.versionId);
+	const continuingBatch = generated(superseded.documentId);
+	await expect(reopened.createPending(input("wrong-label", { ...continuingBatch, allocatedLabel: lower })))
+		.rejects.toMatchObject({ code: "ARCHIVIST_IMPORT_FAILED" });
+	const continuing = await allocate("continuing", continuingBatch);
+	expect(continuing.batchLabel).toBe(upper);
+	await reopened.markState(continuing.versionId, "failed");
+	await reopened.discardFailedNeverActiveVersion(continuing.versionId);
+
+	const assigned = { ...generated(failed.documentId), allocatedLabel: lower };
+	const reused = await reopened.createPending(input("reused", assigned));
+	expect(reused.batchLabel).toBe(lower);
+	await reopened.markState(reused.versionId, "failed");
+	await reopened.discardFailedNeverActiveVersion(reused.versionId);
+	expect((await allocate("claim")).batchLabel).toBe(lower);
+	await expect(reopened.createPending(input("conflict", assigned))).rejects.toMatchObject({
+		code: "ARCHIVIST_IMPORT_FAILED",
+	});
+	await reopened.advanceCleanup(cleanupId, "pending", "vectors_deleted");
+	await reopened.advanceCleanup(cleanupId, "vectors_deleted", "source_deleted");
+	await reopened.finishCleanup(cleanupId);
+	expect((await allocate("after-cleanup")).batchLabel).toBe(upper);
+}, 15_000);
+
 it("persists a mnemonic through pending, indexed, and ready states", async () => {
 	const app = await makeRegistryFixture(createLayer2Fingerprint());
 	registries.add(app.registry);
@@ -77,6 +206,7 @@ it("persists a mnemonic through pending, indexed, and ready states", async () =>
 		mnemonic: "senso-udell-coarb-3389",
 		normalizedName: "a.md",
 		displayName: "a.md",
+		batch: { kind: "supplied", label: "Fixture" } as const,
 		contentHash: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
 		mediaType: "text/markdown" as const,
 		expectedChunkCount: 1,
@@ -119,6 +249,7 @@ it("rejects duplicate content and mnemonic collisions, finds active versions, an
 		mnemonic: mnemonics.fromContentHash(firstHash),
 		normalizedName: "identity-first.md",
 		displayName: "Identity first.md",
+		batch: { kind: "supplied", label: "Fixture" } as const,
 		contentHash: firstHash,
 		mediaType: "text/markdown" as const,
 		expectedChunkCount: 1,
@@ -130,6 +261,7 @@ it("rejects duplicate content and mnemonic collisions, finds active versions, an
 		mnemonic: mnemonics.fromContentHash(secondHash),
 		normalizedName: "identity-second.md",
 		displayName: "Identity second.md",
+		batch: { kind: "supplied", label: "Fixture" } as const,
 		contentHash: secondHash,
 		mediaType: "text/markdown" as const,
 		expectedChunkCount: 1,
@@ -216,6 +348,7 @@ it("retains the v2 rejection for every incomplete version without mutation", asy
 		mnemonic: "mnemonic_ver_current_incomplete",
 		normalizedName: "current-incomplete.md",
 		displayName: "current-incomplete.md",
+		batch: { kind: "supplied", label: "Fixture" },
 		contentHash: "hash_current_incomplete",
 		mediaType: "text/markdown",
 		expectedChunkCount: 0,
@@ -267,6 +400,7 @@ it("records only nonempty unique expected identities before verification", async
 		mnemonic: "mnemonic_ver_expected",
 		normalizedName: "expected.md",
 		displayName: "Expected.md",
+		batch: { kind: "supplied", label: "Fixture" },
 		contentHash: "hash_expected",
 		mediaType: "text/markdown",
 		expectedChunkCount: 0,
@@ -374,6 +508,7 @@ it("requires an exact ready active version for a replacement and no document for
 		mnemonic: "mnemonic_ver_replacement_precondition_wrong",
 		normalizedName: "replacement-precondition.md",
 		displayName: "replacement-precondition.md",
+		batch: { kind: "supplied", label: "Fixture" },
 		contentHash: "hash_replacement_precondition_wrong",
 		mediaType: "text/markdown",
 		expectedChunkCount: 0,
@@ -386,6 +521,7 @@ it("requires an exact ready active version for a replacement and no document for
 		mnemonic: "mnemonic_ver_replacement_precondition_exact",
 		normalizedName: "replacement-precondition.md",
 		displayName: "replacement-precondition.md",
+		batch: { kind: "supplied", label: "Fixture" },
 		contentHash: "hash_replacement_precondition_exact",
 		mediaType: "text/markdown",
 		expectedChunkCount: 0,
@@ -398,6 +534,7 @@ it("requires an exact ready active version for a replacement and no document for
 		mnemonic: "mnemonic_ver_first_import_precondition",
 		normalizedName: "first-import-precondition.md",
 		displayName: "first-import-precondition.md",
+		batch: { kind: "supplied", label: "Fixture" },
 		contentHash: "hash_first_import_precondition",
 		mediaType: "text/markdown",
 		expectedChunkCount: 0,
@@ -439,6 +576,7 @@ it("rejects removal after a pending replacement without deactivating the documen
 		mnemonic: "mnemonic_ver_race_pending_first_replacement",
 		normalizedName: "race-pending-first.md",
 		displayName: "race-pending-first.md",
+		batch: { kind: "supplied", label: "Fixture" },
 		contentHash: "hash_race_pending_first_replacement",
 		mediaType: "text/markdown",
 		expectedChunkCount: 0,
@@ -468,6 +606,7 @@ it("rejects a replacement after removal commits so the document cannot reactivat
 		mnemonic: "mnemonic_ver_race_removal_first_replacement",
 		normalizedName: "race-removal-first.md",
 		displayName: "race-removal-first.md",
+		batch: { kind: "supplied", label: "Fixture" },
 		contentHash: "hash_race_removal_first_replacement",
 		mediaType: "text/markdown",
 		expectedChunkCount: 0,
@@ -685,6 +824,7 @@ it("gates creation and removal while a rebuild is running", async () => {
 			mnemonic: "mnemonic_ver_blocked",
 			normalizedName: "blocked.md",
 			displayName: "Blocked.md",
+			batch: { kind: "supplied", label: "Fixture" },
 			contentHash: "hash_blocked",
 			mediaType: "text/markdown",
 			expectedChunkCount: 1,
@@ -724,6 +864,7 @@ it("rejects rebuild with incomplete or pending cleanup work and overwrites only 
 		mnemonic: "mnemonic_ver_incomplete",
 		normalizedName: "incomplete.md",
 		displayName: "Incomplete.md",
+		batch: { kind: "supplied", label: "Fixture" },
 		contentHash: "hash_incomplete",
 		mediaType: "text/markdown",
 		expectedChunkCount: 1,

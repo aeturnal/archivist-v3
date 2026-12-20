@@ -41,7 +41,12 @@ export type DocumentVersionState =
 	| "indexed"
 	| "ready"
 	| "failed";
+export type ImportBatchLabel =
+	| { readonly kind: "supplied"; readonly label: string }
+	| { readonly kind: "generated"; readonly batchId: string; readonly base: string; readonly allocatedLabel?: string };
+
 export interface NewDocumentVersion {
+	batch: ImportBatchLabel;
 	documentId: DocumentId;
 	versionId: VersionId;
 	mnemonic: DocumentMnemonic;
@@ -57,8 +62,9 @@ export interface VersionPatch {
 	actualChunkCount?: number;
 	stableErrorCode?: string;
 }
-export interface PendingDocumentVersion extends NewDocumentVersion {
+export interface PendingDocumentVersion extends Omit<NewDocumentVersion, "batch"> {
 	state: DocumentVersionState;
+	batchLabel: string;
 }
 export interface ReadyDocumentVersion extends PendingDocumentVersion {
 	state: "ready";
@@ -396,6 +402,7 @@ export const ImportRequestSchema = Type.Object(
 		}),
 		confirmReplacement: Type.Boolean(),
 		confirmBatch: Type.Optional(Type.Boolean()),
+		batchLabel: Type.Optional(Type.String({ minLength: 1 })),
 	},
 	{ additionalProperties: false },
 );

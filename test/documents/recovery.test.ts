@@ -159,6 +159,7 @@ it("processes at most 25 incomplete versions and makes no embedding call", async
 	for (let index = 0; index < RECOVERY_ITEM_LIMIT + 1; index += 1) {
 		const versionId = `ver_incomplete_${index}` as VersionId;
 		await app.registry.createPending({
+			batch: { kind: "supplied", label: "Fixture" },
 			documentId: `doc_incomplete_${index}`,
 			versionId,
 			mnemonic: `mnemonic_${versionId}`,
@@ -305,6 +306,7 @@ it("fails a malformed incomplete fingerprint and continues later records", async
 	const app = await makeLayer2Container();
 	for (const versionId of ["ver_a_malformed", "ver_z_valid"] as const) {
 		await app.registry.createPending({
+			batch: { kind: "supplied", label: "Fixture" },
 			documentId: `doc_${versionId}`,
 			versionId,
 			mnemonic: `mnemonic_${versionId}`,
@@ -651,6 +653,7 @@ it("processes no more than 25 cleanup records independently", async () => {
 	for (let index = 0; index < RECOVERY_ITEM_LIMIT + 1; index += 1) {
 		const versionId = `ver_cleanup_${index}` as VersionId;
 		await app.registry.createPending({
+			batch: { kind: "supplied", label: "Fixture" },
 			documentId: `doc_cleanup_${index}`,
 			versionId,
 			mnemonic: `mnemonic_${versionId}`,
@@ -716,6 +719,7 @@ it("persists each cleanup boundary and resumes after a source failure", async ()
 	const app = await makeLayer2Container();
 	const versionId = "ver_cleanup_resume" as VersionId;
 	await app.registry.createPending({
+		batch: { kind: "supplied", label: "Fixture" },
 		documentId: "doc_cleanup_resume",
 		versionId,
 		mnemonic: `mnemonic_${versionId}`,

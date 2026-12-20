@@ -60,6 +60,7 @@ function versionInput(
 		mediaType: "text/markdown",
 		expectedChunkCount: 1,
 		indexFingerprint: fingerprint.value,
+		batch: { kind: "supplied", label: "Fixture" },
 		...overrides,
 	};
 }
@@ -135,6 +136,7 @@ it("activates an indexed version and exposes it through active listing", async (
 		mnemonic: mnemonics.fromContentHash(contentHash("ver_a")),
 		normalizedName: "notes.md",
 		displayName: "Notes.md",
+		batch: { kind: "supplied", label: "Fixture" },
 		contentHash: contentHash("ver_a"),
 		mediaType: "text/markdown",
 		expectedChunkCount: 1,
@@ -473,11 +475,10 @@ it("returns records only through ready active joins", async () => {
 	await advanceToIndexed(registry, inactive.versionId, 1);
 	await registry.markState(inactive.versionId, "ready");
 
-	const active = versionInput("active", layout.fingerprint, {
+	const active = await registry.createPending(versionInput("active", layout.fingerprint, {
 		displayName: "Active.md",
 		contentHash: contentHash("active-private-hash"),
-	});
-	await registry.createPending(active);
+	}));
 	await advanceToIndexed(registry, active.versionId, 1);
 	await registry.activateReady(active.versionId);
 
@@ -495,6 +496,7 @@ it("returns records only through ready active joins", async () => {
 		...active,
 		state: "ready",
 		actualChunkCount: 1,
+		batchLabel: "Fixture",
 	});
 	expect(await registry.listActive()).toEqual([summary]);
 	expect(await registry.listActiveVersionIds()).toEqual(["ver_active"]);

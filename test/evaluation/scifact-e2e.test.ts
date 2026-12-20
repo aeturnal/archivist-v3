@@ -42,7 +42,7 @@ async function fixture() {
 	const reasoning: SciFactReasoningSource = {
 		split: "train", verificationSha256: "verification", claims: split.queries.map((query, index) => ({ claimId: query.queryId, text: query.text, expectedJudgment: manifest.questions[index]!.kind === "verification" ? manifest.questions[index].expectedJudgment : "SUPPORT", evidence: [{ documentId: "1", label: "SUPPORT", rationaleSets: [["Evidence."]] }] })),
 	};
-	const active: ReadyDocumentVersion[] = [{ documentId: "document-1", versionId: "version-1", mnemonic: "blue-sky-arch-0001", normalizedName: "1.md", displayName: "1.md", contentHash: "hash-1", mediaType: "text/markdown", expectedChunkCount: 1, actualChunkCount: 1, indexFingerprint: fingerprint.value, state: "ready" }];
+	const active: ReadyDocumentVersion[] = [{ batchLabel: "Fixture", documentId: "document-1", versionId: "version-1", mnemonic: "blue-sky-arch-0001", normalizedName: "1.md", displayName: "1.md", contentHash: "hash-1", mediaType: "text/markdown", expectedChunkCount: 1, actualChunkCount: 1, indexFingerprint: fingerprint.value, state: "ready" }];
 	const check = vi.fn(async () => ({ embeddingCredential: "ready", conversationalCredential: "ready" }));
 	const app = {
 		layout: { home: join(root, "home") },

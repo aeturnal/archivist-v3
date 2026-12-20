@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { createArchivistContainer } from "../../src/app/container.js";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
 import type { DocumentChunker } from "../../src/documents/docling-worker-client.js";
 import { nonVectorChunkPayloadDigest } from "../../src/storage/chunk-payload.js";
@@ -111,6 +111,69 @@ function failStateOnce<Target extends object>(target: Target, state: string): {
 	};
 }
 
+it("shares a generated label across adds without relabeling skips or allocating for a skip-only call", async () => {
+	const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-20T12:00:00.000Z"));
+	try {
+		const app = await makeLayer2Container();
+		const source = (name: string) => writeFixture(app.layout.home, `${name}.md`, `# ${name}\nUnique ${name} evidence`);
+		const existing = await source("existing");
+		const first = await source("first");
+		const second = await source("second");
+		const third = await source("third");
+		const importFiles = (paths: string[], batchLabel?: string) => app.imports.import({
+			paths, confirmReplacement: false, ...(batchLabel === undefined ? {} : { batchLabel }),
+		});
+		const supplied = "  Q4 Notes  ";
+		expect((await importFiles([existing], supplied)).items.map((item) => item.outcome)).toEqual(["imported"]);
+		const [before] = await app.registry.listManagedActiveVersions();
+		expect(before?.batchLabel).toBe(supplied);
+		expect((await importFiles([existing, first, second])).items.map((item) => item.outcome))
+			.toEqual(["skipped", "imported", "imported"]);
+		expect((await importFiles([second, first])).items.map((item) => item.outcome)).toEqual(["skipped", "skipped"]);
+		expect((await importFiles([third])).items.map((item) => item.outcome)).toEqual(["imported"]);
+		const active = await app.registry.listManagedActiveVersions();
+		expect(active.find((row) => row.normalizedName === "existing.md")).toEqual(before);
+		const base = "Import 2026-12-20T12:00:00.000Z";
+		expect(active.map((row) => [row.normalizedName, row.batchLabel])).toEqual([
+			["existing.md", supplied], ["first.md", base], ["second.md", base], ["third.md", `${base} (2)`],
+		]);
+	} finally {
+		now.mockRestore();
+	}
+});
+
+it("allocates distinct labels for simultaneous imports and after reopening the corpus", async () => {
+	const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-20T12:00:00.000Z"));
+	try {
+		const app = await makeLayer2Container();
+		const source = (name: string) => writeFixture(app.layout.home, `${name}.md`, `# ${name}\nUnique ${name} evidence`);
+		const [first, second, third] = await Promise.all([source("first"), source("second"), source("third")]);
+		const reports = await Promise.all([first, second].map((path) => app.imports.import({
+			paths: [path], confirmReplacement: false,
+		})));
+		expect(reports.map((report) => report.items[0]?.outcome)).toEqual(["imported", "imported"]);
+		const base = "Import 2026-12-20T12:00:00.000Z";
+		const retained = await app.registry.listManagedActiveVersions();
+		expect(new Set(retained.map((row) => row.batchLabel))).toEqual(new Set([base, `${base} (2)`]));
+		app.index.close();
+		app.registry.close();
+
+		const reopened = await createArchivistContainer({
+			home: app.layout.home, embeddingProvider: app.embeddings, documentChunker: app.chunker,
+		});
+		try {
+			expect(await reopened.registry.listManagedActiveVersions()).toEqual(retained);
+			expect((await reopened.imports.import({ paths: [third], confirmReplacement: false })).items[0]?.outcome).toBe("imported");
+			expect((await reopened.registry.listManagedActiveVersions()).find((row) => row.normalizedName === "third.md")?.batchLabel)
+				.toBe(`${base} (3)`);
+		} finally {
+			await reopened.dispose();
+		}
+	} finally {
+		now.mockRestore();
+	}
+});
+
 it("retains a recognizable basename in a durable managed import", async () => {
 	const app = await makeLayer2Container();
 	const source = await writeFixture(app.layout.home, "Notes.md", "# Notes\nmanaged evidence");
@@ -125,9 +188,16 @@ it("uses the target display name and incoming extension for a replacement", asyn
 	const first = await writeFixture(app.layout.home, "one/Guide.MD", "# Guide\nold");
 	const replacement = await writeFixture(app.layout.home, "two/gUiDe.Md", "# Guide\nnew");
 	await app.imports.import({ paths: [first], confirmReplacement: false });
-	expect((await app.imports.import({ paths: [replacement], confirmReplacement: true })).items[0]).toMatchObject({ outcome: "imported" });
-	const [active] = await app.registry.listActive();
+	const [before] = await app.registry.listManagedActiveVersions();
+	const batchLabel = "  Replacement  ";
+	expect((await app.imports.import({ paths: [replacement], confirmReplacement: false, batchLabel })).items[0])
+		.toMatchObject({ outcome: "replacement_confirmation_required" });
+	expect(await app.registry.listManagedActiveVersions()).toEqual([before]);
+	expect((await app.imports.import({ paths: [replacement], confirmReplacement: true, batchLabel })).items[0])
+		.toMatchObject({ outcome: "imported" });
+	const [active] = await app.registry.listManagedActiveVersions();
 	if (active === undefined) throw new Error("Expected an active document.");
+	expect(active.batchLabel).toBe(batchLabel);
 	expect(await readdir(join(app.layout.sourcesDir, active.documentId))).toEqual([expect.stringMatching(/^Guide--.*\.md$/)]);
 });
 

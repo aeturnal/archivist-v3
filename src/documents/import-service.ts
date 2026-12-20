@@ -25,6 +25,7 @@ import type {
 	DocumentId,
 	DocumentMnemonic,
 	EmbeddingProvider,
+	ImportBatchLabel,
 	ImportRequest,
 	IndexFingerprint,
 	IndexedChunk,
@@ -228,6 +229,11 @@ export class ImportService {
 
 		try {
 			const files = await selectImportFiles(request);
+			const batch: { current: ImportBatchLabel } = {
+				current: request.batchLabel === undefined
+					? { kind: "generated", batchId: randomUUID(), base: `Import ${new Date(Date.now()).toISOString()}` }
+					: { kind: "supplied", label: request.batchLabel },
+			};
 			const session = this.dependencies.chunker.openSession();
 			try {
 				const items: ImportItem[] = [];
@@ -236,6 +242,7 @@ export class ImportService {
 						file,
 						request.confirmReplacement,
 						session,
+						batch,
 					));
 				}
 				return { items };
@@ -251,6 +258,7 @@ export class ImportService {
 		file: SelectedImportFile,
 		confirmed: boolean,
 		session: ChunkingSession,
+		batch: { current: ImportBatchLabel },
 	): Promise<ImportItem> {
 		let identity: OpaqueIdentity | undefined;
 		let staged = false;
@@ -319,6 +327,7 @@ export class ImportService {
 			const mnemonic = this.dependencies.mnemonics.fromContentHash(copy.contentHash);
 			const created = await this.dependencies.registry.createPending({
 				...identity,
+				batch: batch.current,
 				mnemonic,
 				normalizedName: summary?.normalizedName ?? file.normalizedName,
 				displayName: summary?.displayName ?? file.displayName,
@@ -329,6 +338,9 @@ export class ImportService {
 				...(expectedActiveVersionId === undefined ? {} : { expectedActiveVersionId }),
 			});
 			pending = created;
+			if (batch.current.kind === "generated" && batch.current.allocatedLabel === undefined) {
+				batch.current = { ...batch.current, allocatedLabel: created.batchLabel };
+			}
 			await this.dependencies.registry.markState(created.versionId, "copied");
 			const normalized = normalizeText(
 				await this.dependencies.sources.readStaged(

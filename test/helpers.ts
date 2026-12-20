@@ -440,11 +440,7 @@ export async function makeRegistryFixture(
 
 function fixtureVersion(
 	fixture: RegistryFixture,
-	identity: {
-		readonly documentId: DocumentId;
-		readonly versionId: VersionId;
-		readonly expectedActiveVersionId?: VersionId;
-	},
+	identity: Pick<NewDocumentVersion, "documentId" | "versionId" | "expectedActiveVersionId"> & Partial<Pick<NewDocumentVersion, "batch">>,
 ): NewDocumentVersion {
 	return {
 		documentId: identity.documentId,
@@ -458,6 +454,7 @@ function fixtureVersion(
 		mediaType: "text/markdown",
 		expectedChunkCount: 1,
 		indexFingerprint: fixture.fingerprint.value,
+		batch: identity.batch ?? { kind: "supplied", label: "Fixture" },
 		...(identity.expectedActiveVersionId === undefined
 			? {}
 			: { expectedActiveVersionId: identity.expectedActiveVersionId }),
@@ -466,11 +463,7 @@ function fixtureVersion(
 
 export async function seedIndexedVersion(
 	fixture: RegistryFixture,
-	identity: {
-		readonly documentId: DocumentId;
-		readonly versionId: VersionId;
-		readonly expectedActiveVersionId?: VersionId;
-	},
+	identity: Parameters<typeof fixtureVersion>[1],
 ): Promise<PendingDocumentVersion> {
 	const version = await fixture.registry.createPending(fixtureVersion(fixture, identity));
 	await fixture.registry.markState(version.versionId, "copied");
@@ -491,7 +484,7 @@ export async function seedIndexedVersion(
 
 export async function seedReadyVersion(
 	fixture: RegistryFixture,
-	identity: { readonly documentId: DocumentId; readonly versionId: VersionId },
+	identity: Omit<Parameters<typeof fixtureVersion>[1], "expectedActiveVersionId">,
 ): Promise<ReadyDocumentVersion> {
 	const version = await seedIndexedVersion(fixture, identity);
 	if (fixture.fingerprint.schemaVersion === 2) {
@@ -555,6 +548,7 @@ export async function makeLegacyLayer1Container(options: {
 				mediaType: "text/markdown",
 			});
 			const pending = await app.registry.createPending({
+				batch: { kind: "supplied", label: "Fixture" },
 				documentId,
 				versionId,
 				mnemonic: mnemonics.fromContentHash(copy.contentHash),
@@ -719,6 +713,7 @@ export async function seedIndexedNeverActive(
 		mediaType,
 	});
 	await app.registry.createPending({
+		batch: { kind: "supplied", label: "Fixture" },
 		documentId,
 		versionId,
 		mnemonic: app.mnemonics.fromContentHash(copy.contentHash),

@@ -23,6 +23,7 @@ function readyVersion(
 	contentHash: string,
 ): ReadyDocumentVersion {
 	return {
+		batchLabel: "Fixture",
 		documentId: `document-${versionId}`,
 		versionId,
 		mnemonic: `mnemonic-${versionId}`,

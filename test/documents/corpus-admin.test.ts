@@ -102,6 +102,7 @@ async function seedLegacyNeverActive(
 		mediaType: "text/markdown",
 	});
 	await app.registry.createPending({
+		batch: { kind: "supplied", label: "Fixture" },
 		documentId: copy.documentId,
 		versionId: copy.versionId,
 		mnemonic: `mnemonic_${copy.versionId}`,
@@ -295,6 +296,7 @@ it("returns a redacted failure when a pending replacement races confirmed remova
 	const [active] = await app.registry.listActive();
 	if (active === undefined) throw new Error("Expected an active document.");
 	await app.registry.createPending({
+		batch: { kind: "supplied", label: "Fixture" },
 		documentId: active.documentId,
 		versionId: "ver_admin_race_pending",
 		mnemonic: "mnemonic_ver_admin_race_pending",

@@ -339,6 +339,14 @@ describe("document summary mnemonic", () => {
 });
 
 describe("import bounds", () => {
+	it.each([["", false], ["  Q4 Notes  ", true], ["  ", true]] as const)(
+		"validates batch label %j as %s",
+		(batchLabel, expected) => {
+			expect(Value.Check(ImportRequestSchema, {
+				paths: ["/tmp/document.md"], confirmReplacement: false, batchLabel,
+			})).toBe(expected);
+		},
+	);
 	it.each([
 		[0, false],
 		[1, true],

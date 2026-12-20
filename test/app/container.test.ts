@@ -354,6 +354,7 @@ it("reports running and failed rebuild health states without internal details", 
 it("combines recovery and cleanup counts into lean recovering health", async () => {
 	const app = await makeLayer2Container();
 	await app.registry.createPending({
+		batch: { kind: "supplied", label: "Fixture" },
 		documentId: "doc_incomplete_health",
 		versionId: "ver_incomplete_health",
 		mnemonic: "mnemonic_ver_incomplete_health",
@@ -365,6 +366,7 @@ it("combines recovery and cleanup counts into lean recovering health", async () 
 		indexFingerprint: app.layout.fingerprint.value,
 	});
 	const cleanup = await app.registry.createPending({
+		batch: { kind: "supplied", label: "Fixture" },
 		documentId: "doc_cleanup_health",
 		versionId: "ver_cleanup_health",
 		mnemonic: "mnemonic_ver_cleanup_health",
@@ -595,6 +597,7 @@ it("runs pending cleanup when the corpus profile is malformed", async () => {
 	const registry = await SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity, fingerprint);
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
 	await registry.createPending({
+		batch: { kind: "supplied", label: "Fixture" },
 		documentId: "doc_malformed_cleanup",
 		versionId: "ver_malformed_cleanup",
 		mnemonic: "mnemonic_ver_malformed_cleanup",
@@ -630,6 +633,7 @@ it("runs pending cleanup when profile and Lance fingerprints disagree", async ()
 	const registry = await SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity, legacy);
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, legacy);
 	await registry.createPending({
+		batch: { kind: "supplied", label: "Fixture" },
 		documentId: "doc_disagreement_cleanup",
 		versionId: "ver_disagreement_cleanup",
 		mnemonic: "mnemonic_ver_disagreement_cleanup",
@@ -669,6 +673,7 @@ it("reports readable counts when malformed profile integrity blocks startup", as
 	const registry = await SqliteCorpusRegistry.open(layout.registryPath, mnemonics, fingerprint);
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
 	await registry.createPending({
+		batch: { kind: "supplied", label: "Fixture" },
 		documentId: "doc_incomplete_count",
 		versionId: "ver_incomplete_count",
 		mnemonic: "mnemonic_ver_incomplete_count",
@@ -682,6 +687,7 @@ it("reports readable counts when malformed profile integrity blocks startup", as
 	await registry.markState("ver_incomplete_count", "copied");
 	const activeContentHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 	await registry.createPending({
+		batch: { kind: "supplied", label: "Fixture" },
 		documentId: "doc_active_cleanup_count",
 		versionId: "ver_active_cleanup_count",
 		mnemonic: mnemonics.fromContentHash(activeContentHash),
@@ -740,6 +746,7 @@ it("runs one bounded local recovery pass on startup without embedding", async ()
 	const registry = await SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity, fingerprint);
 	const index = await LanceChunkIndex.open(layout.lanceDbDir, fingerprint);
 	await registry.createPending({
+		batch: { kind: "supplied", label: "Fixture" },
 		documentId: "doc_startup_recovery",
 		versionId: "ver_startup_recovery",
 		mnemonic: "mnemonic_ver_startup_recovery",

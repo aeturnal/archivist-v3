@@ -42,6 +42,7 @@ const metrics: SciFactMetrics = {
 
 function readyVersion(sourceId: string): ReadyDocumentVersion {
 	return {
+		batchLabel: "Fixture",
 		documentId: `document-${sourceId}` as DocumentId,
 		versionId: `version-${sourceId}` as VersionId,
 		mnemonic: `mnemonic-${sourceId}`,

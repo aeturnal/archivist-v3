@@ -29,6 +29,7 @@ const model = { provider: "fake-model", model: "fixture-model", thinkingLevel: "
 
 function version(sourceId: string): ReadyDocumentVersion {
 	return {
+		batchLabel: "Fixture",
 		documentId: `document-${sourceId}` as DocumentId, versionId: `version-${sourceId}` as VersionId,
 		mnemonic: `mnemonic-${sourceId}`, normalizedName: `${sourceId}.md`, displayName: `${sourceId}.md`,
 		contentHash: `hash-${sourceId}`, mediaType: "text/markdown", expectedChunkCount: 1,
