@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants, type Stats } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import {
 	link,
 	lstat,
@@ -33,7 +33,7 @@ type ManagedEntryState = "staged" | "final";
 interface ManagedEntry {
 	readonly path: string;
 	readonly extension: SupportedExtension;
-	readonly details: Stats;
+	readonly details: BigIntStats;
 }
 
 const supportedMediaTypes: Readonly<
@@ -86,7 +86,7 @@ function failPublicly(error: unknown, message: string): never {
 	throw new ManagedSourceError(message);
 }
 
-function assertSameEntry(pathDetails: Stats, openedDetails: Stats): void {
+function assertSameEntry(pathDetails: BigIntStats, openedDetails: BigIntStats): void {
 	if (
 		pathDetails.dev !== openedDetails.dev ||
 		pathDetails.ino !== openedDetails.ino
@@ -111,9 +111,9 @@ async function secureDirectory(
 		}
 	}
 
-	let pathDetails: Stats;
+	let pathDetails: BigIntStats;
 	try {
-		pathDetails = await lstat(directory);
+		pathDetails = await lstat(directory, { bigint: true });
 	} catch (error) {
 		if (isFileSystemError(error, "ENOENT")) return false;
 		throw error;
@@ -121,7 +121,7 @@ async function secureDirectory(
 	if (
 		pathDetails.isSymbolicLink() ||
 		!pathDetails.isDirectory() ||
-		(process.platform !== "win32" && (pathDetails.mode & 0o777) !== 0o700)
+		(process.platform !== "win32" && (pathDetails.mode & 0o777n) !== 0o700n)
 	) {
 		throw new ManagedSourceError("Managed source entry is unsafe.");
 	}
@@ -131,7 +131,7 @@ async function secureDirectory(
 		constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
 	);
 	try {
-		const openedDetails = await handle.stat();
+		const openedDetails = await handle.stat({ bigint: true });
 		if (!openedDetails.isDirectory()) {
 			throw new ManagedSourceError("Managed source entry is unsafe.");
 		}
@@ -161,11 +161,11 @@ async function findManagedEntry(
 	for (const extension of supportedExtensions) {
 		const path = join(documentDir, managedName(versionId, extension, state));
 		try {
-			const details = await lstat(path);
+			const details = await lstat(path, { bigint: true });
 			if (
 				details.isSymbolicLink() ||
 				!details.isFile() ||
-				(process.platform !== "win32" && (details.mode & 0o777) !== 0o600)
+				(process.platform !== "win32" && (details.mode & 0o777n) !== 0o600n)
 			) {
 				throw new ManagedSourceError("Managed source entry is unsafe.");
 			}
@@ -198,10 +198,10 @@ async function openVerifiedRegularFile(
 		constants.O_RDONLY | constants.O_NOFOLLOW,
 	);
 	try {
-		const openedDetails = await handle.stat();
+		const openedDetails = await handle.stat({ bigint: true });
 		if (
 			!openedDetails.isFile() ||
-			(process.platform !== "win32" && (openedDetails.mode & 0o777) !== 0o600)
+			(process.platform !== "win32" && (openedDetails.mode & 0o777n) !== 0o600n)
 		) {
 			throw new ManagedSourceError("Managed source entry is unsafe.");
 		}
@@ -213,6 +213,18 @@ async function openVerifiedRegularFile(
 	}
 }
 
+async function withVerifiedRegularFile(entry: ManagedEntry, use: (handle: FileHandle) => Promise<void>): Promise<void> {
+	const handle = await openVerifiedRegularFile(entry);
+	try {
+		await use(handle);
+	} catch (error) {
+		// A close failure must not hide the collision that decides what cleanup can remove.
+		await handle.close().catch(() => {});
+		throw error;
+	}
+	await handle.close();
+}
+
 function isUnsupportedDirectorySync(error: unknown): boolean {
 	return (
 		isFileSystemError(error, "EINVAL") ||
@@ -222,11 +234,11 @@ function isUnsupportedDirectorySync(error: unknown): boolean {
 }
 
 async function syncSecureDirectory(path: string): Promise<void> {
-	const pathDetails = await lstat(path);
+	const pathDetails = await lstat(path, { bigint: true });
 	if (
 		pathDetails.isSymbolicLink() ||
 		!pathDetails.isDirectory() ||
-		(process.platform !== "win32" && (pathDetails.mode & 0o777) !== 0o700)
+		(process.platform !== "win32" && (pathDetails.mode & 0o777n) !== 0o700n)
 	) {
 		throw new ManagedSourceError("Managed source entry is unsafe.");
 	}
@@ -235,10 +247,10 @@ async function syncSecureDirectory(path: string): Promise<void> {
 		constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
 	);
 	try {
-		const openedDetails = await handle.stat();
+		const openedDetails = await handle.stat({ bigint: true });
 		if (
 			!openedDetails.isDirectory() ||
-			(process.platform !== "win32" && (openedDetails.mode & 0o777) !== 0o700)
+			(process.platform !== "win32" && (openedDetails.mode & 0o777n) !== 0o700n)
 		) {
 			throw new ManagedSourceError("Managed source entry is unsafe.");
 		}
@@ -284,7 +296,7 @@ export class ManagedSourceStore {
 				);
 			}
 
-			const originalDetails = await lstat(input.originalPath);
+			const originalDetails = await lstat(input.originalPath, { bigint: true });
 			if (originalDetails.isSymbolicLink() || !originalDetails.isFile()) {
 				throw new ManagedSourceError(
 					"Original source must be a supported regular file.",
@@ -313,7 +325,7 @@ export class ManagedSourceStore {
 					input.originalPath,
 					constants.O_RDONLY | constants.O_NOFOLLOW,
 				);
-				const openedDetails = await originalHandle.stat();
+				const openedDetails = await originalHandle.stat({ bigint: true });
 				if (!openedDetails.isFile()) {
 					throw new ManagedSourceError(
 						"Original source must be a supported regular file.",
@@ -389,8 +401,7 @@ export class ManagedSourceStore {
 				throw new ManagedSourceError("Managed source does not exist.");
 			}
 
-			const stagedHandle = await openVerifiedRegularFile(staged);
-			try {
+			await withVerifiedRegularFile(staged, async (stagedHandle) => {
 				let final = await findFinalDestination(documentDir, versionId);
 				if (final === undefined) {
 					const finalPath = join(
@@ -408,19 +419,16 @@ export class ManagedSourceStore {
 				if (final === undefined || final.extension !== staged.extension) {
 					throw new ManagedSourceDestinationOccupiedError("Managed source already exists.");
 				}
-				const finalHandle = await openVerifiedRegularFile(final);
-				try {
-					const stagedDetails = await stagedHandle.stat();
-					const finalDetails = await finalHandle.stat();
+				await withVerifiedRegularFile(final, async (finalHandle) => {
+					const stagedDetails = await stagedHandle.stat({ bigint: true });
+					const finalDetails = await finalHandle.stat({ bigint: true });
 					if (
 						stagedDetails.dev !== finalDetails.dev ||
 						stagedDetails.ino !== finalDetails.ino
 					) {
 						throw new ManagedSourceDestinationOccupiedError("Managed source already exists.");
 					}
-				} finally {
-					await finalHandle.close();
-				}
+				});
 				await stagedHandle.chmod(0o600);
 				try {
 					await unlink(staged.path);
@@ -428,9 +436,7 @@ export class ManagedSourceStore {
 					if (!isFileSystemError(error, "ENOENT")) throw error;
 				}
 				await this.syncDirectory(documentDir);
-			} finally {
-				await stagedHandle.close();
-			}
+			});
 		} catch (error) {
 			failPublicly(error, "Managed source could not be finalized.");
 		}
@@ -463,12 +469,12 @@ export class ManagedSourceStore {
 			const documentDir = join(this.sourcesDir, documentId);
 			if (!(await secureDirectory(documentDir, false))) return;
 
-			const entries: { path: string; state: ManagedEntryState; details: Stats }[] = [];
+			const entries: { path: string; state: ManagedEntryState; details: BigIntStats }[] = [];
 			for (const extension of supportedExtensions) {
 				for (const state of states) {
 					const path = join(documentDir, managedName(versionId, extension, state));
 					try {
-						const details = await lstat(path);
+						const details = await lstat(path, { bigint: true });
 						if (details.isDirectory()) throw new ManagedSourceError("Managed source entry is unsafe.");
 						entries.push({ path, state, details });
 					} catch (error) {
@@ -487,7 +493,7 @@ export class ManagedSourceStore {
 			}
 			for (const { path, details } of entries) {
 				try {
-					assertSameEntry(details, await lstat(path));
+					assertSameEntry(details, await lstat(path, { bigint: true }));
 					await unlink(path);
 				} catch (error) {
 					if (!isFileSystemError(error, "ENOENT")) throw error;

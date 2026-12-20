@@ -34,8 +34,16 @@
 - [x] Throw the typed conflict for an occupied distinct final; thread its internal code through import and recovery failure recording without changing public output. Read the disposition alongside failed-version cleanup records; do not overwrite it on a later failure transition. Keep cleanup guarded by the existing active-version check and finish the same steps after discarding only the staged name.
 - [x] Run the red regressions green and run the focused managed-source, durable import, recovery, registry and lifecycle tests, plus builds, on both platforms. See verification below for the reproduced Windows baseline failure.
 
-- [ ] Commit locally and package the committed range for one independent final review. Record the verdict, dispositions, and any unresolved test gate before integration or marking the task complete.
+- [x] Commit locally and package the committed range for one independent final review. Record the verdict, dispositions, and any unresolved test gate before integration or marking the task complete.
 
 ## Verification before review
 
 All three new regressions failed before implementation on Windows: both retry paths deleted the occupied destination, and the registry lost the disposition after a second failure. Both builds passed. The six-file suite on Debian WSL passed all 125 tests. Windows passed 113 tests with 11 skips and one failure (`preserves the sanitized open error when failed-open close throws`); the same `EBUSY` cleanup error reproduced on unchanged local `main` at `d89da60`. The interrupted-writer checkpoint timed out in a parallel run but passed in the serial run, so verify the focused gate with one worker.
+
+## Independent review and fix pass
+
+- The reviewer inspected `d89da60..d9ca7bd` and found that a secondary handle-close failure could mask an already detected collision. Fault injection confirmed the finding separately for the staged handle and final handle. Finalization now retains the collision error when closing also fails.
+- The wider Windows run uncovered an existing file-identity precision problem: two different files can have the same ID when Windows file IDs are read as JavaScript numbers. A deterministic regression reproduced the false match. Managed-source identity checks now use exact integer file IDs, including when checking collisions before cleanup.
+- All three follow-up regressions went red-to-green. Both builds passed. Debian WSL: 128 passed in the six-file focus. Windows: 116 passed, 12 skipped, excluding the single reproduced baseline `EBUSY` test. A concurrent-finalization rejection also reproduced on unmodified `d89da60`; the focused serial run passed it. Neither issue is a full-suite sign-off.
+- Deferred minor: add an explicit assertion that the staged name is deleted when it is still present after a recorded collision, and pin the whole public error object, not just its stable code. The retry regressions deliberately remove the staged name first.
+- Ruling: the guarantee starts when the collision record commits. Loss before recording, Linux filesystems outside the tested environment, and Windows power-loss durability remain outside this verification. Do not push or merge based on these results alone.

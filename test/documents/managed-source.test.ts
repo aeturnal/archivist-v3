@@ -18,6 +18,11 @@ const openSwap = vi.hoisted(() => ({
 	replacement: undefined as string | undefined,
 }));
 
+const finalizeFault = vi.hoisted(() => ({
+	closePath: undefined as string | undefined,
+	fileIds: new Map<string, bigint>(),
+}));
+
 const openModeChange = vi.hoisted(() => ({
 	target: undefined as string | undefined,
 	mode: undefined as number | undefined,
@@ -44,12 +49,32 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 					openModeChange.skip -= 1;
 				}
 			}
-			return real.open(...args);
+			const handle = await real.open(...args);
+			const path = String(args[0]);
+			if (path === finalizeFault.closePath) {
+				const close = handle.close.bind(handle);
+				handle.close = async () => {
+					await close();
+					throw new Error("injected close failure");
+				};
+			}
+			const fileId = finalizeFault.fileIds.get(path);
+			if (fileId !== undefined) {
+				const readStats = handle.stat.bind(handle);
+				let first = true;
+				handle.stat = (async (options?: { bigint?: boolean }) => {
+					const stats = options?.bigint ? await readStats({ bigint: true }) : await readStats();
+					if (!first) Object.defineProperty(stats, "ino", { value: options?.bigint ? fileId : Number(fileId) });
+					first = false;
+					return stats;
+				}) as typeof handle.stat;
+			}
+			return handle;
 		},
 	};
 });
 
-import { ManagedSourceStore } from "../../src/documents/managed-source.js";
+import { ManagedSourceDestinationOccupiedError, ManagedSourceStore } from "../../src/documents/managed-source.js";
 import { temporaryLayout, writeFixture } from "../helpers.js";
 
 type ExactReadState = "staged" | "final";
@@ -748,6 +773,27 @@ it("does not remove the document directory when removal directory sync fails", a
 	expect((await lstat(documentDir)).isDirectory()).toBe(true);
 },
 );
+
+it.each(["staged", "final", "file ID precision"])("detects an occupied destination despite %s", async (fault) => {
+	const fixture = await managedReadFixture("staged");
+	const final = join(fixture.documentDir, `${fixture.versionId}.md`);
+	await writeFile(final, "existing destination", { flag: "wx", mode: 0o600 });
+	if (fault === "file ID precision") {
+		finalizeFault.fileIds.set(fixture.entryPath, 2n ** 54n);
+		finalizeFault.fileIds.set(final, 2n ** 54n + 1n);
+	} else {
+		finalizeFault.closePath = fault === "staged" ? fixture.entryPath : final;
+	}
+	try {
+		await expect(fixture.store.finalize(fixture.documentId, fixture.versionId))
+			.rejects.toBeInstanceOf(ManagedSourceDestinationOccupiedError);
+		expect(await readFile(final, "utf8")).toBe("existing destination");
+		expect(await readFile(fixture.entryPath, "utf8")).toBe("managed");
+	} finally {
+		finalizeFault.closePath = undefined;
+		finalizeFault.fileIds.clear();
+	}
+});
 
 it("preserves an existing regular final instead of replacing it", async () => {
 	const layout = await temporaryLayout();
