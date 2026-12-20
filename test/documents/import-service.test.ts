@@ -563,7 +563,7 @@ it("embeds contextual text while Lance stores canonical text with the injected c
 	expect(hit).not.toHaveProperty("tokenCount");
 });
 
-it("imports a new version, skips identical content, and preserves changed active content", async () => {
+it("skips identical content and imports changed same-name content as an independent document", async () => {
 	const app = await makeOfflineImportService();
 	const first = await writeFixture(
 		app.layout.home,
@@ -589,12 +589,23 @@ it("imports a new version, skips identical content, and preserves changed active
 		(await app.imports.import({ paths: [same] }))
 			.items[0]?.outcome,
 	).toBe("skipped");
-	const before = await app.registry.listActive();
-	expect((await app.imports.import({ paths: [changed] })).items[0]).toMatchObject({
-		outcome: "failed", error: { code: "ARCHIVIST_IMPORT_FAILED" },
-	});
-	expect(await app.registry.listActive()).toEqual(before);
-	expect(await managedFileNames(app.layout.sourcesDir)).toHaveLength(1);
+	const [before] = await app.registry.listActive();
+	if (!before) throw new Error("Expected the original document.");
+	const imported = (await app.imports.import({ paths: [changed] })).items[0];
+	expect(imported).toMatchObject({ outcome: "imported", mnemonic: expect.any(String) });
+	const after = await app.registry.listActive();
+	expect(after).toHaveLength(2);
+	expect(after.find((row) => row.documentId === before.documentId)).toEqual(before);
+	const added = after.find((row) => row.documentId !== before.documentId);
+	if (!added) throw new Error("Expected an independent document.");
+	expect(added.activeVersionId).not.toBe(before.activeVersionId);
+	expect(added.mnemonic).toBe(imported?.mnemonic);
+	expect(added.mnemonic).not.toBe(before.mnemonic);
+	expect(Buffer.from(await app.sources.read(before.documentId, before.activeVersionId)).toString()).toBe("# Guide\nArchivist stores evidence.");
+	expect(Buffer.from(await app.sources.read(added.documentId, added.activeVersionId)).toString()).toBe("# Guide\nChanged.");
+	const files = await managedFileNames(app.layout.sourcesDir);
+	expect(files).toHaveLength(2);
+	expect(new Set(files).size).toBe(2);
 });
 
 it("returns the registered mnemonic when different names contain identical content", async () => {

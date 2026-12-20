@@ -122,12 +122,12 @@ it("documents the Layer 1 install, isolated runtime, and retrieval boundary", as
 	expect(readme).toContain("three-word/four-digit mnemonic references");
 	expect(readme).toContain("submit_grounded_answer");
 	expect(readme).toContain("once as a normal assistant response");
-	expect(readme).toContain("schema-v2 corpus");
-	expect(readme).toContain("manual deletion and fresh ingestion");
+	expect(readme).toContain("schema-4 registry");
+	expect(readme).toContain("ARCHIVIST_REGISTRY_SCHEMA_INCOMPATIBLE");
+	expect(readme).toContain("no migration, automatic reset, or corpus deletion");
 	expect(readme).toContain("docs/layer-1.md");
 	expect(readme).toContain("docs/layer-2.md");
-	expect(readme).toContain("valid v1");
-	expect(readme).toContain("confirmed rebuild");
+	expect(readme).toContain("valid v1 index/profile fingerprint in a schema-4 registry opens blocked until a confirmed rebuild");
 });
 
 it("documents exact Layer 1 limits, operations, recovery, and omissions", async () => {
@@ -196,7 +196,14 @@ it("documents Docling ingestion operations and citation semantics", async () => 
 		expect(document).toContain("Stock Docling `chunk.text` is the canonical citable text/source for citations");
 		expect(document).toContain("canonical citations may normalize Markdown whitespace, links, and tables");
 		expect(document).toContain("Original files remain inspectable");
-		expect(document).toContain("manual removal and re-import");
+	}
+	expect(readme).toContain("do not edit managed copies in place");
+	expect(layerTwo).toContain("managed copies are for browsing or copying, not editing in place");
+	for (const document of [readme, layerTwo]) {
+		expect(document).toContain("Imports with different content create independent documents even when filenames match");
+		expect(document).toContain("Verified duplicate content is skipped without changing existing labels or consuming a generated batch-label suffix");
+		expect(document).toContain("the same `batchLabel` (or omit it in both requests)");
+		expect(document).toContain("A matching `previewRef` is consumed by its first confirmation attempt, including rejected stale attempts");
 	}
 });
 
@@ -223,8 +230,12 @@ it("documents the offline Layer 2 lifecycle and bounded administration contract"
 		"durable cleanup",
 		"interrupted rebuild",
 		"thirteen tools",
-		"schema-v2 corpus",
-		"manual deletion and fresh ingestion",
+		"SQLite registry uses schema 4",
+		"rejects other schema versions",
+		"ARCHIVIST_REGISTRY_SCHEMA_INCOMPATIBLE",
+		"no migration, automatic reset, or corpus deletion",
+		"valid v1 index/profile fingerprint in a schema-4 registry opens blocked",
+		"confirmed rebuild approval from managed sources",
 		"standard-tool host access",
 		"redaction",
 		"out of scope",

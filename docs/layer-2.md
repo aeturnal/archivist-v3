@@ -4,7 +4,7 @@ Layer 2 adds durable corpus lifecycle management while keeping Layer 1 retrieval
 
 ## Docling ingestion operations
 
-Run `npm run docling:sync` once to perform the one-time Docling sync. The runtime is offline. Stock Docling `chunk.text` is the canonical citable text/source for citations; canonical citations may normalize Markdown whitespace, links, and tables. Original files remain inspectable; managed copies are for browsing or copying, not editing in place. This schema-4 release is for fresh corpora: incompatible schemas receive the normal `ARCHIVIST_REGISTRY_SCHEMA_INCOMPATIBLE` rejection. There is no migration or automatic reset.
+Run `npm run docling:sync` once to perform the one-time Docling sync. The runtime is offline. Stock Docling `chunk.text` is the canonical citable text/source for citations; canonical citations may normalize Markdown whitespace, links, and tables. Original files remain inspectable; managed copies are for browsing or copying, not editing in place. This schema-4 release is for fresh corpora: incompatible schemas receive the normal `ARCHIVIST_REGISTRY_SCHEMA_INCOMPATIBLE` rejection. There is no migration, automatic reset, or corpus deletion.
 
 ## Offline verification
 
@@ -21,7 +21,7 @@ The first command is the Layer 2 lifecycle demo. `npm run e2e` intentionally rem
 ## Durable corpus rules
 
 - New content uses `markdown-atomic-v2`: target chunks are 1,800 characters with overlap 0. Headings are retained, fenced code and tables are atomic, oversized atomic blocks remain whole, and normalization, identifiers, and coordinates are deterministic.
-- The SQLite registry uses schema 4 and rejects other schema versions through the normal incompatible-schema error; no migration or automatic reset is performed. Each expected `{chunkId, rowId, payloadDigest}` identity also persists an exact lowercase SHA-256 digest of the canonical non-vector indexed chunk payload; for example, `payloadDigest: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"`. The covered fields are row/document/version/chunk IDs, content hash, chunking version, index fingerprint, heading path, complete text, and character/line start/end coordinates.
+- The SQLite registry uses schema 4 and rejects other schema versions through the normal incompatible-schema error; no migration, automatic reset, or corpus deletion is performed. Each expected `{chunkId, rowId, payloadDigest}` identity also persists an exact lowercase SHA-256 digest of the canonical non-vector indexed chunk payload; for example, `payloadDigest: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"`. The covered fields are row/document/version/chunk IDs, content hash, chunking version, index fingerprint, heading path, complete text, and character/line start/end coordinates.
 - Vectors, scores, and distances are excluded from that digest; no vector digest exists. The digest is internal and is recomputed before activation, recovery activation, rebuild completion, and candidate evidence issuance.
 - Corrupted payload fails closed: candidate search issues zero evidence and returns `kind: "retrieval_error"`, `results: []`, and stable `ARCHIVIST_RETRIEVAL_FAILED`.
 - Corpus health is `ready`, `blocked`, or `recovering`. Stable blocked codes include `ARCHIVIST_REBUILD_REQUIRED`, `ARCHIVIST_CORPUS_INTEGRITY_UNCERTAIN`, `ARCHIVIST_REBUILD_IN_PROGRESS`, `ARCHIVIST_REBUILD_INTERRUPTED`, and `ARCHIVIST_REBUILD_FAILED`; recovery and cleanup are reported with stable pending codes.
