@@ -124,6 +124,35 @@ function expectedIdentitiesFromChunks(
 	}));
 }
 
+it("cleans a stale indexed replacement after reopen without retiring the winner", async () => {
+	const embeddings = new CountingFakeEmbeddingProvider();
+	const app = await makeLayer2Container({ embeddings });
+	const original = await seedIndexedNeverActive(app, "race.md", "original");
+	await app.recovery.recover();
+	const replacement = { documentId: original.documentId, expectedActiveVersionId: original.versionId, documentName: "race.md" };
+	const loser = await seedIndexedNeverActive(app, "loser.md", "loser", false, "text/markdown", replacement);
+	const winner = await seedIndexedNeverActive(app, "winner.md", "winner", false, "text/markdown", replacement);
+	await app.sources.finalize(winner.documentId, winner.versionId);
+	await app.registry.recordVerification(winner.versionId, 1);
+	await app.registry.activateReady(winner.versionId);
+	app.registry.close();
+	const registry = await SqliteCorpusRegistry.open(app.layout.registryPath, app.mnemonics, app.layout.fingerprint);
+	try {
+		const cleanup = new CleanupService({ registry, index: app.index, sources: app.sources });
+		const recovery = new RecoveryService({ layout: app.layout, mnemonics: app.mnemonics, registry, index: app.index, sources: app.sources, chunker: app.chunker, cleanup });
+		const report = await recovery.recover();
+		expect(report).toMatchObject({ activatedVersions: 0, failedVersions: 1 });
+		expect(await registry.listActiveVersionIds()).toEqual([winner.versionId]);
+		expect(await registry.counts()).toEqual({ incompleteVersionCount: 0, pendingCleanupCount: 0 });
+		expect(embeddings.calls).toBe(0);
+		expect(await registry.getActive(loser.documentId)).toMatchObject({ versionId: winner.versionId });
+		const hits = await app.index.search(new Float32Array([1, ...Array(1535).fill(0)]), 10);
+		expect(hits.map((hit) => hit.versionId)).toEqual([winner.versionId]);
+	} finally {
+		registry.close();
+	}
+});
+
 it("processes at most 25 incomplete versions and makes no embedding call", async () => {
 	const embeddings = new CountingFakeEmbeddingProvider();
 	const app = await makeLayer2Container({ embeddings });

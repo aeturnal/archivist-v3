@@ -707,8 +707,9 @@ export async function seedIndexedNeverActive(
 	contents: string,
 	finalize = false,
 	mediaType: "text/markdown" | "text/plain" = "text/markdown",
+	replacement?: { documentId: DocumentId; expectedActiveVersionId: VersionId; documentName: string },
 ): Promise<{ readonly documentId: string; readonly versionId: VersionId }> {
-	const documentId = `doc_${name.replace(/\W/g, "_")}`;
+	const documentId = replacement?.documentId ?? `doc_${name.replace(/\W/g, "_")}`;
 	const versionId = `ver_${name.replace(/\W/g, "_")}` as VersionId;
 	const original = await writeFixture(app.layout.home, `original/${name}`, contents);
 	const copy = await app.sources.stageFromOriginal({
@@ -721,12 +722,13 @@ export async function seedIndexedNeverActive(
 		documentId,
 		versionId,
 		mnemonic: app.mnemonics.fromContentHash(copy.contentHash),
-		normalizedName: name,
-		displayName: name,
+		normalizedName: replacement?.documentName ?? name,
+		displayName: replacement?.documentName ?? name,
 		contentHash: copy.contentHash,
 		mediaType,
 		expectedChunkCount: 0,
 		indexFingerprint: app.layout.fingerprint.value,
+		...(replacement ? { expectedActiveVersionId: replacement.expectedActiveVersionId } : {}),
 	});
 	await app.registry.markState(versionId, "copied");
 	await app.registry.markState(versionId, "chunking");

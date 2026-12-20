@@ -47,6 +47,27 @@ it("rejects an existing schema-2 registry without modifying its schema version",
 
 
 
+it("rejects a verified indexed replacement after a competing activation and reopen", async () => {
+	const app = await makeRegistryFixture(createLayer2Fingerprint());
+	registries.add(app.registry);
+	const original = await seedReadyVersion(app, { documentId: "doc_race", versionId: "ver_original" });
+	const loser = await seedIndexedVersion(app, { documentId: original.documentId, versionId: "ver_loser", expectedActiveVersionId: original.versionId });
+	const winner = await seedIndexedVersion(app, { documentId: original.documentId, versionId: "ver_winner", expectedActiveVersionId: original.versionId });
+	await app.registry.recordVerification(loser.versionId, 1);
+	await app.registry.recordVerification(winner.versionId, 1);
+	await app.registry.activateReady(winner.versionId);
+	const names = await app.registry.listActive();
+	await expect(app.registry.createPending({ ...loser, versionId: "ver_stale", mnemonic: "other", contentHash: "other", normalizedName: "changed.md", displayName: "Changed.md", expectedActiveVersionId: original.versionId })).rejects.toBeDefined();
+	expect(await app.registry.listActive()).toEqual(names);
+	app.registry.close();
+	registries.delete(app.registry);
+	const reopened = await SqliteCorpusRegistry.open(app.layout.registryPath, await mnemonicIdentity, app.fingerprint);
+	registries.add(reopened);
+	await expect(reopened.activateReady(loser.versionId)).rejects.toEqual({ code: "ARCHIVIST_REPLACEMENT_STALE", message: "The replacement preview is stale; choose the current citation ID and preview again." });
+	expect((await reopened.getActive(original.documentId))?.versionId).toBe(winner.versionId);
+	expect((await reopened.listPendingCleanup(10)).map((item) => item.versionId)).not.toContain(winner.versionId);
+});
+
 it("persists a mnemonic through pending, indexed, and ready states", async () => {
 	const app = await makeRegistryFixture(createLayer2Fingerprint());
 	registries.add(app.registry);

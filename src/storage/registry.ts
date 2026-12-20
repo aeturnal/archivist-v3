@@ -264,7 +264,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 						state TEXT NOT NULL CHECK (state IN ('pending', 'copied', 'chunking', 'embedding', 'indexed', 'ready', 'failed')),
 						expected_chunk_count INTEGER NOT NULL CHECK (expected_chunk_count >= 0), actual_chunk_count INTEGER CHECK (actual_chunk_count >= 0),
 						index_fingerprint TEXT NOT NULL, stable_error_code TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-						verification_completed_at INTEGER, UNIQUE (document_id, version_id)
+						verification_completed_at INTEGER, expected_active_version_id TEXT, UNIQUE (document_id, version_id)
 					) STRICT;
 					CREATE TABLE IF NOT EXISTS expected_chunk_identities (
 						version_id TEXT NOT NULL REFERENCES document_versions(version_id) ON DELETE CASCADE,
@@ -337,9 +337,9 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 				this.database.prepare(`INSERT INTO documents (document_id, normalized_name, display_name, active_version_id, created_at, updated_at)
 					VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(document_id) DO UPDATE SET normalized_name = excluded.normalized_name, display_name = excluded.display_name, updated_at = excluded.updated_at`)
 					.run(input.documentId, input.normalizedName, input.displayName, now, now);
-				this.database.prepare(`INSERT INTO document_versions (version_id, document_id, mnemonic, content_hash, media_type, state, expected_chunk_count, actual_chunk_count, index_fingerprint, stable_error_code, created_at, updated_at, verification_completed_at)
-					VALUES (?, ?, ?, ?, ?, 'pending', ?, NULL, ?, NULL, ?, ?, NULL)`)
-					.run(input.versionId, input.documentId, input.mnemonic, input.contentHash, input.mediaType, input.expectedChunkCount, input.indexFingerprint, now, now);
+				this.database.prepare(`INSERT INTO document_versions (version_id, document_id, mnemonic, content_hash, media_type, state, expected_chunk_count, actual_chunk_count, index_fingerprint, stable_error_code, created_at, updated_at, verification_completed_at, expected_active_version_id)
+					VALUES (?, ?, ?, ?, ?, 'pending', ?, NULL, ?, NULL, ?, ?, NULL, ?)`)
+					.run(input.versionId, input.documentId, input.mnemonic, input.contentHash, input.mediaType, input.expectedChunkCount, input.indexFingerprint, now, now, input.expectedActiveVersionId ?? null);
 			});
 			return { ...input, state: "pending" };
 		} catch (error) { throw publicError(error); }
@@ -413,6 +413,10 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 			const documentId = requiredString(row, "document_id");
 			const previous = this.database.prepare("SELECT active_version_id FROM documents WHERE document_id = ?").get(documentId) as SqlRow | undefined;
 			if (previous === undefined) throw registryError();
+			if (previous.active_version_id !== row.expected_active_version_id) throw {
+				code: "ARCHIVIST_REPLACEMENT_STALE",
+				message: "The replacement preview is stale; choose the current citation ID and preview again.",
+			};
 			this.database.prepare("UPDATE document_versions SET state = 'ready', updated_at = ? WHERE version_id = ? AND state = 'indexed'").run(now, versionId);
 			this.database.prepare("UPDATE documents SET active_version_id = ?, updated_at = ? WHERE document_id = ?").run(versionId, now, documentId);
 			let cleanupId: string | undefined;
@@ -669,7 +673,7 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	}
 	private deleteEmptyDocument(documentId: string): void { this.database.prepare("DELETE FROM documents WHERE document_id = ? AND active_version_id IS NULL AND NOT EXISTS (SELECT 1 FROM document_versions WHERE document_id = ?)").run(documentId, documentId); }
 	private transaction<Value>(operation: () => Value): Value { this.database.exec("BEGIN IMMEDIATE;"); try { const value = operation(); this.database.exec("COMMIT;"); return value; } catch (error) { this.database.exec("ROLLBACK;"); throw error; } }
-	private versionSql(): string { return `SELECT v.version_id, v.document_id, v.mnemonic, d.normalized_name, d.display_name, v.content_hash, v.media_type, v.state, v.expected_chunk_count, v.actual_chunk_count, v.index_fingerprint, v.verification_completed_at FROM document_versions AS v JOIN documents AS d ON d.document_id = v.document_id`; }
+	private versionSql(): string { return `SELECT v.version_id, v.document_id, v.mnemonic, d.normalized_name, d.display_name, v.content_hash, v.media_type, v.state, v.expected_chunk_count, v.actual_chunk_count, v.index_fingerprint, v.verification_completed_at, v.expected_active_version_id FROM document_versions AS v JOIN documents AS d ON d.document_id = v.document_id`; }
 	private versionRow(versionId: VersionId): SqlRow | undefined { return this.database.prepare(`${this.versionSql()} WHERE v.version_id = ? LIMIT 1`).get(versionId) as SqlRow | undefined; }
 	private activeSummarySql(): string { return `SELECT d.document_id, v.mnemonic, v.content_hash, d.display_name, d.normalized_name, d.active_version_id, v.media_type, v.actual_chunk_count AS chunk_count FROM documents AS d JOIN document_versions AS v ON v.document_id = d.document_id AND v.version_id = d.active_version_id AND v.state = 'ready'`; }
 	private activeSummaries(): SqlRow[] { return this.database.prepare(`${this.activeSummarySql()} ORDER BY d.normalized_name, d.document_id`).all() as SqlRow[]; }
