@@ -250,7 +250,7 @@ export function createArchivistTools(
 		defineTool<typeof ImportRequestSchema, ToolDetails>({
 			name: "ingest_documents",
 			label: "Ingest documents",
-			description: "Add text or Markdown files as documents, including different files with the same filename. To replace one, submit the file with the current citation mnemonic to preview; confirm by submitting the same file and mnemonic with the returned previewRef. Stale previews are rejected.",
+			description: "Add text or Markdown files as documents, including different files with the same filename. Verified duplicate content is skipped without changing existing labels or consuming a generated batch-label suffix. To replace one, submit the file with its current citation mnemonic to preview; confirm with the same file, mnemonic, and returned previewRef. A matching previewRef is consumed by its first confirmation attempt, including rejected stale attempts.",
 			parameters: ImportRequestSchema,
 			async execute(_toolCallId, params, signal) {
 				const stopped = cancelled(signal);
