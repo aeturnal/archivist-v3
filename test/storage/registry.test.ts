@@ -64,6 +64,21 @@ function versionInput(
 	};
 }
 
+it("retains a recorded destination collision across another failure", async () => {
+	const layout = await temporaryLayout();
+	const fingerprint = createLayer2Fingerprint();
+	const registry = await openRegistry(layout.registryPath, fingerprint);
+	const version = await registry.createPending(versionInput("occupied", fingerprint));
+	const cleanupId = await registry.failAndScheduleCleanup(version.versionId, {
+		code: "ARCHIVIST_MANAGED_SOURCE_DESTINATION_OCCUPIED",
+		message: "Managed source already exists.",
+	});
+	expect(await registry.failAndScheduleCleanup(version.versionId, {
+		code: "ARCHIVIST_RECOVERY_FAILED", message: "Recovery could not complete this version.",
+	})).toBe(cleanupId);
+	expect(await registry.getCleanup(cleanupId)).toMatchObject({ preserveFinal: true });
+});
+
 const VERSION_STATES = [
 	"pending",
 	"copied",

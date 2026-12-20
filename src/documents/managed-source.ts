@@ -10,7 +10,7 @@ import {
 	type FileHandle,
 } from "node:fs/promises";
 import { extname, join } from "node:path";
-import type { DocumentId, VersionId } from "../domain/contracts.js";
+import { MANAGED_SOURCE_DESTINATION_OCCUPIED, type DocumentId, type VersionId } from "../domain/contracts.js";
 
 export interface ManagedCopy {
 	readonly documentId: DocumentId;
@@ -51,6 +51,10 @@ const opaqueIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 class ManagedSourceError extends Error {}
 
 export class ManagedSourceAbsentError extends ManagedSourceError {}
+
+export class ManagedSourceDestinationOccupiedError extends ManagedSourceError {
+	readonly code = MANAGED_SOURCE_DESTINATION_OCCUPIED;
+}
 
 export function isManagedSourceAbsentError(
 	error: unknown,
@@ -175,6 +179,15 @@ async function findManagedEntry(
 		throw new ManagedSourceError("Managed source entry is unsafe.");
 	}
 	return entries[0];
+}
+
+async function findFinalDestination(documentDir: string, versionId: VersionId): Promise<ManagedEntry | undefined> {
+	try {
+		return await findManagedEntry(documentDir, versionId, "final");
+	} catch (error) {
+		if (error instanceof ManagedSourceError) throw new ManagedSourceDestinationOccupiedError(error.message);
+		throw error;
+	}
 }
 
 async function openVerifiedRegularFile(
@@ -378,7 +391,7 @@ export class ManagedSourceStore {
 
 			const stagedHandle = await openVerifiedRegularFile(staged);
 			try {
-				let final = await findManagedEntry(documentDir, versionId, "final");
+				let final = await findFinalDestination(documentDir, versionId);
 				if (final === undefined) {
 					const finalPath = join(
 						documentDir,
@@ -390,10 +403,10 @@ export class ManagedSourceStore {
 					} catch (error) {
 						if (!isFileSystemError(error, "EEXIST")) throw error;
 					}
-					final = await findManagedEntry(documentDir, versionId, "final");
+					final = await findFinalDestination(documentDir, versionId);
 				}
 				if (final === undefined || final.extension !== staged.extension) {
-					throw new ManagedSourceError("Managed source already exists.");
+					throw new ManagedSourceDestinationOccupiedError("Managed source already exists.");
 				}
 				const finalHandle = await openVerifiedRegularFile(final);
 				try {
@@ -403,7 +416,7 @@ export class ManagedSourceStore {
 						stagedDetails.dev !== finalDetails.dev ||
 						stagedDetails.ino !== finalDetails.ino
 					) {
-						throw new ManagedSourceError("Managed source already exists.");
+						throw new ManagedSourceDestinationOccupiedError("Managed source already exists.");
 					}
 				} finally {
 					await finalHandle.close();

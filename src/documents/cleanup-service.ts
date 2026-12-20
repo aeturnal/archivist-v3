@@ -27,7 +27,7 @@ export interface CleanupServiceDependencies {
 		| "counts"
 	>;
 	readonly index: Pick<VectorIndex, "deleteVersion">;
-	readonly sources: Pick<ManagedSourceOperations, "discard">;
+	readonly sources: Pick<ManagedSourceOperations, "discard" | "discardStaged">;
 }
 
 export class CleanupService implements CleanupServiceLike {
@@ -52,7 +52,11 @@ export class CleanupService implements CleanupServiceLike {
 
 		record = await this.dependencies.registry.getCleanup(cleanupId);
 		if (record?.step === "vectors_deleted") {
-			await this.dependencies.sources.discard(record.documentId, record.versionId);
+			if (record.preserveFinal) {
+				await this.dependencies.sources.discardStaged(record.documentId, record.versionId);
+			} else {
+				await this.dependencies.sources.discard(record.documentId, record.versionId);
+			}
 			await this.dependencies.registry.advanceCleanup(
 				record.cleanupId,
 				"vectors_deleted",

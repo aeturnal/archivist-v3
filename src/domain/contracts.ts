@@ -78,12 +78,14 @@ export type CleanupKind =
 	| "failed_version"
 	| "staged_source";
 export type CleanupStep = "pending" | "vectors_deleted" | "source_deleted";
+export const MANAGED_SOURCE_DESTINATION_OCCUPIED = "ARCHIVIST_MANAGED_SOURCE_DESTINATION_OCCUPIED";
 export interface CleanupRecord {
 	readonly cleanupId: string;
 	readonly kind: CleanupKind;
 	readonly documentId: DocumentId;
 	readonly versionId: VersionId;
 	readonly step: CleanupStep;
+	readonly preserveFinal?: true;
 }
 export interface IncompleteVersion {
 	readonly documentId: DocumentId;

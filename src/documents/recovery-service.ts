@@ -18,7 +18,7 @@ import type {
 	ChunkingSession,
 	DocumentChunker,
 } from "./docling-worker-client.js";
-import { isManagedSourceAbsentError } from "./managed-source.js";
+import { isManagedSourceAbsentError, ManagedSourceDestinationOccupiedError } from "./managed-source.js";
 import { normalizeText } from "./text.js";
 import { nonVectorChunkPayloadDigest } from "../storage/chunk-payload.js";
 import type { MnemonicIdentity } from "../identity/mnemonic.js";
@@ -149,6 +149,7 @@ export class RecoveryService implements RecoveryServiceLike {
 			try {
 				for (const version of incomplete) {
 					inspectedVersions += 1;
+					let failure = recoveryFailure();
 					if (
 						version.fingerprint !== undefined &&
 						version.fingerprint.value === fingerprint.value &&
@@ -162,15 +163,12 @@ export class RecoveryService implements RecoveryServiceLike {
 							});
 							activatedVersions += 1;
 							continue;
-						} catch {
-							// Unsafe local state is failed and cleaned below.
+						} catch (error) {
+							if (error instanceof ManagedSourceDestinationOccupiedError) failure = error;
 						}
 					}
 					try {
-						await this.dependencies.registry.failAndScheduleCleanup(
-							version.versionId,
-							recoveryFailure(),
-						);
+						await this.dependencies.registry.failAndScheduleCleanup(version.versionId, failure);
 						failedVersions += 1;
 					} catch {
 						// A failed transition remains incomplete and is reported by counts.

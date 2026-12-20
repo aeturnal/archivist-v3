@@ -11,6 +11,7 @@ import {
 	ExpectedChunkIdentitySchema,
 	IndexFingerprintSchema,
 	IndexFingerprintV2Schema,
+	MANAGED_SOURCE_DESTINATION_OCCUPIED,
 	type ActivationResult,
 	type CleanupRecord,
 	type CleanupStep,
@@ -172,12 +173,21 @@ function fingerprintForValue(value: string): IndexFingerprint | undefined {
 	const v2 = createLayer2Fingerprint();
 	return value === v2.value ? v2 : undefined;
 }
+const cleanupSelect = `SELECT c.cleanup_id, c.kind, c.document_id, c.version_id, c.step, v.stable_error_code
+	FROM cleanup_records AS c LEFT JOIN document_versions AS v
+	ON c.version_id = v.version_id AND c.document_id = v.document_id`;
+
 function readCleanup(row: SqlRow): CleanupRecord {
 	const kind = requiredString(row, "kind");
 	const step = requiredString(row, "step");
 	if ((kind !== "superseded_version" && kind !== "removed_document" && kind !== "failed_version" && kind !== "staged_source") ||
 		(step !== "pending" && step !== "vectors_deleted" && step !== "source_deleted")) throw registryError();
-	return { cleanupId: requiredString(row, "cleanup_id"), kind, documentId: requiredString(row, "document_id"), versionId: requiredString(row, "version_id"), step };
+	return {
+		cleanupId: requiredString(row, "cleanup_id"), kind,
+		documentId: requiredString(row, "document_id"), versionId: requiredString(row, "version_id"), step,
+		...(kind === "failed_version" && row.stable_error_code === MANAGED_SOURCE_DESTINATION_OCCUPIED
+			? { preserveFinal: true as const } : {}),
+	};
 }
 function readOperation(row: SqlRow): RebuildOperation {
 	const state = requiredString(row, "state");
@@ -425,8 +435,8 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 	async inspect(documentId: DocumentId): Promise<DocumentInspection | undefined> { try { const row = this.database.prepare(`SELECT d.document_id, v.mnemonic, v.content_hash, d.display_name, d.normalized_name, d.active_version_id, v.media_type, v.actual_chunk_count AS chunk_count, v.state FROM documents AS d JOIN document_versions AS v ON v.document_id = d.document_id AND v.version_id = d.active_version_id AND v.state = 'ready' WHERE d.document_id = ? LIMIT 1`).get(documentId) as SqlRow | undefined; return row === undefined ? undefined : this.readInspection(row); } catch (error) { throw publicError(error); } }
 
 	async expectedChunks(versionId: VersionId): Promise<readonly ExpectedChunkIdentity[]> { try { return this.expectedFor(versionId); } catch (error) { throw publicError(error); } }
-	async getCleanup(cleanupId: string): Promise<CleanupRecord | undefined> { try { const row = this.database.prepare("SELECT cleanup_id, kind, document_id, version_id, step FROM cleanup_records WHERE cleanup_id = ?").get(cleanupId) as SqlRow | undefined; return row === undefined ? undefined : readCleanup(row); } catch (error) { throw publicError(error); } }
-	async listPendingCleanup(limit: number): Promise<readonly CleanupRecord[]> { try { if (!Number.isInteger(limit) || limit < 0) throw registryError(); return this.database.prepare("SELECT cleanup_id, kind, document_id, version_id, step FROM cleanup_records ORDER BY created_at, cleanup_id LIMIT ?").all(limit).map((row) => readCleanup(row as SqlRow)); } catch (error) { throw publicError(error); } }
+	async getCleanup(cleanupId: string): Promise<CleanupRecord | undefined> { try { const row = this.database.prepare(`${cleanupSelect} WHERE c.cleanup_id = ?`).get(cleanupId) as SqlRow | undefined; return row === undefined ? undefined : readCleanup(row); } catch (error) { throw publicError(error); } }
+	async listPendingCleanup(limit: number): Promise<readonly CleanupRecord[]> { try { if (!Number.isInteger(limit) || limit < 0) throw registryError(); return this.database.prepare(`${cleanupSelect} ORDER BY c.created_at, c.cleanup_id LIMIT ?`).all(limit).map((row) => readCleanup(row as SqlRow)); } catch (error) { throw publicError(error); } }
 	async advanceCleanup(cleanupId: string, from: CleanupStep, to: CleanupStep): Promise<void> { try { if (!canAdvanceCleanup(from, to)) throw registryError(); this.transaction(() => { if (this.database.prepare("UPDATE cleanup_records SET step = ?, updated_at = ? WHERE cleanup_id = ? AND step = ?").run(to, Date.now(), cleanupId, from).changes !== 1) throw registryError(); }); } catch (error) { throw publicError(error); } }
 	async finishCleanup(cleanupId: string): Promise<void> { try { this.transaction(() => {
 		const row = this.database.prepare("SELECT cleanup_id, kind, document_id, version_id, step FROM cleanup_records WHERE cleanup_id = ?").get(cleanupId) as SqlRow | undefined;
@@ -476,7 +486,11 @@ export class SqliteCorpusRegistry implements CorpusRegistry {
 
 	async failAndScheduleCleanup(versionId: VersionId, error: StableError): Promise<string> { try { return this.transaction(() => {
 		const row = this.versionRow(versionId); if (row === undefined || readState(row) === "ready") throw invalidState();
-		this.database.prepare("UPDATE document_versions SET state = 'failed', stable_error_code = ?, updated_at = ? WHERE version_id = ?").run(error.code, Date.now(), versionId);
+		// Retrying a failure must not grant cleanup permission to remove an occupied destination.
+		this.database.prepare(`UPDATE document_versions SET state = 'failed',
+			stable_error_code = CASE WHEN stable_error_code = ? THEN stable_error_code ELSE ? END,
+			updated_at = ? WHERE version_id = ?`)
+			.run(MANAGED_SOURCE_DESTINATION_OCCUPIED, error.code, Date.now(), versionId);
 		const existing = this.database.prepare("SELECT cleanup_id FROM cleanup_records WHERE kind = 'failed_version' AND version_id = ?").get(versionId) as SqlRow | undefined;
 		if (existing !== undefined) return requiredString(existing, "cleanup_id");
 		const cleanupId = randomUUID(); const now = Date.now();

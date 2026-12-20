@@ -10,9 +10,10 @@ import {
 	type SelectedImportFile,
 } from "./import-request.js";
 import type { CleanupServiceLike } from "./cleanup-service.js";
-import type {
-	ManagedCopy,
-	StageManagedSourceInput,
+import {
+	ManagedSourceDestinationOccupiedError,
+	type ManagedCopy,
+	type StageManagedSourceInput,
 } from "./managed-source.js";
 import { normalizeText } from "./text.js";
 import { nonVectorChunkPayloadDigest } from "../storage/chunk-payload.js";
@@ -412,7 +413,7 @@ export class ImportService {
 				};
 			}
 			if (pending !== undefined) {
-				await this.failAndClean(pending, failure);
+				await this.failAndClean(pending, error instanceof ManagedSourceDestinationOccupiedError ? error : failure);
 			} else if (staged && identity !== undefined) {
 				await this.discardStaged(identity);
 			}

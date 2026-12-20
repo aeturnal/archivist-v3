@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { link, symlink, unlink } from "node:fs/promises";
+import { link, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import { createArchivistContainer } from "../../src/app/container.js";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -522,6 +522,21 @@ it("fails recovery verification when raw Lance heading metadata differs from the
 	} finally {
 		index.close();
 	}
+});
+
+it("preserves a destination found occupied by recovery after the staged name disappears", async () => {
+	const app = await makeLayer2Container();
+	const work = await seedIndexedNeverActive(app, "blocked.md", "# Pending\nnew evidence");
+	const final = join(app.layout.sourcesDir, work.documentId, `${work.versionId}.md`);
+	await writeFile(final, "existing destination", { flag: "wx", mode: 0o600 });
+	vi.spyOn(app.cleanup, "runPending").mockResolvedValueOnce({ completed: 0, remaining: 1 });
+
+	expect(await app.recovery.recover()).toMatchObject({ activatedVersions: 0, failedVersions: 1 });
+	expect(await readFile(final, "utf8")).toBe("existing destination");
+	await unlink(`${final}.staged`);
+	expect(await app.recovery.recover()).toMatchObject({ completedCleanupRecords: 1, workRemaining: false });
+	expect(await readFile(final, "utf8")).toBe("existing destination");
+	expect(await app.registry.getActive(work.documentId)).toBeUndefined();
 });
 
 it("recovers a crash after the final hard link but before the staged unlink", async () => {

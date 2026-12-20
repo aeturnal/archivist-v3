@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { createArchivistContainer } from "../../src/app/container.js";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { CleanupService } from "../../src/documents/cleanup-service.js";
-import { ImportService } from "../../src/documents/import-service.js";
 import type { DocumentChunker } from "../../src/documents/docling-worker-client.js";
 import { nonVectorChunkPayloadDigest } from "../../src/storage/chunk-payload.js";
 import type {
@@ -542,7 +542,7 @@ it("rejects a same-length source edit after selecting the import", async () => {
 	expect(await app.registry.listIncomplete(25)).toEqual([]);
 });
 
-it("preserves an occupied destination during failed replacement cleanup and recovery", async () => {
+it("preserves an occupied destination after staged loss and reopen", async () => {
 	const app = await makeLayer2Container();
 	await app.seedActive("guide.md", "# Guide\nold evidence");
 	const [old] = await app.registry.listActive();
@@ -562,13 +562,29 @@ it("preserves an occupied destination during failed replacement cleanup and reco
 		},
 	});
 
-	const report = await app.makeImportService({ sources }).import({ paths: [source], confirmReplacement: true });
-	expect(report.items[0]?.outcome).toBe("failed");
+	const report = await app.makeImportService({ sources, cleanup: failOnce(app.cleanup, "run") })
+		.import({ paths: [source], confirmReplacement: true });
+	expect(report.items[0]).toMatchObject({ outcome: "failed", error: { code: "ARCHIVIST_IMPORT_FAILED" } });
 	if (!occupied) throw new Error("Expected a final destination collision.");
 	expect(await readFile(occupied, "utf8")).toBe("existing destination");
-	await app.recovery.recover();
-	expect(await readFile(occupied, "utf8")).toBe("existing destination");
-	await expectOldEvidenceToRemain(app, old);
+	expect(await app.registry.listPendingCleanup(25)).toHaveLength(1);
+	app.index.close();
+	app.registry.close();
+	await unlink(`${occupied}.staged`);
+
+	const reopened = await createArchivistContainer({
+		home: app.layout.home, embeddingProvider: app.embeddings, documentChunker: app.chunker,
+	});
+	try {
+		expect(await readFile(occupied, "utf8")).toBe("existing destination");
+		expect(await reopened.registry.listPendingCleanup(25)).toEqual([]);
+		expect(await reopened.registry.listActiveVersionIds()).toEqual([old.activeVersionId]);
+		expect(await reopened.search.search("What evidence remains?")).toMatchObject({
+			kind: "success", results: [{ text: expect.stringContaining("old evidence") }],
+		});
+	} finally {
+		await reopened.dispose();
+	}
 });
 
 it("keeps old active evidence until the replacement verifies and activates", async () => {
