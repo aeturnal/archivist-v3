@@ -184,7 +184,8 @@ function tryAcquirePrivateLock(file: PrivateJsonFile): boolean {
 			path,
 			fs.constants.O_RDONLY | DIRECTORY | NO_FOLLOW,
 		);
-		fs.fchmodSync(lockDescriptor, 0o700);
+		// Windows inherits directory ACLs and rejects fchmod on directory handles.
+		if (process.platform !== "win32") fs.fchmodSync(lockDescriptor, 0o700);
 		verifyPrivateLock(lockDescriptor, path, file);
 		verifyNamedDirectory(directoryDescriptor, file);
 		fs.closeSync(lockDescriptor);

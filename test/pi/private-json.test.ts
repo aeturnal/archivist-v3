@@ -266,7 +266,7 @@ it.each(["write", "rename"] as const)(
 	},
 );
 
-it("serializes async private locks and removes the mode-0700 lock directory", async () => {
+it("serializes async private locks and removes the lock directory", async () => {
 	const layout = await temporaryLayout();
 	const file = privateAuth(layout);
 	const lockPath = `${file.path}.lock`;
@@ -287,7 +287,9 @@ it("serializes async private locks and removes the mode-0700 lock directory", as
 		return "second";
 	});
 
-	expect((await fs.promises.stat(lockPath)).mode & 0o777).toBe(0o700);
+	const lock = await fs.promises.stat(lockPath);
+	expect(lock.isDirectory()).toBe(true);
+	if (process.platform !== "win32") expect(lock.mode & 0o777).toBe(0o700);
 	await new Promise((resolve) => setTimeout(resolve, 25));
 	expect(events).toEqual(["first"]);
 	release();
