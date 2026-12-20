@@ -205,7 +205,37 @@ it.skipIf(process.platform === "win32")(
 	},
 );
 
-it("persists schema version 3, unique identities, and WAL with configured foreign keys", async () => {
+it("rejects schema 3 and opens and reopens schema 4", async () => {
+	const rejectedLayout = await temporaryLayout();
+	const oldRegistry = await openRegistry(rejectedLayout.registryPath, rejectedLayout.fingerprint);
+	closeRegistry(oldRegistry);
+	const oldDatabase = new DatabaseSync(rejectedLayout.registryPath);
+	oldDatabase.prepare("UPDATE schema_meta SET version = 3 WHERE id = 1").run();
+	oldDatabase.close();
+
+	const rejectedOpen = await SqliteCorpusRegistry.open(
+		rejectedLayout.registryPath,
+		await mnemonicIdentity,
+		rejectedLayout.fingerprint,
+	).then(
+		(opened) => { opened.close(); return undefined; },
+		(error: unknown) => error,
+	);
+	expect(rejectedOpen).toMatchObject({ code: "ARCHIVIST_REGISTRY_SCHEMA_INCOMPATIBLE" });
+
+	const layout = await temporaryLayout();
+	const registry = await openRegistry(layout.registryPath, layout.fingerprint);
+	const database = new DatabaseSync(layout.registryPath);
+	expect(database.prepare("SELECT version FROM schema_meta WHERE id = 1").get()).toEqual({ version: 4 });
+	database.close();
+	closeRegistry(registry);
+
+	const reopened = await SqliteCorpusRegistry.open(layout.registryPath, await mnemonicIdentity);
+	openRegistries.add(reopened);
+	expect(await reopened.readFingerprint()).toEqual(layout.fingerprint);
+});
+
+it("persists schema version 4, unique identities, and WAL with configured foreign keys", async () => {
 	const layout = await temporaryLayout();
 	await openRegistry(layout.registryPath, layout.fingerprint);
 	const database = new DatabaseSync(layout.registryPath);
@@ -213,7 +243,7 @@ it("persists schema version 3, unique identities, and WAL with configured foreig
 	try {
 		expect(
 			database.prepare("SELECT version FROM schema_meta WHERE id = 1").get(),
-		).toEqual({ version: 3 });
+		).toEqual({ version: 4 });
 		expect(
 			database
 				.prepare("PRAGMA index_list('document_versions')")

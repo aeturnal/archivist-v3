@@ -38,7 +38,7 @@ import {
 } from "../domain/contracts.js";
 import type { MnemonicIdentity } from "../identity/mnemonic.js";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const TRANSITIONS: Record<DocumentVersionState, readonly DocumentVersionState[]> = {
 	pending: ["copied", "failed"],
 	copied: ["chunking", "failed"],
