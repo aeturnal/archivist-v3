@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import {
 	CountingFakeEmbeddingProvider,
+	indexedVersionRowCount,
 	makeLegacyLayer1Container,
 	makeOfflineContainer,
 	replaceDocument,
@@ -54,6 +55,9 @@ it.each([
 	const directory = join(app.layout.sourcesDir, old.documentId);
 	const staged = `${versionId}.md.staged`;
 	expect(await readdir(directory)).toContain(staged);
+	expect(await indexedVersionRowCount(app.layout.lanceDbDir, old.activeVersionId)).toBeGreaterThan(0);
+	if (state === "indexed") expect(await indexedVersionRowCount(app.layout.lanceDbDir, versionId)).toBeGreaterThan(0);
+	else expect(await indexedVersionRowCount(app.layout.lanceDbDir, versionId)).toBe(0);
 	if (damage) await writeFile(join(directory, staged), "damaged pending source");
 
 	const embeddingProvider = new CountingFakeEmbeddingProvider();
@@ -68,6 +72,8 @@ it.each([
 			documentId: old.documentId, activeVersionId, batchLabel: activates ? "Revision" : "Original",
 		}]);
 		expect(await reopened.registry.counts()).toEqual({ incompleteVersionCount: 0, pendingCleanupCount: 0 });
+		expect(await indexedVersionRowCount(app.layout.lanceDbDir, activates ? old.activeVersionId : versionId)).toBe(0);
+		expect(await indexedVersionRowCount(app.layout.lanceDbDir, activeVersionId)).toBeGreaterThan(0);
 		expect(await readdir(directory)).toEqual([`${activeVersionId}.md`]);
 		const result = await reopened.search.search("What is in the guide?");
 		expect(result).toMatchObject({

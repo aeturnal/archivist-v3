@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { createArchivistContainer, type ArchivistContainer } from "../../src/app/container.js";
 import { FixedDocumentChunker } from "../fixtures/fixed-document-chunker.js";
-import { CountingFakeEmbeddingProvider, makeOfflineContainer, previewReplacement, temporaryDirectory, writeFixture } from "../helpers.js";
+import { CountingFakeEmbeddingProvider, indexedVersionRowCount, makeOfflineContainer, previewReplacement, temporaryDirectory, writeFixture } from "../helpers.js";
 
 async function exerciseIdentity(app: ArchivistContainer, realDocling: boolean) {
 	const home = app.layout.home;
@@ -23,6 +23,7 @@ async function exerciseIdentity(app: ArchivistContainer, realDocling: boolean) {
 		expect(first.mnemonic).not.toBe(second.mnemonic);
 		expect(await readFile(join(app.layout.sourcesDir, first.documentId, `${first.activeVersionId}.md`), "utf8")).toContain("retired evidence");
 		expect(await readFile(join(app.layout.sourcesDir, second.documentId, `${second.activeVersionId}.md`), "utf8")).toContain("untouched evidence");
+		expect(await indexedVersionRowCount(app.layout.lanceDbDir, first.activeVersionId)).toBeGreaterThan(0);
 		expect((await app.imports.import(await previewReplacement(app.imports, changed, first.mnemonic, "Revision"))).items[0]?.outcome).toBe("imported");
 		const after = await app.registry.listActive();
 		const revised = after.find((row) => row.documentId === first.documentId);
@@ -42,6 +43,9 @@ async function exerciseIdentity(app: ArchivistContainer, realDocling: boolean) {
 			expect(await reopened.registry.listActive()).toEqual(after);
 			expect(await reopened.registry.findActiveByMnemonic(first.mnemonic)).toBeUndefined();
 			expect(await reopened.registry.counts()).toEqual({ incompleteVersionCount: 0, pendingCleanupCount: 0 });
+			expect(await indexedVersionRowCount(app.layout.lanceDbDir, first.activeVersionId)).toBe(0);
+			expect(await indexedVersionRowCount(app.layout.lanceDbDir, revised.activeVersionId)).toBeGreaterThan(0);
+			expect(await indexedVersionRowCount(app.layout.lanceDbDir, second.activeVersionId)).toBeGreaterThan(0);
 			const result = await reopened.search.search("evidence");
 			expect(result.kind).toBe("success");
 			expect(result.results).toEqual(expect.arrayContaining([

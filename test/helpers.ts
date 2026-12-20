@@ -245,6 +245,21 @@ export async function replaceLanceChunk(
 	}
 }
 
+export async function indexedVersionRowCount(uri: string, versionId: VersionId): Promise<number> {
+	if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(versionId)) throw new Error("Invalid fixture version ID.");
+	const connection = await connect(uri);
+	try {
+		const table = await connection.openTable("chunks");
+		try {
+			return await table.countRows(`version_id = '${versionId}'`);
+		} finally {
+			table.close();
+		}
+	} finally {
+		connection.close();
+	}
+}
+
 export async function tableNames(uri: string): Promise<readonly string[]> {
 	const connection = await connect(uri);
 	try {
