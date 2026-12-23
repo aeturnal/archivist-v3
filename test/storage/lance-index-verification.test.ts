@@ -98,9 +98,11 @@ it.each([
 	}
 });
 
+it.each(["wrong_dimensions", "nan"] as const)("rejects %s vectors at the LanceDB write boundary", async (corruption) => {
+	await expect(makeCorruptLanceFixture(corruption)).rejects.toThrow(/Vector column contains NaN or null values/i);
+});
+
 it.each([
-	"wrong_dimensions",
-	"nan",
 	"infinite",
 	"zero",
 	"not_normalized",

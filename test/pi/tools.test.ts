@@ -400,8 +400,8 @@ it("classifies direct malformed grounded-answer input without exposing it", asyn
 
 it("keeps Pi validation output and renders a valid second submission in the agent loop", async () => {
 	const [{ runAgentLoop }, { createAssistantMessageEventStream }] = await Promise.all([
-		import(new URL("../../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js", import.meta.url).href),
-		import(new URL("../../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/utils/event-stream.js", import.meta.url).href),
+		import("@earendil-works/pi-agent-core"),
+		import("@earendil-works/pi-ai/utils/event-stream"),
 	]);
 	const app = await makeOfflineContainer({ embeddings: new DeterministicFakeEmbeddingProvider() });
 	const source = await writeFixture(app.layout.home, "loop.md", "# Loop\nExact loop evidence.");
@@ -454,8 +454,8 @@ it("keeps Pi validation output and renders a valid second submission in the agen
 
 it("exposes a safe answer-validation stage in Pi execution events", async () => {
 	const [{ runAgentLoop }, { createAssistantMessageEventStream }] = await Promise.all([
-		import(new URL("../../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-agent-core/dist/agent-loop.js", import.meta.url).href),
-		import(new URL("../../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/utils/event-stream.js", import.meta.url).href),
+		import("@earendil-works/pi-agent-core"),
+		import("@earendil-works/pi-ai/utils/event-stream"),
 	]);
 	const app = await makeOfflineContainer({ embeddings: new DeterministicFakeEmbeddingProvider() });
 	const turn = new PublicationTurn();

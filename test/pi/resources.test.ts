@@ -56,6 +56,7 @@ it("loads only the bundled Archivist policy", async () => {
 	expect(loader.getExtensions()).toEqual({
 		extensions: [],
 		errors: [],
+		warnings: [],
 		runtime: expect.any(Object),
 	});
 	expect(loader.getSkills()).toEqual({ skills: [], diagnostics: [] });

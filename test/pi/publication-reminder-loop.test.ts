@@ -4,7 +4,7 @@ import {
 	createFauxCore,
 	fauxAssistantMessage,
 	fauxToolCall,
-} from "../../node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/providers/faux.js";
+} from "@earendil-works/pi-ai/providers/faux";
 import { DeterministicFakeEmbeddingProvider } from "../../src/embeddings/fake.js";
 import {
 	createArchivistRuntime,
@@ -15,7 +15,7 @@ import { makeOfflineContainer } from "../helpers.js";
 
 const selection = {
 	provider: "openai",
-	modelId: "gpt-5",
+	modelId: "gpt-5.2",
 	thinking: "off",
 } satisfies RuntimeSelection;
 

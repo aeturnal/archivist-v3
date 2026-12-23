@@ -40,7 +40,7 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
 
 const selection = {
 	provider: "openai",
-	modelId: "gpt-5",
+	modelId: "gpt-5.2",
 	thinking: "medium",
 } satisfies RuntimeSelection;
 const standardToolNames = ["read", "bash", "edit", "write"] as const;
@@ -207,7 +207,7 @@ function agentEndEvent({
 			content: [],
 			api: "openai-responses",
 			provider: "openai",
-			model: "gpt-5",
+			model: selection.modelId,
 			usage: {
 				input: 0,
 				output: 0,
@@ -298,7 +298,7 @@ it("isolates Pi managers and resources while using the launch directory and Arch
 		expect(runtime.cwd).toBe(launchCwd);
 		expect(runtime.services.agentDir).toBe(dirname(app.layout.piAuth));
 		expect(runtime.services.modelRuntime).toBe(runtime.session.modelRuntime);
-		expect(runtime.session.model).toMatchObject({ provider: "openai", id: "gpt-5" });
+		expect(runtime.session.model).toMatchObject({ provider: "openai", id: selection.modelId });
 		expect(runtime.session.thinkingLevel).toBe("medium");
 		expect(runtime.session.sessionManager.getCwd()).toBe(launchCwd);
 		expect(runtime.session.sessionManager.getSessionDir()).toBe(app.layout.sessionsDir);
@@ -359,7 +359,7 @@ it("creates a fresh in-memory normal runtime for evaluation", async () => {
 		expect(first.session.sessionManager.getSessionFile()).toBeUndefined();
 		expect(first.services.settingsManager.getCompactionEnabled()).toBe(false);
 		expect(first.services.settingsManager.getRetryEnabled()).toBe(false);
-		expect(first.session.model).toMatchObject({ provider: "openai", id: "gpt-5" });
+		expect(first.session.model).toMatchObject({ provider: "openai", id: selection.modelId });
 		expect(first.session.thinkingLevel).toBe("medium");
 		expect(first.session.getActiveToolNames()).toEqual(expect.arrayContaining(expectedToolNames));
 		expect(first.session.resourceLoader.getAgentsFiles().agentsFiles).toEqual([
@@ -521,7 +521,7 @@ it("restores a complete built-in provider, model, and thinking selection", async
 	const app = await appWithCredential();
 	await writeFile(app.layout.piSettings, JSON.stringify({
 		defaultProvider: "openai",
-		defaultModel: "gpt-5",
+		defaultModel: selection.modelId,
 		defaultThinkingLevel: "medium",
 		theme: "dark",
 	}), { mode: 0o600 });
@@ -534,11 +534,11 @@ it("restores a complete built-in provider, model, and thinking selection", async
 
 	const runtime = await createArchivistRuntime(app, app.layout.home);
 	try {
-		expect(runtime.session.model).toMatchObject({ provider: "openai", id: "gpt-5" });
+		expect(runtime.session.model).toMatchObject({ provider: "openai", id: selection.modelId });
 		expect(runtime.session.thinkingLevel).toBe("medium");
 		expect(runtime.services.settingsManager.getGlobalSettings()).toMatchObject({
 			defaultProvider: "openai",
-			defaultModel: "gpt-5",
+			defaultModel: selection.modelId,
 			defaultThinkingLevel: "medium",
 			theme: "dark",
 		});
@@ -554,7 +554,7 @@ it("persists model selection before disposal and changes the current session imm
 	const selected = runtime.services.modelRuntime.getModel("openai", "gpt-5.5");
 	if (selected === undefined) throw new Error("Expected a second authenticated model.");
 	try {
-		await runtime.session.setModel(selected);
+		await runtime.session.setModel(selected, { persist: true });
 		expect(runtime.session.model).toMatchObject({ provider: "openai", id: "gpt-5.5" });
 	} finally {
 		await runtime.dispose();
@@ -576,8 +576,8 @@ it("uses the latest live model and thinking settings for a new blank session", a
 	const selected = runtime.services.modelRuntime.getModel("openai", "gpt-5.5");
 	if (selected === undefined) throw new Error("Expected a second authenticated model.");
 	try {
-		await runtime.session.setModel(selected);
-		runtime.session.setThinkingLevel("low");
+		await runtime.session.setModel(selected, { persist: true });
+		runtime.session.setThinkingLevel("low", { persist: true });
 
 		await runtime.newSession();
 
@@ -610,7 +610,7 @@ it("persists thinking selection before disposal and changes the current session 
 	const app = await appWithCredential();
 	const runtime = await createArchivistRuntime(app, app.layout.home, selection);
 	try {
-		runtime.session.setThinkingLevel("low");
+		runtime.session.setThinkingLevel("low", { persist: true });
 		expect(runtime.session.thinkingLevel).toBe("low");
 	} finally {
 		await runtime.dispose();
@@ -1155,7 +1155,7 @@ it.each([
 		preflightResult,
 	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_AUTH_REQUIRED" });
 
-	expect(preflightResult).toHaveBeenCalledExactlyOnceWith(false);
+	expect(preflightResult).toHaveBeenCalledExactlyOnceWith("handled");
 	expect(fixture.session.originalPrompt).not.toHaveBeenCalled();
 	expect(fixture.session.listeners.size).toBe(1);
 	expect(search).not.toHaveBeenCalled();
@@ -1463,7 +1463,7 @@ it("retains Pi's clamped thinking level after passing a valid saved level", asyn
 	const app = await appWithCredential();
 	await writeFile(app.layout.piSettings, JSON.stringify({
 		defaultProvider: "openai",
-		defaultModel: "gpt-5",
+		defaultModel: selection.modelId,
 		defaultThinkingLevel: "medium",
 	}), { mode: 0o600 });
 	let capturedFactory: CreateAgentSessionRuntimeFactory | undefined;

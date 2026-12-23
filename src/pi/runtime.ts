@@ -388,7 +388,7 @@ function assertSafeResume(
 
 	let sessionManager: SessionManager;
 	try {
-		sessionManager = SessionManager.open(sessionPath, undefined, cwdOverride);
+		sessionManager = SessionManager.open(sessionPath, layout.sessionsDir, cwdOverride);
 	} catch {
 		throw stableError(
 			"ARCHIVIST_PI_SESSION_INVALID",
@@ -505,7 +505,7 @@ function installPromptGuard(
 		await flushSettings(settingsManager);
 		const model = session.model;
 		if (model === undefined || !await credentials.hasUsableCredential(model.provider)) {
-			options?.preflightResult?.(false);
+			options?.preflightResult?.("handled");
 			throw stableError(
 				"ARCHIVIST_PI_AUTH_REQUIRED",
 				"Sign in to the selected provider before sending a prompt.",

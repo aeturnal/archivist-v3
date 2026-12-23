@@ -106,8 +106,9 @@ it("keeps the Google-compatible schema independent of pi-ai", async () => {
 	const manifest = JSON.parse(manifestText) as Record<string, Record<string, string> | undefined>;
 	const lock = JSON.parse(lockText) as { packages: Record<string, Record<string, Record<string, string> | undefined>> };
 
-	expect(source).not.toMatch(/from ["']@earendil-works\/pi-ai["']/u);
-	for (const key of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const) {
+	expect(source).not.toMatch(/["']@earendil-works\/pi-ai(?:\/[^"']*)?["']/u);
+	// The Pi integration tests use pi-ai directly; the evaluation runtime must not.
+	for (const key of ["dependencies", "optionalDependencies", "peerDependencies"] as const) {
 		expect(manifest[key]?.["@earendil-works/pi-ai"]).toBeUndefined();
 		expect(lock.packages[""]?.[key]?.["@earendil-works/pi-ai"]).toBeUndefined();
 	}
