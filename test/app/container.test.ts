@@ -9,7 +9,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 
 import { createArchivistContainer } from "../../src/app/container.js";
 import {
@@ -999,7 +999,7 @@ it("reports ready redacted configuration health for matching isolated credential
 	await app.dispose();
 });
 
-it.each([
+for (const [label, prepare, expected, posixOnly] of [
 	["malformed auth", async (layout: Awaited<ReturnType<typeof temporaryLayout>>) => {
 		await writeFile(layout.piAuth, "{", { mode: 0o600 });
 	}, { embeddingCredential: "invalid", conversationalSelection: "missing", conversationalCredential: "invalid" }],
@@ -1010,29 +1010,31 @@ it.each([
 			{ mode: 0o600 },
 		);
 		await chmod(layout.piAuth, 0o644);
-	}, { embeddingCredential: "invalid", conversationalSelection: "missing", conversationalCredential: "invalid" }],
+	}, { embeddingCredential: "invalid", conversationalSelection: "missing", conversationalCredential: "invalid" }, true],
 	["malformed settings", async (layout: Awaited<ReturnType<typeof temporaryLayout>>) => {
 		await writeFile(layout.piSettings, "{", { mode: 0o600 });
 	}, { embeddingCredential: "missing", conversationalSelection: "invalid", conversationalCredential: "missing" }],
 	["wrong-mode settings", async (layout: Awaited<ReturnType<typeof temporaryLayout>>) => {
 		await writeFile(layout.piSettings, "{}", { mode: 0o600 });
 		await chmod(layout.piSettings, 0o644);
-	}, { embeddingCredential: "missing", conversationalSelection: "invalid", conversationalCredential: "missing" }],
-] as const)("reports %s as invalid redacted configuration health", async (_label, prepare, expected) => {
-	const layout = await temporaryLayout();
-	await prepare(layout);
-	const app = await createArchivistContainer({ home: layout.home });
+	}, { embeddingCredential: "missing", conversationalSelection: "invalid", conversationalCredential: "missing" }, true],
+] as const) {
+	it.skipIf(posixOnly && process.platform === "win32")(`reports ${label} as invalid redacted configuration health`, async () => {
+		const layout = await temporaryLayout();
+		await prepare(layout);
+		const app = await createArchivistContainer({ home: layout.home });
+		onTestFinished(() => app.dispose());
 
-	const health = await app.check();
+		const health = await app.check();
 
-	expect(health).toMatchObject(expected);
-	const serialized = JSON.stringify(health);
-	expect(serialized).not.toContain(layout.home);
-	expect(serialized).not.toContain("isolated-secret");
-	expect(serialized).not.toContain("private-model-id");
-	expect(serialized).not.toContain("ARCHIVIST_PI_");
-	await app.dispose();
-});
+		expect(health).toMatchObject(expected);
+		const serialized = JSON.stringify(health);
+		expect(serialized).not.toContain(layout.home);
+		expect(serialized).not.toContain("isolated-secret");
+		expect(serialized).not.toContain("private-model-id");
+		expect(serialized).not.toContain("ARCHIVIST_PI_");
+	});
+}
 
 it.skipIf(process.platform === "win32")(
 	"reports auth and settings symlinks as invalid configuration without touching targets",

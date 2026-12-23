@@ -161,7 +161,7 @@ it("does not load resources configured in isolated global settings", async () =>
 
 it("contains the thirteen-tool closed-world answer-submission policy", async () => {
 	const loader = await createArchivistResourceLoader(policyPath);
-	const policy = loader.getAgentsFiles().agentsFiles[0]!.content;
+	const policy = loader.getAgentsFiles().agentsFiles[0]!.content.replace(/\r\n/g, "\n");
 
 	expect(policy).toContain("# Archivist operating policy");
 	expect(policy).toContain("## Closed-world limits");

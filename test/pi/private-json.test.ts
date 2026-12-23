@@ -121,13 +121,16 @@ it("rejects a directory at the private JSON path", async () => {
 	expectInvalid(privateAuth(layout));
 });
 
-it("rejects a private JSON file with mode 0644", async () => {
-	const layout = await temporaryLayout();
-	await writeFile(layout.piAuth, "{}", { mode: 0o600 });
-	await chmod(layout.piAuth, 0o644);
+it.skipIf(process.platform === "win32")(
+	"rejects a private JSON file with mode 0644",
+	async () => {
+		const layout = await temporaryLayout();
+		await writeFile(layout.piAuth, "{}", { mode: 0o600 });
+		await chmod(layout.piAuth, 0o644);
 
-	expectInvalid(privateAuth(layout));
-});
+		expectInvalid(privateAuth(layout));
+	},
+);
 
 it.skipIf(process.platform === "win32" || process.getuid?.() !== 0)(
 	"rejects a private JSON file owned by another user",
@@ -164,7 +167,8 @@ it("rejects an opened/path identity mismatch", async () => {
 		const details = fs.statSync(path);
 		if (path !== layout.piAuth) return details;
 		const mismatch = Object.create(details) as fs.Stats;
-		Object.defineProperty(mismatch, "ino", { value: details.ino + 1 });
+		// NTFS inode numbers can exceed Number.MAX_SAFE_INTEGER, so adding 1 may not change them.
+		Object.defineProperty(mismatch, "ino", { value: details.ino === 0 ? 1 : 0 });
 		return mismatch;
 	};
 
@@ -210,7 +214,9 @@ it("replaces private JSON with a mode-0600 file and no temporary residue", async
 
 	replacePrivateJsonObject(file, { first: true });
 	expect(readPrivateJsonObject(file)).toEqual({ first: true });
-	expect((await fs.promises.stat(file.path)).mode & 0o777).toBe(0o600);
+	if (process.platform !== "win32") {
+		expect((await fs.promises.stat(file.path)).mode & 0o777).toBe(0o600);
+	}
 	expect((await readdir(file.directory)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
 
 	replacePrivateJsonObject(file, { second: true });

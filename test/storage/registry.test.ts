@@ -520,9 +520,11 @@ it("preserves the sanitized open error when failed-open close throws", async () 
 	malformed.exec("CREATE TABLE schema_meta (wrong_column INTEGER) STRICT;");
 	malformed.close();
 
+	const closeDatabase = DatabaseSync.prototype.close;
 	const close = vi
 		.spyOn(DatabaseSync.prototype, "close")
-		.mockImplementationOnce(() => {
+		.mockImplementationOnce(function (this: DatabaseSync) {
+			closeDatabase.call(this);
 			throw new Error("private failed-open close error");
 		});
 	try {
@@ -537,6 +539,7 @@ it("preserves the sanitized open error when failed-open close throws", async () 
 		expect(JSON.stringify(error)).not.toContain(
 			"private failed-open close error",
 		);
+		expect(close).toHaveBeenCalledTimes(1);
 	} finally {
 		close.mockRestore();
 	}

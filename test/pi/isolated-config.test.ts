@@ -62,8 +62,8 @@ it("creates empty settings then persists global model selection privately", asyn
 		defaultModel: "gpt-5",
 		defaultThinkingLevel: "medium",
 	});
-	expect((await lstat(layout.piSettings)).mode & 0o777).toBe(0o600);
 	if (process.platform !== "win32") {
+		expect((await lstat(layout.piSettings)).mode & 0o777).toBe(0o600);
 		expect((await lstat(`${layout.home}/pi`)).mode & 0o777).toBe(0o700);
 	}
 
@@ -73,14 +73,23 @@ it("creates empty settings then persists global model selection privately", asyn
 	expect(restored.getDefaultThinkingLevel()).toBe("medium");
 });
 
-it.each([
-	["a symlink", async (layout: Awaited<ReturnType<typeof temporaryLayout>>) => {
-		await writeFile(`${layout.piSettings}.target`, "{}");
-		await symlink(`${layout.piSettings}.target`, layout.piSettings);
-	}],
-	["wrong permissions", async (layout: Awaited<ReturnType<typeof temporaryLayout>>) => {
+it.skipIf(process.platform === "win32")(
+	"records a stable redacted error for wrong permissions",
+	async () => {
+		const layout = await temporaryLayout();
 		await writeFile(layout.piSettings, "{}", { mode: 0o600 });
 		await chmod(layout.piSettings, 0o644);
+
+		await expect(createIsolatedPiSettingsManager(layout)).rejects.toMatchObject({
+			code: "ARCHIVIST_PI_SETTINGS_INVALID",
+		});
+	},
+);
+
+it.each([
+	["a symlink", async (layout: Awaited<ReturnType<typeof temporaryLayout>>) => {
+		await writeFile(`${layout.piSettings}.target`, "{}", { mode: 0o600 });
+		await symlink(`${layout.piSettings}.target`, layout.piSettings);
 	}],
 	["malformed JSON", async (layout: Awaited<ReturnType<typeof temporaryLayout>>) => {
 		await writeFile(layout.piSettings, "{", { mode: 0o600 });

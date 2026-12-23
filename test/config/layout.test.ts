@@ -8,10 +8,9 @@ import {
 } from "../../src/config/layout.js";
 import { temporaryDirectory, temporaryLayout } from "../helpers.js";
 
-it("keeps the documented lexical /tmp home and rejects relative homes", () => {
-	expect(resolveHome({ ARCHIVIST_HOME: "/tmp/archivist-test" })).toBe(
-		"/tmp/archivist-test",
-	);
+it("keeps an absolute home lexical and rejects relative homes", () => {
+	const home = process.platform === "win32" ? "C:\\tmp\\archivist-test" : "/tmp/archivist-test";
+	expect(resolveHome({ ARCHIVIST_HOME: home })).toBe(home);
 	expect(() => resolveHome({ ARCHIVIST_HOME: "relative/home" })).toThrow(
 		"ARCHIVIST_HOME must be an absolute path.",
 	);

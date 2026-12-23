@@ -314,7 +314,7 @@ it("isolates Pi managers and resources while using the launch directory and Arch
 				path: resolve("resources/main-agent/AGENTS.md"),
 			}),
 		]);
-		const policy = runtime.session.resourceLoader.getAgentsFiles().agentsFiles[0]?.content;
+		const policy = runtime.session.resourceLoader.getAgentsFiles().agentsFiles[0]?.content.replace(/\r\n/g, "\n");
 		expect(policy).toContain("You are a closed-world Archivist agent. Use only these thirteen tools:");
 		expect(policy).toContain("For a corpus question, search and read evidence as needed, then call\n`submit_grounded_answer` with structured claims and exact issued evidence\nquotes. After calling `search_corpus` or `read_evidence`, finish the request\nby calling `submit_grounded_answer`; use `no_evidence` if evidence is\ninsufficient or `retrieval_error` if retrieval failed. Do not end with ordinary\nprose. Do not write answer prose before that call. After validation, present\nonly the validated answer supplied by Archivist. Evidence from earlier user\nrequests is not valid for the current answer.");
 		const loadedExtensions = runtime.session.resourceLoader.getExtensions().extensions;
@@ -843,16 +843,30 @@ it.skipIf(process.platform === "win32")(
 	},
 );
 
-it("rejects settings before models when their shared Pi parent is no longer private", async () => {
-	const app = await appWithCredential();
-	await writeFile(app.layout.piModels, '{"providers":{}}', { mode: 0o600 });
-	await chmod(dirname(app.layout.piModels), 0o755);
+it.skipIf(process.platform === "win32")(
+	"rejects settings before models when their shared Pi parent is no longer private",
+	async () => {
+		const app = await appWithCredential();
+		await writeFile(app.layout.piModels, '{"providers":{}}', { mode: 0o600 });
+		await chmod(dirname(app.layout.piModels), 0o755);
 
-	await expectSettingsFailureBeforeRuntime(app, "models-parent-secret");
-});
+		await expectSettingsFailureBeforeRuntime(app, "models-parent-secret");
+	},
+);
+
+it.skipIf(process.platform === "win32")(
+	"rejects wrong mode isolated models without exposing content",
+	async () => {
+		const app = await appWithCredential();
+		const secret = "models-mode-secret";
+		await writeFile(app.layout.piModels, JSON.stringify({ private: secret }), { mode: 0o600 });
+		await chmod(app.layout.piModels, 0o640);
+
+		await expectModelsFailureBeforeRuntime(app, secret);
+	},
+);
 
 it.each([
-	["wrong mode", async (path: string) => chmod(path, 0o640), "models-mode-secret"],
 	["nonregular path", async (path: string) => { await unlink(path); await mkdir(path); }, "models-directory-secret"],
 	["malformed JSON", async (path: string) => writeFile(path, '{"private":"models-malformed-secret"', { mode: 0o600 }), "models-malformed-secret"],
 	["invalid UTF-8", async (path: string) => writeFile(path, Buffer.from([0x7b, 0x22, 0x78, 0x22, 0x3a, 0xff, 0x7d]), { mode: 0o600 }), "models-invalid-utf8-secret"],
@@ -891,8 +905,10 @@ it("restores a custom model from an isolated snapshot that survives original rep
 		expect(runtime.session.thinkingLevel).toBe("off");
 		expect(modelsPath).not.toBe(app.layout.piModels);
 		expect(await readFile(modelsPath, "utf8")).toBe(source);
-		expect((await lstat(modelsPath)).mode & 0o777).toBe(0o600);
-		expect((await lstat(dirname(modelsPath))).mode & 0o777).toBe(0o700);
+		if (process.platform !== "win32") {
+			expect((await lstat(modelsPath)).mode & 0o777).toBe(0o600);
+			expect((await lstat(dirname(modelsPath))).mode & 0o777).toBe(0o700);
+		}
 		await writeFile(app.layout.piModels, replacement, { mode: 0o600 });
 		await runtime.services.modelRuntime.refresh({ allowNetwork: false });
 		expect(runtime.services.modelRuntime.getModel("openai", "snapshot-model")).toBeDefined();
@@ -1041,12 +1057,15 @@ it.skipIf(process.platform === "win32")(
 	},
 );
 
-it("rejects an auth file whose mode is not exactly 0600", async () => {
-	const app = await appWithCredential();
-	await chmod(app.layout.piAuth, 0o640);
+it.skipIf(process.platform === "win32")(
+	"rejects an auth file whose mode is not exactly 0600",
+	async () => {
+		const app = await appWithCredential();
+		await chmod(app.layout.piAuth, 0o640);
 
-	await expectAuthFailureBeforeRuntime(app, "sk-offline-test");
-});
+		await expectAuthFailureBeforeRuntime(app, "sk-offline-test");
+	},
+);
 
 it("rejects a nonregular auth path", async () => {
 	const app = await appWithCredential();

@@ -1,5 +1,5 @@
 import { execFile as execFileCallback } from "node:child_process";
-import { access, mkdtemp, readFile, readdir, rm, stat, symlink } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -219,11 +219,12 @@ it("selects the Windows npm command shim without changing Unix execution", () =>
 	expect(npmCommand("darwin")).toEqual({ file: "npm", shell: false });
 });
 
+// Keep tests that use the shared dist directory in this file so builds and packs cannot overlap.
 it.skipIf(process.platform === "win32")("builds an executable Unix command", async () => {
 	const npm = npmCommand(process.platform);
 	await execFile(npm.file, ["run", "build"], { shell: npm.shell, timeout: commandTimeoutMs });
 	expect((await stat("dist/bin/archivist.js")).mode & 0o111).not.toBe(0);
-});
+}, commandTimeoutMs);
 
 it.skipIf(process.platform === "win32")("runs through an npm-style executable symlink", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "archivist-linked-bin-"));
@@ -238,7 +239,7 @@ it.skipIf(process.platform === "win32")("runs through an npm-style executable sy
 	} finally {
 		await rm(directory, { force: true, recursive: true });
 	}
-});
+}, commandTimeoutMs);
 
 it("rejects the end-to-end command from a real packed installation before resolving tsx", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "archivist-packed-e2e-"));
@@ -255,7 +256,21 @@ it("rejects the end-to-end command from a real packed installation before resolv
 	} finally {
 		await rm(directory, { force: true, recursive: true });
 	}
-});
+}, commandTimeoutMs);
+
+it("removes stale legacy dist modules before packing", async () => {
+	const staleModule = join("dist", "documents", "chunker.js");
+	await mkdir(join("dist", "documents"), { recursive: true });
+	await writeFile(staleModule, "export const stale = true;\n");
+	try {
+		const npm = npmCommand(process.platform);
+		await execFile(npm.file, ["run", "build"], { shell: npm.shell, timeout: commandTimeoutMs });
+		const { stdout } = await execFile(npm.file, ["pack", "--dry-run", "--json"], { shell: npm.shell, timeout: commandTimeoutMs });
+		expect(packedPaths(stdout)).not.toContain("dist/documents/chunker.js");
+	} finally {
+		await rm(staleModule, { force: true });
+	}
+}, commandTimeoutMs);
 
 it("packs only the release runtime allowlist without creating a tarball", async () => {
 	const tarball = "archivist-0.1.0.tgz";
@@ -293,4 +308,4 @@ it("packs only the release runtime allowlist without creating a tarball", async 
 		expect(path).not.toBe("dist/scripts/evaluate-scifact-e2e.js");
 	}
 	await expectMissing(tarball);
-});
+}, commandTimeoutMs);
