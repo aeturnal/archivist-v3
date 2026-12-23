@@ -106,6 +106,21 @@ it("validates the strict TypeBox request before any filesystem access", async ()
 	expect(fileSystemProbe.lstatCalls).toBe(0);
 });
 
+it("rejects empty and malformed batch labels before file selection, import or replacement preview", async () => {
+	const app = await makeLayer2Container();
+	const paths = [join(app.layout.home, "missing.md")];
+	const replacement = { mnemonic: "senso-udell-coarb-3389" };
+	const before = fileSystemProbe.lstatCalls;
+	const error = { code: "ARCHIVIST_IMPORT_REQUEST_INVALID" };
+	for (const batchLabel of ["", "\ud800", "\udc00", "x\ud800y"]) {
+		const input = { paths, batchLabel };
+		await expect(selectImportFiles(input)).rejects.toMatchObject(error);
+		await expect(app.imports.import(input)).rejects.toMatchObject(error);
+		await expect(app.imports.import({ ...input, replacement })).rejects.toMatchObject(error);
+	}
+	expect(fileSystemProbe.lstatCalls).toBe(before);
+});
+
 it("rejects unknown refs without probing the filesystem and preserves operational selection errors", async () => {
 	const app = await makeLayer2Container();
 	await app.seedActive("guide.md", "target evidence");

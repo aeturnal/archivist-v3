@@ -358,7 +358,11 @@ describe("import bounds", () => {
 		}
 		expect(Value.Check(ImportRequestSchema, { paths, confirmReplacement: false })).toBe(false);
 	});
-	it.each([["", false], ["  Q4 Notes  ", true], ["  ", true], ["A\0😀", true], ["\ud800", false], ["\udc00", false], ["x\ud800y", false]] as const)(
+	it("publishes batchLabel as a nonempty string without a regex", () => {
+		const schema = JSON.parse(JSON.stringify(ImportRequestSchema));
+		expect(schema.properties.batchLabel).toEqual({ type: "string", minLength: 1 });
+	});
+	it.each([["", false], ["  Q4 Notes  ", true], ["  ", true], ["A\0😀", true]] as const)(
 		"validates batch label %j as %s",
 		(batchLabel, expected) => {
 			expect(Value.Check(ImportRequestSchema, {

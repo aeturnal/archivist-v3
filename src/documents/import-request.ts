@@ -223,8 +223,13 @@ export function normalizeReplacementName(path: string): string {
 	return basename(path).normalize("NFC").toLowerCase();
 }
 
+export function hasValidImportRequestShape(request: unknown): request is ImportRequest {
+	// Keep Unicode validation local; Codex rejects the surrogate pattern in the tool schema.
+	return Value.Check(ImportRequestSchema, request) && request.batchLabel?.isWellFormed() !== false;
+}
+
 export function validateImportRequest(request: unknown): asserts request is ImportRequest {
-	if (!Value.Check(ImportRequestSchema, request)) {
+	if (!hasValidImportRequestShape(request)) {
 		if (
 			typeof request === "object" &&
 			request !== null &&

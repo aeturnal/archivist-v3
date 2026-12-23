@@ -2,6 +2,7 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ArchivistContainer } from "../app/container.js";
+import { hasValidImportRequestShape } from "../documents/import-request.js";
 import type { SubmissionFailureStage } from "../domain/submission-failure-stage.js";
 import { PublicationTurn } from "./publication-turn.js";
 import {
@@ -255,7 +256,7 @@ export function createArchivistTools(
 			async execute(_toolCallId, params, signal) {
 				const stopped = cancelled(signal);
 				if (stopped !== undefined) return stopped;
-				if (!Value.Check(ImportRequestSchema, params)) {
+				if (!hasValidImportRequestShape(params)) {
 					return error("ARCHIVIST_TOOL_INPUT_INVALID");
 				}
 				try {

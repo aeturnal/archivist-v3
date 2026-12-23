@@ -402,7 +402,7 @@ export const ImportRequestSchema = Type.Object(
 			mnemonic: Type.Unsafe<DocumentMnemonic>(Type.String({ minLength: 1 })),
 			previewRef: Type.Optional(Type.String({ format: "uuid" })),
 		}, { additionalProperties: false })),
-		batchLabel: Type.Optional(Type.String({ minLength: 1, pattern: "^[^\\uD800-\\uDFFF]*(?![\\s\\S])" })),
+		batchLabel: Type.Optional(Type.String({ minLength: 1 })),
 	},
 	{ additionalProperties: false },
 );

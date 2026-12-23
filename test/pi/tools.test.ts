@@ -16,6 +16,7 @@ import {
 	createSchema1InterruptedCorpusFixture,
 	executeTool,
 	makeOfflineContainer,
+	previewReplacement,
 	temporaryLayout,
 	writeFixture,
 } from "../helpers.js";
@@ -1328,6 +1329,25 @@ it("reports replacement confirmations with active public mnemonics", async () =>
 		terminate: true,
 	});
 	expect(JSON.stringify(report)).not.toMatch(/documentId|versionId|activeVersionId|contentHash|private[-.]/);
+});
+
+it.each(["preview", "confirmation"] as const)("preserves the pending replacement preview after a malformed label in a %s request", async (attempt) => {
+	const app = await makeOfflineContainer();
+	const tools = createArchivistTools(app);
+	const first = await writeFixture(app.layout.home, "first/Guide.md", "original evidence");
+	const candidate = await writeFixture(app.layout.home, "next/Guide.md", "different evidence");
+	await app.imports.import({ paths: [first] });
+	const [target] = await app.registry.listActive();
+	if (!target) throw new Error("Expected an active target.");
+	const confirmation = await previewReplacement(app.imports, candidate, target.mnemonic, "Revision");
+	const malformed = await executeTool(tools, "ingest_documents", {
+		...confirmation,
+		replacement: attempt === "confirmation" ? confirmation.replacement : { mnemonic: target.mnemonic },
+		batchLabel: "x\ud800y",
+	});
+	const corrected = await executeTool(tools, "ingest_documents", confirmation);
+	expect(corrected.details).toMatchObject({ kind: "ingest", items: [{ outcome: "imported" }] });
+	expect(malformed.details).toEqual({ kind: "error", code: "ARCHIVIST_TOOL_INPUT_INVALID" });
 });
 
 it("rejects legacy basename confirmation and asks for a fresh preview when an unknown ref has a missing source", async () => {
