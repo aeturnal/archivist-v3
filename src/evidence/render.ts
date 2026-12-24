@@ -102,7 +102,7 @@ function fixedLimitation(status: ValidatedAnswer["status"]): string | undefined 
 	return undefined;
 }
 
-/** Renders only application-owned labels and the resolved, citation-validated claims. */
+/** Renders plain-text section headings and citation-validated claims. */
 export function renderAnswer(answer: ValidatedAnswer): string {
 	if (answer.status === "no_evidence") {
 		return "No evidence was found in the corpus.";
@@ -114,7 +114,8 @@ export function renderAnswer(answer: ValidatedAnswer): string {
 	const blocks: string[] = [];
 	const numberedSections = answer.sections.length > 1;
 	for (const [index, section] of answer.sections.entries()) {
-		blocks.push(numberedSections ? `Answer ${index + 1}` : "Answer");
+		const heading = section.heading.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim();
+		blocks.push(heading ? escapeClaimText(heading) : numberedSections ? `Answer ${index + 1}` : "Answer");
 		for (const claim of section.claims) {
 			const labels = [...new Set(
 				claim.citations.map((citation) => `[${citation.resolved.mnemonic}]`),

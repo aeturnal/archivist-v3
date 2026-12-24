@@ -165,7 +165,7 @@ it("rejects evidence whose owning run is omitted from the supplied searches", as
 	})).rejects.toMatchObject({ code: "ARCHIVIST_CITATION_EVIDENCE_INVALID" });
 });
 
-it("returns application-rendered citations without model-controlled framing", async () => {
+it("publishes the section heading and citations but omits submitted limitations", async () => {
 	const app = await makeOfflinePublicationServices();
 	await importGuide(app, "# Guide\nExact source sentence.");
 	const search = await app.search.search("source sentence");
@@ -177,7 +177,7 @@ it("returns application-rendered citations without model-controlled framing", as
 		searches: [search],
 		answer: answer("grounded", ["SMUGGLED_GROUNDED_LIMITATION says Mars is inhabited."], [
 			{
-				heading: "SMUGGLED_GROUNDED_HEADING says Mars is inhabited.",
+				heading: "Source summary",
 				claims: [{
 					text: "Exact source sentence.",
 					citations: [{ evidenceId: evidence.evidenceId, quote: "Exact source sentence." }],
@@ -186,7 +186,7 @@ it("returns application-rendered citations without model-controlled framing", as
 		]),
 	});
 
-	expect(published.rendered).toContain("Answer\n\nExact source sentence\\.");
+	expect(published.rendered).toContain("Source summary\n\nExact source sentence\\.");
 	expect(published.rendered).toContain(`[${evidence.mnemonic}]`);
 	expect(published.rendered).toContain(
 		"This answer is limited to claims supported by the cited corpus evidence.",

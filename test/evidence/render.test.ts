@@ -17,11 +17,11 @@ it.each([
 	["weak_evidence", "Answer\n\nLimitations:\n- The available corpus evidence is weak; treat this answer with caution."],
 	["no_evidence", "No evidence was found in the corpus."],
 	["retrieval_error", "The corpus retrieval could not be completed."],
-] as const)("never renders submitted heading or limitation prose for %s", (status, expected) => {
+] as const)("falls back for blank headings and never renders submitted limitations for %s", (status, expected) => {
 	const answer: ValidatedAnswer = {
 		status,
 		sections: [{
-			heading: `SMUGGLED_${status}_HEADING says a planet is inhabited.`,
+			heading: " \n\t ",
 			claims: [],
 		}],
 		limitations: [`SMUGGLED_${status}_LIMITATION says a planet is inhabited.`],
@@ -39,7 +39,7 @@ it("renders one compact label per mnemonic in first-occurrence order", () => {
 		status: "grounded",
 		limitations: [],
 		sections: [{
-			heading: "Answer",
+			heading: "  Start here: [model]\n# Next\u001b  ",
 			claims: [{
 				text: "Supported claim.",
 				citations: [
@@ -82,13 +82,13 @@ it("renders one compact label per mnemonic in first-occurrence order", () => {
 	const rendered = renderAnswer(answer);
 
 	expect(rendered).toBe([
-		"Answer 1",
+		"Start here: \\[model\\] \\# Next",
 		"",
 		`Supported claim\\. [${firstMnemonic}] [${secondMnemonic}]`,
 		"",
 		"Another supported claim\\.",
 		"",
-		"Answer 2",
+		"Another section",
 		"",
 		"Final claim\\.",
 		"",
