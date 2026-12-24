@@ -25,6 +25,8 @@ import { createPublicationGuard } from "./publication-guard.js";
 import { IsolatedCredentialStore } from "./credential-store.js";
 import { createIsolatedPiSettingsManager } from "./isolated-config.js";
 import { createArchivistTools } from "./tools.js";
+import { createEvidenceContextExtension } from "./evidence-context.js";
+import { createArchivistSettings } from "./archivist-settings.js";
 
 export interface RuntimeSelection {
 	readonly provider: string;
@@ -570,8 +572,11 @@ export async function createArchivistRuntime(
 	}
 	const searchGate = new SearchTurnGate();
 	const publicationTurn = new PublicationTurn();
+	const archivistSettings = createArchivistSettings(container.layout);
 	const resourceLoader = await createArchivistResourceLoader(BUNDLED_POLICY_ID, [
 		createPublicationGuard(publicationTurn),
+		archivistSettings.extension,
+		createEvidenceContextExtension(archivistSettings.isDeduplicationEnabled),
 	]);
 	const customTools = [...createArchivistTools(container, searchGate, publicationTurn)];
 	const coordinator = new ArchivistCoordinator(

@@ -11,6 +11,7 @@ export interface PrivateJsonFile {
 
 const NO_FOLLOW = process.platform === "win32" ? 0 : fs.constants.O_NOFOLLOW;
 const DIRECTORY = process.platform === "win32" ? 0 : fs.constants.O_DIRECTORY;
+const NONBLOCK = process.platform === "win32" ? 0 : fs.constants.O_NONBLOCK;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -278,7 +279,7 @@ export function readPrivateJsonObject(
 		try {
 			descriptor = fs.openSync(
 				file.path,
-				fs.constants.O_RDONLY | NO_FOLLOW,
+				fs.constants.O_RDONLY | NO_FOLLOW | NONBLOCK,
 			);
 		} catch (error) {
 			if (hasCode(error, "ENOENT")) return undefined;

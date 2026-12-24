@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
 	chmod,
 	chown,
@@ -113,6 +114,19 @@ it.skipIf(process.platform === "win32")(
 		expect(await fs.promises.readFile(target, "utf8")).toBe(source);
 	},
 );
+
+it.skipIf(process.platform === "win32")("rejects a FIFO without blocking", async () => {
+	const layout = await temporaryLayout();
+	const file = privateAuth(layout);
+	execFileSync("mkfifo", [file.path]);
+	const moduleUrl = new URL("../../src/pi/private-json.ts", import.meta.url).href;
+	const script = `import { readPrivateJsonObject } from ${JSON.stringify(moduleUrl)};
+		try { readPrivateJsonObject(${JSON.stringify(file)}); process.exit(1); }
+		catch (error) { if (error.code !== ${JSON.stringify(file.invalidCode)}) process.exit(2); }`;
+	const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { timeout: 5000 });
+	expect(result.error).toBeUndefined();
+	expect(result.status).toBe(0);
+});
 
 it("rejects a directory at the private JSON path", async () => {
 	const layout = await temporaryLayout();

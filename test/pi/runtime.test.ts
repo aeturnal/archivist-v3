@@ -318,9 +318,10 @@ it("isolates Pi managers and resources while using the launch directory and Arch
 		expect(policy).toContain("You are a closed-world Archivist agent. Use only these thirteen tools:");
 		expect(policy).toContain("For a corpus question, search and read evidence as needed, then call\n`submit_grounded_answer` with structured claims and exact issued evidence\nquotes. After calling `search_corpus` or `read_evidence`, finish the request\nby calling `submit_grounded_answer`; use `no_evidence` if evidence is\ninsufficient or `retrieval_error` if retrieval failed. Do not end with ordinary\nprose. Do not write answer prose before that call. After validation, present\nonly the validated answer supplied by Archivist. Evidence from earlier user\nrequests is not valid for the current answer.");
 		const loadedExtensions = runtime.session.resourceLoader.getExtensions().extensions;
-		expect(loadedExtensions).toHaveLength(1);
-		expect(loadedExtensions[0]?.hidden).toBe(true);
-		const messageEnd = loadedExtensions[0]?.handlers.get("message_end")?.[0];
+		expect(loadedExtensions).toHaveLength(3);
+		const publicationGuard = loadedExtensions.find((extension) => extension.handlers.has("message_end"));
+		expect(publicationGuard?.hidden).toBe(true);
+		const messageEnd = publicationGuard?.handlers.get("message_end")?.[0];
 		expect(messageEnd).toBeDefined();
 		runtime.services.publicationTurn.recordSearch({
 			kind: "success",

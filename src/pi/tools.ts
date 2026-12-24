@@ -122,7 +122,7 @@ function isCorrectableAnswerFailure(code: string): boolean {
 		code === "ARCHIVIST_CITATION_EVIDENCE_INVALID";
 }
 
-function renderEvidence(evidence: {
+export function renderEvidence(evidence: {
 	readonly mnemonic: string;
 	readonly evidenceId: string;
 	readonly displayName: string;
@@ -132,7 +132,7 @@ function renderEvidence(evidence: {
 	return `Citation: [${evidence.mnemonic}]\nEvidence ID: ${evidence.evidenceId}\nDocument: ${evidence.displayName}\nHeading: ${evidence.heading}\n${evidence.text}`;
 }
 
-function searchHeader(used: number, limit: number, queryRunId: string): string {
+export function searchHeader(used: number, limit: number, queryRunId: string): string {
 	return `Search ${used} of ${limit}\nQuery Run ID: ${queryRunId}`;
 }
 

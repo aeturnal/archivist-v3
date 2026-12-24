@@ -31,6 +31,8 @@ Try these prompts in Archivist, substituting an actual file path:
 
 Archivist keeps a managed copy and leaves your original alone. Don’t edit managed copies in place. Citations refer to parsed text, so whitespace, links, and tables may look different from the original Markdown.
 
+Use `/archivist-settings` to open the Archivist settings picker. **Deduplicate retrieved passages** is on by default: repeated search passages are sent to the model only once when possible, while saved session results remain complete. Choose Off or On to change it; the saved preference applies to the next model request without restarting.
+
 ## Local storage and provider access
 
 Archivist keeps managed documents, session logs, and credentials in `~/.archivist` (`%USERPROFILE%\.archivist` on Windows) by default. To override it, set `ARCHIVIST_HOME` to an absolute path in a private local folder. Archivist uses its own Pi settings and credentials, not your regular Pi setup.
