@@ -74,16 +74,23 @@ it("renders one compact label per mnemonic in first-occurrence order", () => {
 						},
 					},
 				],
-			}],
-		}],
+			}, { text: "Another supported claim.", citations: [] }],
+		}, { heading: "Another section", claims: [{ text: "Final claim.", citations: [] }] }],
 	};
 	const before = structuredClone(answer);
 
 	const rendered = renderAnswer(answer);
 
 	expect(rendered).toBe([
-		"Answer",
+		"Answer 1",
+		"",
 		`Supported claim\\. [${firstMnemonic}] [${secondMnemonic}]`,
+		"",
+		"Another supported claim\\.",
+		"",
+		"Answer 2",
+		"",
+		"Final claim\\.",
 		"",
 		"Limitations:",
 		"- This answer is limited to claims supported by the cited corpus evidence.",

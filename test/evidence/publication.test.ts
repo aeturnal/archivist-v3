@@ -186,7 +186,7 @@ it("returns application-rendered citations without model-controlled framing", as
 		]),
 	});
 
-	expect(published.rendered).toContain("Answer\nExact source sentence\\.");
+	expect(published.rendered).toContain("Answer\n\nExact source sentence\\.");
 	expect(published.rendered).toContain(`[${evidence.mnemonic}]`);
 	expect(published.rendered).toContain(
 		"This answer is limited to claims supported by the cited corpus evidence.",
@@ -386,6 +386,7 @@ it("renders every validated citation with application line coordinates", async (
 
 	expect(published.rendered).toBe([
 		"Answer",
+		"",
 		`Both source sentences are present\\. [${evidence.mnemonic}]`,
 		"",
 		"Limitations:",

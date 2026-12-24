@@ -111,18 +111,18 @@ export function renderAnswer(answer: ValidatedAnswer): string {
 		return "The corpus retrieval could not be completed.";
 	}
 
-	const lines: string[] = [];
+	const blocks: string[] = [];
 	const numberedSections = answer.sections.length > 1;
 	for (const [index, section] of answer.sections.entries()) {
-		lines.push(numberedSections ? `Answer ${index + 1}` : "Answer");
+		blocks.push(numberedSections ? `Answer ${index + 1}` : "Answer");
 		for (const claim of section.claims) {
 			const labels = [...new Set(
 				claim.citations.map((citation) => `[${citation.resolved.mnemonic}]`),
 			)];
-			lines.push([escapeClaimText(claim.text), ...labels].join(" "));
+			blocks.push([escapeClaimText(claim.text), ...labels].join(" "));
 		}
 	}
 	const limitation = fixedLimitation(answer.status);
-	if (limitation !== undefined) lines.push("", "Limitations:", `- ${limitation}`);
-	return lines.join("\n");
+	if (limitation !== undefined) blocks.push(`Limitations:\n- ${limitation}`);
+	return blocks.join("\n\n");
 }
