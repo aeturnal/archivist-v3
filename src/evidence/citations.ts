@@ -39,6 +39,12 @@ export interface ValidatedAnswer extends Omit<GroundedAnswer, "sections"> {
 	readonly sections: readonly ValidatedSection[];
 }
 
+export class CitationProblems extends Error {
+	constructor(readonly code: string, problems: readonly StableError[]) {
+		super(["Fix all of these citation problems before resubmitting:", ...problems.map((problem) => problem.message)].join("\n"));
+	}
+}
+
 function invalid(code: string, message: string): Result<never, StableError> {
 	return { ok: false, error: { code, message } };
 }
@@ -104,24 +110,28 @@ export function validateCitations(
 	const searchState = validateSearchState(answer.value, run);
 	if (!searchState.ok) return searchState;
 
+	const problems: StableError[] = [];
 	const sections: ValidatedSection[] = [];
-	for (const section of answer.value.sections) {
+	for (const [sectionIndex, section] of answer.value.sections.entries()) {
 		const claims: ValidatedClaim[] = [];
-		for (const claim of section.claims) {
+		for (const [claimIndex, claim] of section.claims.entries()) {
 			const citations: ValidatedCitation[] = [];
-			for (const citation of claim.citations) {
+			for (const [citationIndex, citation] of claim.citations.entries()) {
+				const location = `Section ${sectionIndex + 1}, claim ${claimIndex + 1}, citation ${citationIndex + 1}`;
 				const evidence = hasEvidenceFromSuccessfulSearch(citation, run);
 				if (evidence === undefined) {
-					return invalid(
-						"ARCHIVIST_CITATION_EVIDENCE_INVALID",
-						"The citation evidence was not issued by this successful search.",
-					);
+					problems.push({
+						code: "ARCHIVIST_CITATION_EVIDENCE_INVALID",
+						message: `${location}: Use an evidence ID issued for the current request.`,
+					});
+					continue;
 				}
 				if (selectedQuoteMatch(citation, evidence) === undefined) {
-					return invalid(
-						"ARCHIVIST_CITATION_QUOTE_INVALID",
-						"The citation quote must select one exact evidence occurrence.",
-					);
+					problems.push({
+						code: "ARCHIVIST_CITATION_QUOTE_INVALID",
+						message: `${location}: Use a quote that selects one exact occurrence in the cited evidence.`,
+					});
+					continue;
 				}
 				citations.push({
 					evidenceId: citation.evidenceId,
@@ -136,6 +146,9 @@ export function validateCitations(
 		}
 		sections.push({ heading: section.heading, claims });
 	}
+
+	const firstProblem = problems[0];
+	if (firstProblem !== undefined) return { ok: false, error: new CitationProblems(firstProblem.code, problems) };
 
 	return {
 		ok: true,

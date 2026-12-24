@@ -501,7 +501,7 @@ it("exposes a safe answer-validation stage in Pi execution events", async () => 
 	});
 });
 
-it("allows one corrected grounded-answer submission through trusted rendering", async () => {
+it("reports an unknown evidence ID and a bad quote together so one correction succeeds", async () => {
 	const app = await makeOfflineContainer({
 		embeddings: new DeterministicFakeEmbeddingProvider(),
 	});
@@ -516,7 +516,10 @@ it("allows one corrected grounded-answer submission through trusted rendering", 
 	finalizePublicationMessage(turn, assistantTool("submit-1", "submit_grounded_answer", {}));
 	const rejected = await executeTool(tools, "submit_grounded_answer", {
 		status: "grounded",
-		sections: [{ heading: "Answer", claims: [{ text: "Exact evidence.", citations: [{ evidenceId: "ev_unknown", quote: evidence.text }] }] }],
+		sections: [{ heading: "Answer", claims: [{ text: "Exact evidence.", citations: [
+			{ evidenceId: "ev_3fake", quote: evidence.text },
+			{ evidenceId: evidence.evidenceId, quote: "A paraphrase, not an exact quote." },
+		] }] }],
 		limitations: [],
 	});
 	expect(rejected.details).toEqual({
@@ -524,6 +527,11 @@ it("allows one corrected grounded-answer submission through trusted rendering", 
 		code: "ARCHIVIST_CITATION_EVIDENCE_INVALID",
 		stage: "citation_reference",
 	});
+	expect(rejected.content).toEqual([{ type: "text", text: [
+		"Fix all of these citation problems before resubmitting:",
+		"Section 1, claim 1, citation 1: Use an evidence ID issued for the current request.",
+		"Section 1, claim 1, citation 2: Use a quote that selects one exact occurrence in the cited evidence.",
+	].join("\n") }]);
 
 	const correction = assistantTool("submit-2", "submit_grounded_answer", {});
 	expect(finalizePublicationMessage(turn, correction)).toEqual(correction);

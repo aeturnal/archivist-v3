@@ -3,7 +3,6 @@ import {
 	type EvidenceId,
 	type GroundedAnswer,
 	type QueryRunId,
-	type StableError,
 	validateGroundedAnswer,
 } from "../domain/contracts.js";
 import type { SearchResponse } from "../retrieval/search-service.js";
@@ -35,20 +34,11 @@ interface IssuedCitationEvidence {
 	readonly owners: ReadonlySet<QueryRunId>;
 }
 
-function stableError(code: string, message: string): StableError {
-	return { code, message };
-}
-
-const invalidEvidence = stableError(
-	"ARCHIVIST_CITATION_EVIDENCE_INVALID",
-	"The citation evidence was not issued by this successful search.",
-);
-
 function issuedEvidence(
 	queryRunIds: ReadonlySet<QueryRunId>,
 	answer: GroundedAnswer,
 	evidenceStore: Pick<RunEvidenceStore, "getIssuedFromRuns">,
-): IssuedCitationEvidence | undefined {
+): IssuedCitationEvidence {
 	const evidence = new Map<EvidenceId, CitationEvidence>();
 	const owners = new Set<QueryRunId>();
 	for (const citation of answer.sections.flatMap((section) =>
@@ -56,7 +46,7 @@ function issuedEvidence(
 	)) {
 		if (evidence.has(citation.evidenceId)) continue;
 		const issued = evidenceStore.getIssuedFromRuns(queryRunIds, citation.evidenceId);
-		if (issued === undefined) return undefined;
+		if (issued === undefined) continue;
 		owners.add(issued.queryRunId);
 		evidence.set(citation.evidenceId, {
 			mnemonic: issued.evidence.mnemonic,
@@ -91,7 +81,6 @@ export class AnswerPublicationService {
 			input.searches.map((search) => search.queryRunId),
 		);
 		const issued = issuedEvidence(queryRunIds, answer.value, this.dependencies.evidence);
-		if (issued === undefined) throw invalidEvidence;
 
 		if (issued.owners.size > 0) {
 			assertOwnerDeadlines(this.dependencies.evidence, issued.owners, this.now());

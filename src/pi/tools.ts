@@ -4,6 +4,7 @@ import { Value } from "typebox/value";
 import type { ArchivistContainer } from "../app/container.js";
 import { hasValidImportRequestShape } from "../documents/import-request.js";
 import type { SubmissionFailureStage } from "../domain/submission-failure-stage.js";
+import { CitationProblems } from "../evidence/citations.js";
 import { PublicationTurn } from "./publication-turn.js";
 import {
 	SEARCHES_PER_USER_MESSAGE,
@@ -109,8 +110,10 @@ function submissionFailureStage(value: unknown): SubmissionFailureStage {
 	return "unexpected_internal";
 }
 
-function submissionError(code: string, source: unknown = code) {
-	return result("The Archivist request could not be completed.", {
+function submissionError(code: string, source: unknown = code, correctionAllowed = false) {
+	return result(correctionAllowed && source instanceof CitationProblems
+		? source.message
+		: "The Archivist request could not be completed.", {
 		kind: "error" as const,
 		code: publicCode(code),
 		stage: submissionFailureStage(source),
@@ -502,8 +505,9 @@ export function createArchivistTools(
 					const stoppedAfterCall = cancelled(signal);
 					if (stoppedAfterCall !== undefined) return stoppedAfterCall;
 					const code = stableCode(cause);
-					if (isCorrectableAnswerFailure(code)) publicationTurn.allowCorrection();
-					return submissionError(code, cause);
+					const correctionAllowed = (cause instanceof CitationProblems || isCorrectableAnswerFailure(code)) &&
+						publicationTurn.allowCorrection();
+					return submissionError(code, cause, correctionAllowed);
 				}
 			},
 		}),
