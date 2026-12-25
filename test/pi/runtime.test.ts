@@ -756,7 +756,7 @@ async function expectSettingsFailureBeforeRuntime(
 ): Promise<void> {
 	const modelCreate = vi.spyOn(ModelRuntime, "create");
 	const failure = await createArchivistRuntime(app, app.layout.home, selection).catch((error) => error);
-	expect(failure).toEqual({
+	expect(failure).toMatchObject({
 		code: "ARCHIVIST_PI_SETTINGS_INVALID",
 		message: "The isolated Pi settings are invalid.",
 	});
@@ -823,7 +823,7 @@ async function expectModelsFailureBeforeRuntime(
 ): Promise<void> {
 	const modelCreate = vi.spyOn(ModelRuntime, "create");
 	const failure = await createArchivistRuntime(app, app.layout.home, selection).catch((error) => error);
-	expect(failure).toEqual({
+	expect(failure).toMatchObject({
 		code: "ARCHIVIST_PI_MODELS_INVALID",
 		message: "The isolated Pi model configuration is invalid.",
 	});
@@ -1171,10 +1171,20 @@ it.each([
 	const search = vi.spyOn(app.search, "search");
 	const traceStart = vi.spyOn(app.traces, "start");
 
-	await expect((fixture.session as unknown as AgentSession).prompt("ordinary question", {
-		preflightResult,
-	})).rejects.toMatchObject({ code: "ARCHIVIST_PI_AUTH_REQUIRED" });
+	let rejection: unknown;
+	try {
+		await (fixture.session as unknown as AgentSession).prompt("ordinary question", {
+			preflightResult,
+		});
+	} catch (error) {
+		rejection = error;
+	}
 
+	expect(rejection).toBeInstanceOf(Error);
+	expect(rejection).toMatchObject({
+		code: "ARCHIVIST_PI_AUTH_REQUIRED",
+		message: "Sign in to the selected provider before sending a prompt.",
+	});
 	expect(preflightResult).toHaveBeenCalledExactlyOnceWith("handled");
 	expect(fixture.session.originalPrompt).not.toHaveBeenCalled();
 	expect(fixture.session.listeners.size).toBe(1);

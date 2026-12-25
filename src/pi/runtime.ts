@@ -84,8 +84,8 @@ type ModelSnapshot = {
 	readonly storePath: string;
 };
 
-function stableError(code: string, message: string): StableError {
-	return { code, message };
+function stableError(code: string, message: string): Error & StableError {
+	return Object.assign(new Error(message), { code });
 }
 
 function validSelectionString(value: unknown): value is string {
