@@ -357,6 +357,7 @@ describe("import bounds", () => {
 			expect(Value.Check(ImportRequestSchema, { paths, replacement })).toBe(false);
 		}
 		expect(Value.Check(ImportRequestSchema, { paths, confirmReplacement: false })).toBe(false);
+		expect(Value.Check(ImportRequestSchema, { paths, confirmBatch: true })).toBe(false);
 	});
 	it("publishes batchLabel as a nonempty string without a regex", () => {
 		const schema = JSON.parse(JSON.stringify(ImportRequestSchema));

@@ -165,10 +165,6 @@ const publicImportFailures: Readonly<Record<string, StableError>> = {
 		code: "ARCHIVIST_IMPORT_PATH_INVALID",
 		message: "Every import path must be absolute.",
 	},
-	ARCHIVIST_BATCH_CONFIRMATION_REQUIRED: {
-		code: "ARCHIVIST_BATCH_CONFIRMATION_REQUIRED",
-		message: "Batch confirmation is required for more than 10 files.",
-	},
 	ARCHIVIST_EMBEDDING_AUTH_REQUIRED: {
 		code: "ARCHIVIST_EMBEDDING_AUTH_REQUIRED",
 		message: "Set an OpenAI API key in Archivist's isolated login before indexing or searching.",

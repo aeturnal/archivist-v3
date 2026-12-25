@@ -96,10 +96,7 @@ export async function setupSciFactCorpus(input: {
 	for (const batch of input.source.batches) {
 		const missingBatch = batch.filter((path) => missingPaths.has(path));
 		if (missingBatch.length === 0) continue;
-		const report = await input.app.imports.import({
-			paths: missingBatch,
-			confirmBatch: true,
-		});
+		const report = await input.app.imports.import({ paths: missingBatch });
 		if (report.items.some((item) => item.outcome !== "imported" && item.outcome !== "skipped")) {
 			throw new Error("SciFact import did not complete.");
 		}

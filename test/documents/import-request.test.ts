@@ -35,16 +35,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const execFileAsync = promisify(execFile);
 const oneHundredMiB = 100 * 1024 * 1024;
 
-function request(
-	paths: readonly string[],
-	confirmBatch?: boolean,
-): {
-	paths: string[];
-	confirmBatch?: boolean;
-} {
-	return confirmBatch === undefined
-		? { paths: [...paths] }
-		: { paths: [...paths], confirmBatch };
+function request(paths: readonly string[]): { paths: string[] } {
+	return { paths: [...paths] };
 }
 
 function selectedPaths(
@@ -178,7 +170,7 @@ it("accepts exactly one and exactly two hundred fifty selected files", async () 
 	expect(await selectImportFiles(request([paths[0] as string]))).toHaveLength(
 		1,
 	);
-	expect(await selectImportFiles(request(paths, true))).toHaveLength(250);
+	expect(await selectImportFiles(request(paths))).toHaveLength(250);
 });
 
 it("accepts exactly two hundred fifty supported files produced by directory expansion", async () => {
@@ -189,7 +181,7 @@ it("accepts exactly two hundred fifty supported files produced by directory expa
 		),
 	);
 
-	expect(await selectImportFiles(request([root], true))).toHaveLength(250);
+	expect(await selectImportFiles(request([root]))).toHaveLength(250);
 });
 
 it("rejects more than two hundred fifty files produced by directory expansion", async () => {
@@ -201,7 +193,7 @@ it("rejects more than two hundred fifty files produced by directory expansion", 
 	);
 
 	const failure = await captureFailure(
-		selectImportFiles(request([root], true)),
+		selectImportFiles(request([root])),
 	);
 	expectPathFreeError(failure, "ARCHIVIST_IMPORT_PATH_LIMIT", [root]);
 });
@@ -362,7 +354,7 @@ it("accepts exactly 100 MiB and rejects the next byte without exposing its path"
 	]);
 });
 
-it("requires batch confirmation above ten selected files", async () => {
+it("selects more than ten files without confirmation", async () => {
 	const root = await temporaryDirectory();
 	const paths = await Promise.all(
 		Array.from({ length: 11 }, (_, index) =>
@@ -370,16 +362,7 @@ it("requires batch confirmation above ten selected files", async () => {
 		),
 	);
 
-	for (const confirmation of [undefined, false] as const) {
-		const failure = await captureFailure(
-			selectImportFiles(request(paths, confirmation)),
-		);
-		expectPathFreeError(failure, "ARCHIVIST_BATCH_CONFIRMATION_REQUIRED", [
-			root,
-			...paths,
-		]);
-	}
-	expect(await selectImportFiles(request(paths, true))).toHaveLength(11);
+	expect(await selectImportFiles(request(paths))).toHaveLength(11);
 	expect((await readdir(root)).sort()).toEqual(
 		paths.map((path) => basename(path)).sort(),
 	);

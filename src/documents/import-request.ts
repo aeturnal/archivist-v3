@@ -29,7 +29,6 @@ interface HashedFile {
 }
 
 const maximumSelectedFiles = 250;
-const batchConfirmationThreshold = 10;
 const maximumSelectedBytes = 100 * 1024 * 1024;
 const readBufferBytes = 64 * 1024;
 const mediaTypes: Readonly<Record<SupportedExtension, SupportedMediaType>> = {
@@ -266,16 +265,6 @@ export async function selectValidatedImportFiles(validatedRequest: ImportRequest
 	const selectedPaths = validatedRequest.replacement === undefined
 		? await expandSelectedPaths(validatedRequest.paths)
 		: validatedRequest.paths.map((path) => resolve(path));
-	if (
-		selectedPaths.length > batchConfirmationThreshold &&
-		validatedRequest.confirmBatch !== true
-	) {
-		fail(
-			"ARCHIVIST_BATCH_CONFIRMATION_REQUIRED",
-			"Batch confirmation is required for more than 10 files.",
-		);
-	}
-
 	const selectedFiles: SelectedImportFile[] = [];
 	let selectedByteLength = 0;
 	for (const originalPath of selectedPaths) {

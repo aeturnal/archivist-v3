@@ -209,7 +209,6 @@ it("previews without provider cost and then resumes only missing prepared paths"
 	});
 	expect(importRequests).toEqual([{
 		paths: [source.documents[1]!.absolutePath],
-		confirmBatch: true,
 	}]);
 
 	await expect(setupSciFactCorpus({

@@ -397,7 +397,6 @@ export const ImportRequestSchema = Type.Object(
 			minItems: 1,
 			maxItems: 250,
 		}),
-		confirmBatch: Type.Optional(Type.Boolean()),
 		replacement: Type.Optional(Type.Object({
 			mnemonic: Type.Unsafe<DocumentMnemonic>(Type.String({ minLength: 1 })),
 			previewRef: Type.Optional(Type.String({ format: "uuid" })),
